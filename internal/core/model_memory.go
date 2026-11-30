@@ -100,11 +100,12 @@ func (m *idleModel) stop() {
 
 var whisperModelMemory = newIdleModel("Whisper", closeWhisperSTTRuntime)
 var qwenModelMemory = newIdleModel("Qwen3-ASR", closeQwenSTTRuntime)
+var kwsModelMemory = newIdleModel("Sherpa-ONNX KWS", closeKWSRuntime)
 var ttsModelMemory = newIdleModel("Supertonic TTS", unloadIdleTTS)
 var embeddingModelMemory = newIdleModel("Embedding / MediaPipe", unloadIdleEmbedding)
 var appleModelMemory = newIdleModel("Apple speech / translation", func() { appleNative.Close() })
 var chromeModelMemory = newIdleModel("Chrome speech / translation", func() { chromeTranslation.Close() })
-var localModelMemories = []*idleModel{whisperModelMemory, qwenModelMemory, ttsModelMemory, embeddingModelMemory, appleModelMemory, chromeModelMemory}
+var localModelMemories = []*idleModel{whisperModelMemory, qwenModelMemory, kwsModelMemory, ttsModelMemory, embeddingModelMemory, appleModelMemory, chromeModelMemory}
 
 func setModelIdleMinutes(minutes int) error {
 	if minutes < 0 || minutes > 120 {

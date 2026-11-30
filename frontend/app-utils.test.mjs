@@ -86,3 +86,43 @@ test('keeps article title pipes, brackets and URL punctuation inside markdown li
         '- [\\[특징주\\] 뉴스 | 매체](https://example.com/a_(b))'
     ]) assert.equal(normalizeMarkdownForRender(source), source);
 });
+
+test('preserves inline HTML tags without splitting > into blockquotes across repeated normalization passes', async () => {
+    const rawMarkdown = [
+        '**주요 검색 결과:**',
+        '- **기사 제목:** 테스트 기사입니다.',
+        '**다만, 검색 결과는 매우 일반적이어서 추가 확인이 필요합니다.**'
+    ].join('\n');
+
+    const pass1 = normalizeMarkdownForRender(rawMarkdown);
+    const pass2 = normalizeMarkdownForRender(pass1);
+    assert.equal(pass2, pass1);
+    assert.doesNotMatch(pass2, /<strong\s*\n/);
+    assert.doesNotMatch(pass2, /<\/strong\s*\n/);
+
+    const directHtml = [
+        '<strong>주요 검색 결과:</strong>',
+        '- <strong>기사 제목:</strong> <em>테스트</em> <br> <code>ok</code>',
+        '<strong>다만, 검색 결과는 매우 일반적이어서...</strong>'
+    ].join('\n');
+
+    const normalizedHtml = normalizeMarkdownForRender(directHtml);
+    assert.doesNotMatch(normalizedHtml, /<strong\s*\n/);
+    assert.doesNotMatch(normalizedHtml, /<\/strong\s*\n/);
+    assert.match(normalizedHtml, /<strong>주요 검색 결과:<\/strong>/);
+    assert.match(normalizedHtml, /<strong>기사 제목:<\/strong>/);
+    assert.match(normalizedHtml, /<strong>다만, 검색 결과는 매우 일반적이어서\.\.\.<\/strong>/);
+
+    // Render through bundled marked.min.js to verify zero broken tags and zero accidental <blockquote>
+    const { readFileSync } = await import('node:fs');
+    const vm = await import('node:vm');
+    const ctx = { window: {}, self: {} };
+    vm.runInNewContext(readFileSync(new URL('./vendor/marked.min.js', import.meta.url), 'utf8'), ctx);
+    const marked = ctx.marked || ctx.window.marked;
+    const rendered = marked.parse(normalizedHtml);
+    assert.match(rendered, /<strong>주요 검색 결과:<\/strong>/);
+    assert.match(rendered, /<strong>기사 제목:<\/strong>/);
+    assert.match(rendered, /<strong>다만, 검색 결과는 매우 일반적이어서\.\.\.<\/strong>/);
+    assert.doesNotMatch(rendered, /&lt;\/?strong/);
+    assert.doesNotMatch(rendered, /<blockquote/i);
+});

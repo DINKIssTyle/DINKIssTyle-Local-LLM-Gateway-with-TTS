@@ -22,6 +22,7 @@ import (
 	"dinkisstyle-chat/internal/promptkit"
 	"dinkisstyle-chat/internal/skillkit"
 	"dinkisstyle-chat/internal/toolruntime"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -132,20 +133,25 @@ func normalizeStaleRunningSession(entry mcp.ChatSessionEntry) mcp.ChatSessionEnt
 	if strings.TrimSpace(strings.ToLower(entry.Status)) != "running" {
 		return entry
 	}
-	if currentLLMActivityBusy() {
+	if isChatSessionActive(entry.UserID, entry.SessionKey) {
 		return entry
 	}
 	if entry.UpdatedAt.IsZero() || time.Since(entry.UpdatedAt) <= staleRunningSessionThreshold {
 		return entry
 	}
 
+	snap := chatharness.ParseUISnapshot(entry.UIStateJSON)
+	if chatharness.MarkInterruptedTurns(&snap) {
+		entry.UIStateJSON = chatharness.EncodeUISnapshot(snap)
+	}
 	entry.Status = "idle"
 	saved, err := mcp.UpsertChatSession(entry)
 	if err != nil {
 		log.Printf("[chat-session] failed to normalize stale running session for %s: %v", entry.UserID, err)
 		return entry
 	}
-	log.Printf("[chat-session] normalized stale running session for %s (last update %s)", saved.UserID, saved.UpdatedAt.Format(time.RFC3339Nano))
+	globalSessionBroker.Publish(saved.UserID, saved.ID, "session")
+	log.Printf("[chat-session] normalized stale running session for %s session=%d (last update %s)", saved.UserID, saved.ID, saved.UpdatedAt.Format(time.RFC3339Nano))
 	return saved
 }
 
@@ -907,29 +913,41 @@ func buildAssistantContentHash(input string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-func currentChatCancelKey(userID string) string {
-	return strings.TrimSpace(userID) + ":default"
+func chatCancelKey(userID, sessionKey string) string {
+	sk := strings.TrimSpace(sessionKey)
+	if sk == "" {
+		sk = "default"
+	}
+	return strings.TrimSpace(userID) + ":" + sk
 }
 
-func registerCurrentChatCancel(userID string, cancel context.CancelFunc) {
+func registerChatCancel(userID, sessionKey string, cancel context.CancelFunc) {
 	if cancel == nil || strings.TrimSpace(userID) == "" {
 		return
 	}
-	currentChatCancels.Store(currentChatCancelKey(userID), cancel)
+	currentChatCancels.Store(chatCancelKey(userID, sessionKey), cancel)
 }
 
-func unregisterCurrentChatCancel(userID string) {
+func unregisterChatCancel(userID, sessionKey string) {
 	if strings.TrimSpace(userID) == "" {
 		return
 	}
-	currentChatCancels.Delete(currentChatCancelKey(userID))
+	currentChatCancels.Delete(chatCancelKey(userID, sessionKey))
 }
 
-func cancelCurrentChat(userID string) bool {
+func isChatSessionActive(userID, sessionKey string) bool {
 	if strings.TrimSpace(userID) == "" {
 		return false
 	}
-	value, ok := currentChatCancels.Load(currentChatCancelKey(userID))
+	_, ok := currentChatCancels.Load(chatCancelKey(userID, sessionKey))
+	return ok
+}
+
+func cancelChatSession(userID, sessionKey string) bool {
+	if strings.TrimSpace(userID) == "" {
+		return false
+	}
+	value, ok := currentChatCancels.Load(chatCancelKey(userID, sessionKey))
 	if !ok {
 		return false
 	}
@@ -939,6 +957,30 @@ func cancelCurrentChat(userID string) bool {
 	}
 	cancel()
 	return true
+}
+
+func cancelCurrentChat(userID string) bool {
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return false
+	}
+	if cancelChatSession(uid, "default") {
+		return true
+	}
+	prefix := uid + ":"
+	cancelled := false
+	currentChatCancels.Range(func(key, value interface{}) bool {
+		k, _ := key.(string)
+		if !strings.HasPrefix(k, prefix) {
+			return true
+		}
+		if cancel, ok := value.(context.CancelFunc); ok && cancel != nil {
+			cancel()
+			cancelled = true
+		}
+		return true
+	})
+	return cancelled
 }
 
 type savedTurnTitleOptions struct {
@@ -1614,8 +1656,16 @@ func buildRecentContextFromEvents(userID string, entry mcp.ChatSessionEntry, max
 	return formatRecentContextTurns(turns, maxTurns, 2200)
 }
 
-func getRecentConversationContext(userID string) (string, int, string) {
-	entry, err := mcp.GetCurrentChatSession(userID)
+func getRecentConversationContext(userID string, sessionIDs ...int64) (string, int, string) {
+	var (
+		entry mcp.ChatSessionEntry
+		err   error
+	)
+	if len(sessionIDs) > 0 && sessionIDs[0] > 0 {
+		entry, err = mcp.GetChatSessionByID(userID, sessionIDs[0])
+	} else {
+		entry, err = mcp.GetCurrentChatSession(userID)
+	}
 	if err != nil {
 		return "", 0, ""
 	}
@@ -2942,6 +2992,10 @@ func createServerMux(app *App, authMgr *AuthManager) *http.ServeMux {
 	mux.HandleFunc("/api/chat-session/events/stream", AuthMiddleware(authMgr, handleChatSessionEventsStream()))
 	mux.HandleFunc("/api/chat-session/stop", AuthMiddleware(authMgr, handleStopCurrentChat()))
 	mux.HandleFunc("/api/chat-session/clear", AuthMiddleware(authMgr, handleClearCurrentChat()))
+	mux.HandleFunc("/api/chat-sessions", AuthMiddleware(authMgr, handleChatSessions()))
+	mux.HandleFunc("/api/chat-sessions/import", AuthMiddleware(authMgr, handleChatSessionsImport()))
+	mux.HandleFunc("/api/chat-sessions/", AuthMiddleware(authMgr, handleChatSessionByID(authMgr)))
+	mux.HandleFunc("/api/chat-attachments/", AuthMiddleware(authMgr, handleChatAttachment()))
 	mux.HandleFunc("/api/computer/screenshots/", AuthMiddleware(authMgr, handleComputerScreenshot()))
 	mux.HandleFunc("/api/tts", AuthMiddleware(authMgr, handleTTS))
 	mux.HandleFunc("/api/tts/on-device/status", AuthMiddleware(authMgr, handleOnDeviceTTSStatus(app)))
@@ -2960,6 +3014,7 @@ func createServerMux(app *App, authMgr *AuthManager) *http.ServeMux {
 	mux.HandleFunc("/api/stt/chrome/stop", AuthMiddleware(authMgr, handleChromeSpeechStop()))
 	mux.HandleFunc("/api/stt/chrome/prepare", AuthMiddleware(authMgr, handleChromeSpeechPrepare()))
 	mux.HandleFunc("/api/stt/status", AuthMiddleware(authMgr, handleSTTStatus(app)))
+	mux.HandleFunc("/api/stt/kws/ws", handleSTTKeywordWS(authMgr))
 	mux.HandleFunc("/api/stt/transcribe", AuthMiddleware(authMgr, handleSTTTranscribe(app)))
 	mux.HandleFunc("/api/stt/preview", AuthMiddleware(authMgr, handleSTTPreview(app)))
 	mux.HandleFunc("/api/stt/warmup", AuthMiddleware(authMgr, handleSTTWarmup()))
@@ -3497,6 +3552,41 @@ func handleDeleteUser(am *AuthManager) http.HandlerFunc {
 	}
 }
 
+func resolveRequestChatSession(userID, rawSessionID string) (mcp.ChatSessionEntry, error) {
+	raw := strings.TrimSpace(rawSessionID)
+	if raw != "" {
+		if parsedID, err := strconv.ParseInt(raw, 10, 64); err == nil && parsedID > 0 {
+			return mcp.GetChatSessionByID(userID, parsedID)
+		}
+		return mcp.GetChatSession(userID, raw)
+	}
+	return mcp.GetCurrentChatSession(userID)
+}
+
+func extractOptionalSessionIDFromRequest(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if q := strings.TrimSpace(r.URL.Query().Get("session_id")); q != "" {
+		return q
+	}
+	if h := strings.TrimSpace(r.Header.Get("X-Chat-Session-Id")); h != "" {
+		return h
+	}
+	if r.Body != nil && r.Method == http.MethodPost {
+		var body struct {
+			SessionID json.RawMessage `json:"session_id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err == nil && len(body.SessionID) > 0 {
+			trimmed := strings.Trim(strings.TrimSpace(string(body.SessionID)), `"`)
+			if trimmed != "" && trimmed != "null" && trimmed != "0" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
 func handleCurrentChatSession() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		userID := strings.TrimSpace(r.Header.Get("X-User-ID"))
@@ -3510,7 +3600,7 @@ func handleCurrentChatSession() http.HandlerFunc {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		entry, err := mcp.GetCurrentChatSession(userID)
+		entry, err := resolveRequestChatSession(userID, r.URL.Query().Get("session_id"))
 		if err != nil {
 			if !errors.Is(err, sql.ErrNoRows) {
 				log.Printf("[handleCurrentChatSession] Failed to load chat session for %s: %v", userID, err)
@@ -3539,7 +3629,7 @@ func handleChatSessionEvents() http.HandlerFunc {
 			return
 		}
 
-		session, err := mcp.GetCurrentChatSession(userID)
+		session, err := resolveRequestChatSession(userID, r.URL.Query().Get("session_id"))
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				w.Header().Set("Content-Type", "application/json")
@@ -3600,23 +3690,34 @@ func handleStopCurrentChat() http.HandlerFunc {
 			return
 		}
 
-		cancelled := cancelCurrentChat(userID)
-		sessionEntry, err := mcp.GetCurrentChatSession(userID)
+		rawSessionID := extractOptionalSessionIDFromRequest(r)
+		sessionEntry, err := resolveRequestChatSession(userID, rawSessionID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			log.Printf("[handleStopCurrentChat] Failed to load current session for %s: %v", userID, err)
+			log.Printf("[handleStopCurrentChat] Failed to load session for %s: %v", userID, err)
+		}
+
+		var cancelled bool
+		if sessionEntry.SessionKey != "" {
+			cancelled = cancelChatSession(userID, sessionEntry.SessionKey)
+		} else {
+			cancelled = cancelCurrentChat(userID)
 		}
 		sessionEntry.UserID = userID
-		sessionEntry.SessionKey = "default"
+		if sessionEntry.SessionKey == "" {
+			sessionEntry.SessionKey = "default"
+		}
 		sessionEntry.Status = "cancelled"
 		entry, err := mcp.UpsertChatSession(sessionEntry)
 		if err == nil && entry.ID != 0 {
 			_, _ = mcp.AppendChatEvent(userID, entry.ID, "system", "request.cancelled", "", "", `{"source":"remote_stop"}`)
+			globalSessionBroker.Publish(userID, entry.ID, "cancelled")
 		}
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
-			"status":    "ok",
-			"cancelled": cancelled,
+			"status":     "ok",
+			"cancelled":  cancelled,
+			"session_id": entry.ID,
 		})
 	}
 }
@@ -3639,6 +3740,12 @@ func handleChatSessionEventsStream() http.HandlerFunc {
 			return
 		}
 
+		requestedSessionID := strings.TrimSpace(r.URL.Query().Get("session_id"))
+		var subscribedSessionID int64
+		if parsed, err := strconv.ParseInt(requestedSessionID, 10, 64); err == nil && parsed > 0 {
+			subscribedSessionID = parsed
+		}
+
 		afterSeq := 0
 		if raw := strings.TrimSpace(r.URL.Query().Get("after_seq")); raw != "" {
 			if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 0 {
@@ -3651,8 +3758,11 @@ func handleChatSessionEventsStream() http.HandlerFunc {
 		w.Header().Set("Connection", "keep-alive")
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 
-		tick := time.NewTicker(350 * time.Millisecond)
-		defer tick.Stop()
+		brokerCh, unsubscribe := globalSessionBroker.Subscribe(userID, subscribedSessionID)
+		defer unsubscribe()
+
+		safetyTick := time.NewTicker(5 * time.Second)
+		defer safetyTick.Stop()
 		heartbeat := time.NewTicker(10 * time.Second)
 		defer heartbeat.Stop()
 
@@ -3661,12 +3771,13 @@ func handleChatSessionEventsStream() http.HandlerFunc {
 			lastSessionUpdatedAt string
 			lastClearedAt        string
 			lastSessionStatus    string
+			lastSessionVersion   int
 			lastHasSession       bool
 			sentInitialSnapshot  bool
 		)
 
-		log.Printf("[ChatSessionSSE] Open stream for user=%s remote=%s after_seq=%d", userID, r.RemoteAddr, afterSeq)
-		defer log.Printf("[ChatSessionSSE] Close stream for user=%s remote=%s last_seq=%d", userID, r.RemoteAddr, afterSeq)
+		log.Printf("[ChatSessionSSE] Open stream for user=%s session=%s remote=%s after_seq=%d", userID, requestedSessionID, r.RemoteAddr, afterSeq)
+		defer log.Printf("[ChatSessionSSE] Close stream for user=%s session=%s remote=%s last_seq=%d", userID, requestedSessionID, r.RemoteAddr, afterSeq)
 
 		sendSessionSnapshot := func(session *mcp.ChatSessionEntry) error {
 			payload := map[string]interface{}{
@@ -3701,7 +3812,7 @@ func handleChatSessionEventsStream() http.HandlerFunc {
 		}
 
 		for {
-			session, err := mcp.GetCurrentChatSession(userID)
+			session, err := resolveRequestChatSession(userID, requestedSessionID)
 			hasSession := err == nil
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				log.Printf("[handleChatSessionEventsStream] Failed to load session for %s: %v", userID, err)
@@ -3720,10 +3831,12 @@ func handleChatSessionEventsStream() http.HandlerFunc {
 			currentUpdatedAt := ""
 			currentClearedAt := ""
 			currentStatus := ""
+			currentVersion := 0
 			if hasSession {
 				currentSessionID = session.ID
 				currentUpdatedAt = session.UpdatedAt.UTC().Format(time.RFC3339Nano)
 				currentStatus = strings.TrimSpace(session.Status)
+				currentVersion = session.Version
 				if session.ClearedAt.Valid {
 					currentClearedAt = session.ClearedAt.Time.UTC().Format(time.RFC3339Nano)
 				}
@@ -3734,7 +3847,8 @@ func handleChatSessionEventsStream() http.HandlerFunc {
 				currentSessionID != lastSessionID ||
 				currentUpdatedAt != lastSessionUpdatedAt ||
 				currentClearedAt != lastClearedAt ||
-				currentStatus != lastSessionStatus
+				currentStatus != lastSessionStatus ||
+				currentVersion != lastSessionVersion
 
 			if sessionChanged {
 				if lastHasSession && hasSession && (currentSessionID != lastSessionID || (currentClearedAt != "" && currentClearedAt != lastClearedAt)) {
@@ -3757,6 +3871,7 @@ func handleChatSessionEventsStream() http.HandlerFunc {
 				lastSessionUpdatedAt = currentUpdatedAt
 				lastClearedAt = currentClearedAt
 				lastSessionStatus = currentStatus
+				lastSessionVersion = currentVersion
 			}
 
 			if hasSession {
@@ -3769,12 +3884,13 @@ func handleChatSessionEventsStream() http.HandlerFunc {
 			select {
 			case <-r.Context().Done():
 				return
+			case <-brokerCh:
 			case <-heartbeat.C:
 				if err := writeSSEEvent(w, "heartbeat", map[string]int64{"unix_ms": time.Now().UnixMilli()}); err != nil {
 					return
 				}
 				flusher.Flush()
-			case <-tick.C:
+			case <-safetyTick.C:
 			}
 		}
 	}
@@ -3792,16 +3908,23 @@ func handleClearCurrentChat() http.HandlerFunc {
 			return
 		}
 
-		cancelCurrentChat(userID)
-
-		sessionEntry, err := mcp.GetCurrentChatSession(userID)
+		rawSessionID := extractOptionalSessionIDFromRequest(r)
+		sessionEntry, err := resolveRequestChatSession(userID, rawSessionID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			log.Printf("[handleClearCurrentChat] Failed to load current session for %s: %v", userID, err)
 		}
 
+		if sessionEntry.SessionKey != "" {
+			cancelChatSession(userID, sessionEntry.SessionKey)
+		} else {
+			cancelCurrentChat(userID)
+		}
+
 		now := time.Now()
 		sessionEntry.UserID = userID
-		sessionEntry.SessionKey = "default"
+		if sessionEntry.SessionKey == "" {
+			sessionEntry.SessionKey = "default"
+		}
 		sessionEntry.Status = "idle"
 		sessionEntry.LastResponseID = ""
 		sessionEntry.SummaryText = ""
@@ -3842,10 +3965,12 @@ func handleClearCurrentChat() http.HandlerFunc {
 		} else {
 			clearEventSeq = ev.EventSeq
 		}
+		globalSessionBroker.Publish(userID, entry.ID, "cleared")
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"status":     "ok",
+			"session_id": entry.ID,
 			"cleared_at": clearedAtStr,
 			"event_seq":  clearEventSeq,
 		})
@@ -3908,6 +4033,601 @@ func handleLastSession() http.HandlerFunc {
 		default:
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		}
+	}
+}
+
+func getWritableChatAttachmentsDir(userID string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(userID)))
+	return joinAppDataPath("attachments", hex.EncodeToString(sum[:8]))
+}
+
+func persistDataURLAttachments(userID string, sessionID int64, turnID string, msg map[string]interface{}) (string, []chatharness.SessionAttachmentRef) {
+	if msg == nil {
+		return "", nil
+	}
+	if text, ok := msg["content"].(string); ok {
+		return text, nil
+	}
+	parts, ok := msg["content"].([]interface{})
+	if !ok {
+		return "", nil
+	}
+	var textParts []string
+	var refs []chatharness.SessionAttachmentRef
+	for idx, raw := range parts {
+		part, _ := raw.(map[string]interface{})
+		if part == nil {
+			continue
+		}
+		partType, _ := part["type"].(string)
+		switch partType {
+		case "text":
+			if t, ok := part["text"].(string); ok && strings.TrimSpace(t) != "" {
+				textParts = append(textParts, t)
+			}
+		case "image_url":
+			imgObj, _ := part["image_url"].(map[string]interface{})
+			urlStr, _ := imgObj["url"].(string)
+			ref, ok := saveDataURLAttachment(userID, sessionID, turnID, idx, urlStr)
+			if ok {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	return strings.Join(textParts, "\n"), refs
+}
+
+func saveDataURLAttachment(userID string, sessionID int64, turnID string, idx int, dataURL string) (chatharness.SessionAttachmentRef, bool) {
+	var ref chatharness.SessionAttachmentRef
+	trimmed := strings.TrimSpace(dataURL)
+	if !strings.HasPrefix(trimmed, "data:") || sessionID <= 0 || strings.TrimSpace(userID) == "" {
+		return ref, false
+	}
+	comma := strings.IndexByte(trimmed, ',')
+	if comma <= 5 {
+		return ref, false
+	}
+	header := trimmed[5:comma]
+	encoded := trimmed[comma+1:]
+	if !strings.HasSuffix(header, ";base64") {
+		return ref, false
+	}
+	mimeType := strings.TrimSuffix(header, ";base64")
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	rawBytes, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(rawBytes) == 0 {
+		return ref, false
+	}
+	hash := sha256.Sum256(rawBytes)
+	hashHex := hex.EncodeToString(hash[:])
+	ext := ".bin"
+	if exts, err := mime.ExtensionsByType(mimeType); err == nil && len(exts) > 0 {
+		ext = exts[0]
+	} else if strings.Contains(mimeType, "png") {
+		ext = ".png"
+	} else if strings.Contains(mimeType, "jpeg") || strings.Contains(mimeType, "jpg") {
+		ext = ".jpg"
+	} else if strings.Contains(mimeType, "webp") {
+		ext = ".webp"
+	}
+
+	dir := getWritableChatAttachmentsDir(userID)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		log.Printf("[chat-attachments] failed to create dir %s: %v", dir, err)
+		return ref, false
+	}
+	fileName := fmt.Sprintf("attachment-%d%s", idx+1, ext)
+	diskName := hashHex[:24] + ext
+	fullPath := filepath.Join(dir, diskName)
+	if _, err := os.Stat(fullPath); os.IsNotExist(err) {
+		if err := os.WriteFile(fullPath, rawBytes, 0600); err != nil {
+			log.Printf("[chat-attachments] failed to write attachment %s: %v", fullPath, err)
+			return ref, false
+		}
+	}
+	relPath := filepath.Join(filepath.Base(dir), diskName)
+	saved, err := mcp.CreateChatAttachment(mcp.ChatAttachmentEntry{
+		UserID:    userID,
+		SessionID: sessionID,
+		TurnID:    turnID,
+		MimeType:  mimeType,
+		FileName:  fileName,
+		ByteSize:  int64(len(rawBytes)),
+		RelPath:   relPath,
+		SHA256:    hashHex,
+	})
+	if err != nil {
+		log.Printf("[chat-attachments] failed to record attachment metadata: %v", err)
+		return ref, false
+	}
+	return chatharness.SessionAttachmentRef{
+		ID:       saved.ID,
+		MimeType: saved.MimeType,
+		FileName: saved.FileName,
+		ByteSize: saved.ByteSize,
+		Width:    saved.Width,
+		Height:   saved.Height,
+	}, true
+}
+
+func startAsyncChatSessionTitleTask(userID string, sessionID int64, promptText, responseText string, opts savedTurnTitleOptions) {
+	if strings.TrimSpace(userID) == "" || sessionID <= 0 || strings.TrimSpace(promptText) == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		title := buildSavedTurnLLMTitle(ctx, promptText, responseText, opts)
+		if strings.TrimSpace(title) == "" {
+			_ = mcp.IncrementChatSessionAutoTitleFailure(userID, sessionID)
+			return
+		}
+		latest, err := mcp.GetChatSessionByID(userID, sessionID)
+		if err != nil {
+			return
+		}
+		if strings.EqualFold(strings.TrimSpace(latest.TitleSource), "manual") {
+			return
+		}
+		if _, err := mcp.UpdateChatSessionTitle(userID, sessionID, title, "llm"); err != nil {
+			log.Printf("[chat-session-title] failed to persist llm title for %s session %d: %v", userID, sessionID, err)
+			return
+		}
+		globalSessionBroker.Publish(userID, sessionID, "title")
+	}()
+}
+
+func buildChatSessionTitleOptions(authMgr *AuthManager, userID, modelID, llmMode string) savedTurnTitleOptions {
+	opts := savedTurnTitleOptions{
+		UserID:  userID,
+		ModelID: strings.TrimSpace(modelID),
+		LLMMode: strings.TrimSpace(llmMode),
+	}
+	if authMgr != nil && userID != "" {
+		authMgr.mu.RLock()
+		user := authMgr.users[userID]
+		authMgr.mu.RUnlock()
+		if user != nil {
+			if user.Settings.SecondaryModel != nil {
+				opts.SecondaryModel = strings.TrimSpace(*user.Settings.SecondaryModel)
+			}
+			if user.Settings.ApiToken != nil {
+				opts.APIToken = strings.TrimSpace(*user.Settings.ApiToken)
+			}
+			if opts.LLMMode == "" && user.Settings.LLMMode != nil {
+				opts.LLMMode = strings.TrimSpace(*user.Settings.LLMMode)
+			}
+		}
+	}
+	return opts
+}
+
+func handleChatSessions() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID := strings.TrimSpace(r.Header.Get("X-User-ID"))
+		if userID == "" {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.Method {
+		case http.MethodGet:
+			q := strings.TrimSpace(r.URL.Query().Get("q"))
+			archivedRaw := strings.TrimSpace(r.URL.Query().Get("archived"))
+			archived := archivedRaw == "1" || strings.EqualFold(archivedRaw, "true")
+			limit := 50
+			if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+				if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+					limit = parsed
+				}
+			}
+			offset := 0
+			if raw := strings.TrimSpace(r.URL.Query().Get("cursor")); raw != "" {
+				if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 0 {
+					offset = parsed
+				}
+			}
+
+			items, total, err := mcp.ListChatSessions(userID, mcp.ListChatSessionsOptions{
+				Query:    q,
+				Archived: archived,
+				Limit:    limit,
+				Offset:   offset,
+			})
+			if err != nil {
+				log.Printf("[handleChatSessions] Failed to list sessions for %s: %v", userID, err)
+				http.Error(w, "Failed to list chat sessions", http.StatusInternalServerError)
+				return
+			}
+			nextCursor := ""
+			if offset+len(items) < total {
+				nextCursor = strconv.Itoa(offset + len(items))
+			}
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"items":       items,
+				"total":       total,
+				"next_cursor": nextCursor,
+			})
+
+		case http.MethodPost:
+			var req struct {
+				Title   string `json:"title"`
+				ModelID string `json:"model_id"`
+				LLMMode string `json:"llm_mode"`
+			}
+			if r.Body != nil {
+				_ = json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req)
+			}
+			created, err := mcp.CreateChatSession(userID, req.Title, req.ModelID, req.LLMMode)
+			if err != nil {
+				log.Printf("[handleChatSessions] Failed to create session for %s: %v", userID, err)
+				http.Error(w, "Failed to create chat session", http.StatusInternalServerError)
+				return
+			}
+			globalSessionBroker.Publish(userID, created.ID, "created")
+			w.Header().Set("ETag", fmt.Sprintf(`"%d"`, created.Version))
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"item":    created.ToSummary(),
+				"session": created,
+			})
+
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		}
+	}
+}
+
+func handleChatSessionByID(authMgr *AuthManager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID := strings.TrimSpace(r.Header.Get("X-User-ID"))
+		if userID == "" {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		trimmed := strings.TrimPrefix(r.URL.Path, "/api/chat-sessions/")
+		trimmed = strings.Trim(trimmed, "/")
+		if trimmed == "" {
+			http.Error(w, "Session ID required", http.StatusBadRequest)
+			return
+		}
+		parts := strings.Split(trimmed, "/")
+		sessionID, err := strconv.ParseInt(parts[0], 10, 64)
+		if err != nil || sessionID <= 0 {
+			http.Error(w, "Invalid session ID", http.StatusBadRequest)
+			return
+		}
+		action := ""
+		if len(parts) > 1 {
+			action = parts[1]
+		}
+
+		if action == "restore" {
+			if r.Method != http.MethodPost {
+				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			restored, err := mcp.RestoreChatSession(userID, sessionID)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					http.Error(w, "Session not found", http.StatusNotFound)
+					return
+				}
+				http.Error(w, "Failed to restore chat session", http.StatusInternalServerError)
+				return
+			}
+			globalSessionBroker.Publish(userID, restored.ID, "restored")
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]interface{}{"item": restored.ToSummary()})
+			return
+		}
+
+		if action == "title-refresh" {
+			if r.Method != http.MethodPost {
+				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			entry, err := mcp.GetChatSessionByID(userID, sessionID)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					http.Error(w, "Session not found", http.StatusNotFound)
+					return
+				}
+				http.Error(w, "Failed to load chat session", http.StatusInternalServerError)
+				return
+			}
+			snap := chatharness.ParseUISnapshot(entry.UIStateJSON)
+			var firstPrompt, firstResponse string
+			for _, turn := range snap.Turns {
+				if strings.TrimSpace(turn.UserContent) != "" {
+					firstPrompt = turn.UserContent
+					firstResponse = turn.AssistantContent
+					break
+				}
+			}
+			if strings.TrimSpace(firstPrompt) == "" {
+				w.Header().Set("Content-Type", "application/json")
+				json.NewEncoder(w).Encode(map[string]interface{}{"updated": false, "item": entry.ToSummary()})
+				return
+			}
+			opts := buildChatSessionTitleOptions(authMgr, userID, entry.ModelID, entry.LLMMode)
+			title := buildSavedTurnLLMTitle(r.Context(), firstPrompt, firstResponse, opts)
+			w.Header().Set("Content-Type", "application/json")
+			if strings.TrimSpace(title) == "" {
+				_ = mcp.IncrementChatSessionAutoTitleFailure(userID, sessionID)
+				json.NewEncoder(w).Encode(map[string]interface{}{"updated": false, "item": entry.ToSummary()})
+				return
+			}
+			updated, err := mcp.UpdateChatSessionTitle(userID, sessionID, title, "llm")
+			if err != nil {
+				http.Error(w, "Failed to update title", http.StatusInternalServerError)
+				return
+			}
+			globalSessionBroker.Publish(userID, updated.ID, "title")
+			json.NewEncoder(w).Encode(map[string]interface{}{"updated": true, "item": updated.ToSummary()})
+			return
+		}
+
+		if action == "export" {
+			if r.Method != http.MethodGet {
+				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			entry, err := mcp.GetChatSessionByID(userID, sessionID)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					http.Error(w, "Session not found", http.StatusNotFound)
+					return
+				}
+				http.Error(w, "Failed to load chat session", http.StatusInternalServerError)
+				return
+			}
+			snap := chatharness.ParseUISnapshot(entry.UIStateJSON)
+			format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+			if format == "md" || format == "markdown" {
+				var md strings.Builder
+				title := entry.Title
+				if title == "" {
+					title = "Chat Session"
+				}
+				md.WriteString("# " + title + "\n\n")
+				for _, turn := range snap.Turns {
+					if strings.TrimSpace(turn.UserContent) != "" {
+						md.WriteString("## User\n\n" + turn.UserContent + "\n\n")
+					}
+					if strings.TrimSpace(turn.AssistantContent) != "" {
+						md.WriteString("## Assistant\n\n" + turn.AssistantContent + "\n\n")
+					}
+				}
+				w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+				w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="chat-%d.md"`, entry.ID))
+				_, _ = w.Write([]byte(md.String()))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="chat-%d.json"`, entry.ID))
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"export_version": 1,
+				"exported_at":    time.Now().UTC().Format(time.RFC3339),
+				"session":        entry.ToSummary(),
+				"turns":          snap.Turns,
+			})
+			return
+		}
+
+		if action != "" {
+			http.Error(w, "Not found", http.StatusNotFound)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			entry, err := mcp.GetChatSessionByID(userID, sessionID)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					http.Error(w, "Session not found", http.StatusNotFound)
+					return
+				}
+				http.Error(w, "Failed to load chat session", http.StatusInternalServerError)
+				return
+			}
+			entry = normalizeStaleRunningSession(entry)
+			snap := chatharness.ParseUISnapshot(entry.UIStateJSON)
+			w.Header().Set("ETag", fmt.Sprintf(`"%d"`, entry.Version))
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"item":     entry.ToSummary(),
+				"session":  entry,
+				"snapshot": snap,
+			})
+
+		case http.MethodPatch:
+			var req struct {
+				Title           *string `json:"title"`
+				Pinned          *bool   `json:"pinned"`
+				Archived        *bool   `json:"archived"`
+				ExpectedVersion int     `json:"expected_version"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req); err != nil {
+				http.Error(w, "Invalid JSON payload", http.StatusBadRequest)
+				return
+			}
+			if req.ExpectedVersion == 0 {
+				if ifMatch := strings.Trim(strings.TrimSpace(r.Header.Get("If-Match")), `"`); ifMatch != "" {
+					if v, err := strconv.Atoi(ifMatch); err == nil && v > 0 {
+						req.ExpectedVersion = v
+					}
+				}
+			}
+			updated, err := mcp.PatchChatSession(userID, sessionID, mcp.ChatSessionPatch{
+				Title:           req.Title,
+				Pinned:          req.Pinned,
+				Archived:        req.Archived,
+				ExpectedVersion: req.ExpectedVersion,
+			})
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					http.Error(w, "Session not found", http.StatusNotFound)
+					return
+				}
+				if errors.Is(err, mcp.ErrChatSessionVersionConflict) {
+					w.WriteHeader(http.StatusConflict)
+					json.NewEncoder(w).Encode(map[string]interface{}{
+						"error": "version_conflict",
+						"item":  updated.ToSummary(),
+					})
+					return
+				}
+				http.Error(w, "Failed to update chat session", http.StatusInternalServerError)
+				return
+			}
+			globalSessionBroker.Publish(userID, updated.ID, "updated")
+			w.Header().Set("ETag", fmt.Sprintf(`"%d"`, updated.Version))
+			json.NewEncoder(w).Encode(map[string]interface{}{"item": updated.ToSummary()})
+
+		case http.MethodDelete:
+			hardRaw := strings.TrimSpace(r.URL.Query().Get("hard"))
+			if hardRaw == "1" || strings.EqualFold(hardRaw, "true") {
+				if err := mcp.HardDeleteChatSession(userID, sessionID); err != nil {
+					if errors.Is(err, sql.ErrNoRows) {
+						http.Error(w, "Session not found", http.StatusNotFound)
+						return
+					}
+					http.Error(w, "Failed to delete chat session", http.StatusInternalServerError)
+					return
+				}
+				globalSessionBroker.Publish(userID, sessionID, "deleted")
+				json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "hard": true})
+				return
+			}
+			deleted, err := mcp.SoftDeleteChatSession(userID, sessionID)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					http.Error(w, "Session not found", http.StatusNotFound)
+					return
+				}
+				http.Error(w, "Failed to delete chat session", http.StatusInternalServerError)
+				return
+			}
+			globalSessionBroker.Publish(userID, deleted.ID, "deleted")
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"status":     "ok",
+				"session_id": deleted.ID,
+				"deleted_at": deleted.DeletedAt.Time.UTC().Format(time.RFC3339Nano),
+			})
+
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		}
+	}
+}
+
+func handleChatSessionsImport() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID := strings.TrimSpace(r.Header.Get("X-User-ID"))
+		if userID == "" {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var payload struct {
+			Session struct {
+				Title   string `json:"title"`
+				ModelID string `json:"model_id"`
+				LLMMode string `json:"llm_mode"`
+			} `json:"session"`
+			Title   string                            `json:"title"`
+			ModelID string                            `json:"model_id"`
+			LLMMode string                            `json:"llm_mode"`
+			Turns   []chatharness.SessionTurnSnapshot `json:"turns"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&payload); err != nil {
+			http.Error(w, "Invalid import JSON", http.StatusBadRequest)
+			return
+		}
+		title := strings.TrimSpace(payload.Session.Title)
+		if title == "" {
+			title = strings.TrimSpace(payload.Title)
+		}
+		modelID := strings.TrimSpace(payload.Session.ModelID)
+		if modelID == "" {
+			modelID = strings.TrimSpace(payload.ModelID)
+		}
+		llmMode := strings.TrimSpace(payload.Session.LLMMode)
+		if llmMode == "" {
+			llmMode = strings.TrimSpace(payload.LLMMode)
+		}
+		created, err := mcp.CreateChatSession(userID, title, modelID, llmMode)
+		if err != nil {
+			http.Error(w, "Failed to create imported session", http.StatusInternalServerError)
+			return
+		}
+		if len(payload.Turns) > 0 {
+			for i := range payload.Turns {
+				if strings.TrimSpace(payload.Turns[i].TurnID) == "" {
+					payload.Turns[i].TurnID = fmt.Sprintf("import-turn-%d", i+1)
+				}
+				if strings.TrimSpace(payload.Turns[i].Status) == "" {
+					payload.Turns[i].Status = "completed"
+				}
+			}
+			snap := chatharness.SessionUISnapshot{Turns: payload.Turns}
+			created.UIStateJSON = chatharness.EncodeUISnapshot(snap)
+			created.TurnCount = len(payload.Turns)
+			created, err = mcp.UpsertChatSession(created)
+			if err != nil {
+				http.Error(w, "Failed to persist imported turns", http.StatusInternalServerError)
+				return
+			}
+		}
+		globalSessionBroker.Publish(userID, created.ID, "created")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(map[string]interface{}{"item": created.ToSummary()})
+	}
+}
+
+func handleChatAttachment() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID := strings.TrimSpace(r.Header.Get("X-User-ID"))
+		if userID == "" {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		attachmentID := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/chat-attachments/"), "/")
+		if attachmentID == "" || strings.Contains(attachmentID, "/") {
+			http.Error(w, "Invalid attachment ID", http.StatusBadRequest)
+			return
+		}
+		att, err := mcp.GetChatAttachment(userID, attachmentID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				http.Error(w, "Attachment not found", http.StatusNotFound)
+				return
+			}
+			http.Error(w, "Failed to load attachment", http.StatusInternalServerError)
+			return
+		}
+		fullPath := joinAppDataPath("attachments", att.RelPath)
+		cleanRoot := filepath.Clean(joinAppDataPath("attachments"))
+		cleanPath := filepath.Clean(fullPath)
+		if !strings.HasPrefix(cleanPath, cleanRoot+string(filepath.Separator)) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", att.MimeType)
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+		http.ServeFile(w, r, cleanPath)
 	}
 }
 
@@ -4478,6 +5198,47 @@ func handleModelUnload(w http.ResponseWriter, r *http.Request, app *App, authMgr
 
 // handleChat proxies chat requests to LM Studio with SSE streaming
 // handleChat proxies chat requests to LM Studio with SSE streaming
+// narrowToolsForExplicitSkills restricts the LLM tool catalog when the user
+// explicitly selected skill(s) declaring requires-tools (e.g. wikipedia-search ->
+// read_web_page), keeping companion read_buffered_source for web skills so small
+// models focus on the requested procedure instead of 20+ unrelated tools.
+func narrowToolsForExplicitSkills(selected []skillkit.Skill, tools []promptkit.ToolDefinition) []promptkit.ToolDefinition {
+	if len(selected) == 0 || len(tools) == 0 {
+		return tools
+	}
+	allowed := map[string]bool{}
+	hasWebTool := false
+	for _, skill := range selected {
+		for _, req := range skill.RequiresTools {
+			name := strings.TrimSpace(req)
+			if name == "" {
+				continue
+			}
+			allowed[name] = true
+			switch name {
+			case "read_web_page", "search_web", "search_web_multi", "naver_search", "namu_wiki":
+				hasWebTool = true
+			}
+		}
+	}
+	if len(allowed) == 0 {
+		return tools
+	}
+	if hasWebTool {
+		allowed["read_buffered_source"] = true
+	}
+	narrowed := make([]promptkit.ToolDefinition, 0, len(allowed))
+	for _, tool := range tools {
+		if allowed[tool.Name] {
+			narrowed = append(narrowed, tool)
+		}
+	}
+	if len(narrowed) == 0 {
+		return tools
+	}
+	return narrowed
+}
+
 func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthManager) {
 	requestStart := time.Now()
 	requestElapsedMs := func() int64 {
@@ -4639,9 +5400,35 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	}
 	chatCtx, chatCancel := context.WithTimeout(baseChatCtx, chatTimeout)
 	defer chatCancel()
+	requestedChatSessionID := strings.TrimSpace(r.Header.Get("X-Chat-Session-Id"))
+	var resolvedChatSession mcp.ChatSessionEntry
+	var hasResolvedChatSession bool
 	if !glassesRequest && strings.TrimSpace(userID) != "" {
-		registerCurrentChatCancel(userID, chatCancel)
-		defer unregisterCurrentChatCancel(userID)
+		if requestedChatSessionID != "" && !strings.EqualFold(requestedChatSessionID, "new") {
+			if existing, err := resolveRequestChatSession(userID, requestedChatSessionID); err == nil {
+				resolvedChatSession = existing
+				hasResolvedChatSession = true
+			}
+		} else if requestedChatSessionID == "" {
+			if existing, err := mcp.GetCurrentChatSession(userID); err == nil {
+				resolvedChatSession = existing
+				hasResolvedChatSession = true
+			}
+		}
+		if !hasResolvedChatSession {
+			if created, err := mcp.CreateChatSession(userID, "", "", ""); err == nil {
+				resolvedChatSession = created
+				hasResolvedChatSession = true
+			}
+		}
+	}
+	activeSessionKey := "default"
+	if hasResolvedChatSession && strings.TrimSpace(resolvedChatSession.SessionKey) != "" {
+		activeSessionKey = resolvedChatSession.SessionKey
+	}
+	if !glassesRequest && strings.TrimSpace(userID) != "" {
+		registerChatCancel(userID, activeSessionKey, chatCancel)
+		defer unregisterChatCancel(userID, activeSessionKey)
 	}
 
 	clientStreaming := true
@@ -4819,7 +5606,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 					}
 				}
 			} else if gemmaFromNative && !glassesChat && contextStrategy != "none" && statefulResetReason == "" && userID != "" {
-				if session, err := mcp.GetCurrentChatSession(userID); err == nil {
+				if hasResolvedChatSession {
+					fallback = chatharness.ParseUISnapshot(resolvedChatSession.UIStateJSON).Turns
+				} else if session, err := mcp.GetCurrentChatSession(userID); err == nil {
 					fallback = chatharness.ParseUISnapshot(session.UIStateJSON).Turns
 				}
 			}
@@ -4906,7 +5695,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	}
 	hasPreviousResponseID := llmMode == "stateful" && chatharness.IsValidResponseID(incomingPreviousResponseID)
 	if !glassesRequest && !hasPreviousResponseID && llmMode == "stateful" && strings.TrimSpace(userID) != "" {
-		if existingSession, err := mcp.GetCurrentChatSession(userID); err == nil && chatharness.IsValidResponseID(existingSession.LastResponseID) {
+		if hasResolvedChatSession && chatharness.IsValidResponseID(resolvedChatSession.LastResponseID) {
+			hasPreviousResponseID = true
+		} else if existingSession, err := mcp.GetCurrentChatSession(userID); err == nil && chatharness.IsValidResponseID(existingSession.LastResponseID) {
 			hasPreviousResponseID = true
 		}
 	}
@@ -4958,11 +5749,17 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		}
 		assembled := false
 		if llmMode != "stateful" && !glassesRequest && userID != "" && chatCtx.Err() == nil {
-			if session, err := mcp.GetCurrentChatSession(userID); err == nil {
-				snapshot := chatharness.ParseUISnapshot(session.UIStateJSON)
-				if len(snapshot.Turns) > 0 {
-					var pastTurn string
-					recentContext, pastTurn, recentContextTurns = assembleChatContext(userID+"\x00"+session.SessionKey, initialUserInputText, clientTurnID, reqMap, snapshot, useMemoryVectors)
+			var session mcp.ChatSessionEntry
+			var sessionErr error
+			if hasResolvedChatSession {
+				session = resolvedChatSession
+			} else {
+				session, sessionErr = mcp.GetCurrentChatSession(userID)
+			}
+			if sessionErr == nil {
+				var pastTurn string
+				recentContext, pastTurn, recentContextTurns = assembleChatContextForSession(userID, session, initialUserInputText, clientTurnID, reqMap, useMemoryVectors)
+				if recentContextTurns > 0 || pastTurn != "" {
 					if pastTurn != "" {
 						autoContext = strings.TrimSpace(pastTurn + "\n\n" + autoContext)
 					}
@@ -4974,6 +5771,8 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		if !assembled {
 			if gemmaHasRoleHistory {
 				recentContextSource = "role_history"
+			} else if hasResolvedChatSession {
+				recentContext, recentContextTurns, recentContextSource = getRecentConversationContext(userID, resolvedChatSession.ID)
 			} else {
 				recentContext, recentContextTurns, recentContextSource = getRecentConversationContext(userID)
 			}
@@ -5053,6 +5852,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			skillQuery += "\n" + weatherQuestion
 		}
 		skillCompilation = compileChatSkills(skillQuery, gemma4Chat, promptTools)
+		if len(skillCompilation.Selected) > 0 {
+			promptTools = narrowToolsForExplicitSkills(skillCompilation.Selected, promptTools)
+		}
 	}
 	weatherCoordinates := ""
 	if enableTools && !glassesRequest && isRegisteredPromptTool("get_current_location", promptTools) && weatherQuestion != "" {
@@ -5259,7 +6061,14 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		sessionUISnapshot     = chatharness.SessionUISnapshot{ToolCards: map[string]chatharness.SessionToolCardSnapshot{}, Messages: []chatharness.SessionMessageSnapshot{}}
 	)
 	if !glassesRequest && strings.TrimSpace(userID) != "" {
-		if existingSession, existingErr := mcp.GetCurrentChatSession(userID); existingErr == nil {
+		existingSession := resolvedChatSession
+		existingErr := sql.ErrNoRows
+		if hasResolvedChatSession {
+			existingErr = nil
+		} else {
+			existingSession, existingErr = mcp.GetCurrentChatSession(userID)
+		}
+		if existingErr == nil {
 			sessionUIStateJSON = existingSession.UIStateJSON
 			sessionUISnapshot = chatharness.ParseUISnapshot(existingSession.UIStateJSON)
 			statefulSummaryText = existingSession.SummaryText
@@ -5364,7 +6173,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		}
 		chatSession, err = mcp.UpsertChatSession(mcp.ChatSessionEntry{
 			UserID:           userID,
-			SessionKey:       "default",
+			SessionKey:       activeSessionKey,
 			Status:           "running",
 			LLMMode:          llmMode,
 			ModelID:          modelID,
@@ -5386,6 +6195,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		} else {
 			chatSessionOK = true
 			sessionStatus = "running"
+			globalSessionBroker.Publish(userID, chatSession.ID, "running")
 		}
 	}
 
@@ -5410,11 +6220,18 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	}
 
 	sessionTracker := chatharness.NewSessionTracker(userID, clientTurnID, chatSession, chatSessionOK, sessionUISnapshot, sessionUIStateJSON)
+	sessionTracker.SetOnPersist(func(saved mcp.ChatSessionEntry) {
+		chatSession = saved
+		globalSessionBroker.Publish(saved.UserID, saved.ID, "session")
+	})
 
 	appendChatEvent := func(role, eventType string, payload interface{}) {
 		sessionTracker.AppendEvent(buildSessionState(), role, eventType, payload)
 		sessionUISnapshot = sessionTracker.Snapshot
 		sessionUIStateJSON = sessionTracker.UIStateJSON
+		if chatSessionOK {
+			globalSessionBroker.Publish(userID, chatSession.ID, eventType)
+		}
 	}
 
 	emitGenerationEvent := func(eventType string, payload map[string]interface{}) {
@@ -5438,6 +6255,25 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			})
 		}
 		sessionTracker.Finalize(buildSessionState())
+		finalSession := sessionTracker.Session
+		if sessionStatus == "idle" && finalSession.ID > 0 {
+			ts := strings.TrimSpace(finalSession.TitleSource)
+			if ts == "" || ts == "auto_pending" || ts == "fallback" {
+				snap := sessionTracker.Snapshot
+				var firstPrompt, firstResponse string
+				for _, turn := range snap.Turns {
+					if strings.TrimSpace(turn.UserContent) != "" && strings.TrimSpace(turn.AssistantContent) != "" {
+						firstPrompt = turn.UserContent
+						firstResponse = turn.AssistantContent
+						break
+					}
+				}
+				if firstPrompt != "" && firstResponse != "" {
+					titleOpts := buildChatSessionTitleOptions(authMgr, userID, modelID, llmMode)
+					startAsyncChatSessionTitleTask(userID, finalSession.ID, firstPrompt, firstResponse, titleOpts)
+				}
+			}
+		}
 	}()
 
 	appendChatEvent("system", "request.prepared", map[string]interface{}{
@@ -5469,14 +6305,33 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				continue
 			}
 			if role, _ := msg["role"].(string); role == "user" {
-				appendChatEvent("user", "message.created", msg)
+				textContent, attRefs := persistDataURLAttachments(userID, chatSession.ID, clientTurnID, msg)
+				// Preserve explicit $skill prefix in session history so the UI renders
+				// skill chips on reload even though LLM-bound messages had it stripped.
+				if strings.TrimSpace(renderedUserInput) != "" {
+					textContent = renderedUserInput
+				}
+				createdPayload := map[string]interface{}{
+					"role":    "user",
+					"content": textContent,
+				}
+				if len(attRefs) > 0 {
+					createdPayload["attachments"] = attRefs
+				}
+				appendChatEvent("user", "message.created", createdPayload)
 				break
 			}
 		}
+	} else if strings.TrimSpace(renderedUserInput) != "" {
+		appendChatEvent("user", "message.created", map[string]interface{}{"content": renderedUserInput})
 	} else if inputStr, ok := reqMap["input"].(string); ok && strings.TrimSpace(inputStr) != "" {
 		appendChatEvent("user", "message.created", map[string]interface{}{"content": inputStr})
 	}
 
+	if chatSessionOK && chatSession.ID > 0 {
+		w.Header().Set("X-Chat-Session-Id", strconv.FormatInt(chatSession.ID, 10))
+		w.Header().Set("X-Chat-Session-Version", strconv.Itoa(chatSession.Version))
+	}
 	emitter, err := chatharness.NewSSEEmitter(w)
 	if err != nil {
 		http.Error(w, "Streaming not supported", http.StatusInternalServerError)

@@ -65,7 +65,7 @@ var workflowDomainCues = map[string][]string{
 	"gmail":      {"이메일", "메일", "지메일", "gmail", "inbox", "받은편지", "받은 편지", "email"},
 	"calendar":   {"캘린더", "달력", "일정", "스케줄", "빈 시간", "비어 있는 시간", "calendar", "schedule", "free time"},
 	"drive":      {"드라이브", "구글 문서", "스프레드시트", "google drive", "gdrive", "google docs", "spreadsheet"},
-	"web":        {"배송", "택배", "트래킹", "송장", "운송장", "추적", "ups", "fedex", "usps", "dhl", "웹사이트", "사이트에서", "홈페이지", "주가", "환율", "운항", "항공편", "실시간", "웹 검색", "웹에서", "인터넷에서", "track", "tracking", "delivery", "shipment", "package", "website", "flight status", "look up", "lookup"},
+	"web":        {"배송", "택배", "트래킹", "송장", "운송장", "추적", "ups", "fedex", "usps", "dhl", "웹사이트", "사이트에서", "홈페이지", "주가", "환율", "운항", "항공편", "실시간", "웹 검색", "웹에서", "인터넷에서", "나무위키", "namuwiki", "위키", "wikipedia", "네이버", "naver", "track", "tracking", "delivery", "shipment", "package", "website", "flight status", "look up", "lookup"},
 	"memory":     {"기억", "메모리", "선호", "지난번에 말한", "예전에 말한", "저장해둔", "저장해 둔", "memory", "preference"},
 	"transcript": {"녹취", "회의록", "전사", "transcript", "recording"},
 	"system":     {"터미널", "명령어", "쉘", "파이썬", "python", "command", "shell", "script"},
@@ -73,6 +73,7 @@ var workflowDomainCues = map[string][]string{
 
 var workflowChainConnectors = []string{
 	"확인해서", "확인하고", "확인한 뒤", "확인한 다음", "찾아서", "찾고", "찾은 뒤", "찾은 다음",
+	"검색해서", "검색하고", "검색한 뒤", "검색한 다음",
 	"읽어서", "읽고", "뽑아서", "추출해서", "조회해서", "조회하고", "비교해서", "참고해서", "바탕으로",
 	"and then", "and check", "and look up", "and lookup", "and track", "and compare", "and verify", "then check", "then look up", "then track",
 }
@@ -82,18 +83,65 @@ var workflowActionCues = []string{
 	"search", "track", "compare", "calculate", "verify", "look up", "lookup",
 }
 
-// workflowInputCandidate is a zero-LLM pre-filter that rejects ordinary single-step
-// requests so simple queries pay zero extra routing latency.
+var workflowBatchCues = []string{
+	"각각", "한명씩", "한 명씩", "하나씩", "차례대로", "일일이", "개별적으로", "개별로",
+	"each", "one by one", "individually", "for each", "all of them",
+}
+
+var workflowBatchExtraIntentCues = []string{
+	"확인", "정리", "요약", "찾아", "알려",
+	"check", "find", "summarize", "list",
+}
+
+func hasMultiEntityBatchStructure(trimmed, lower string) bool {
+	hasList := strings.Count(trimmed, ",") >= 2 ||
+		strings.Count(trimmed, "、") >= 2 ||
+		strings.Count(trimmed, "·") >= 2
+	if !hasList {
+		listLines := 0
+		for _, line := range strings.Split(trimmed, "\n") {
+			l := strings.TrimSpace(line)
+			if strings.HasPrefix(l, "- ") || strings.HasPrefix(l, "* ") || strings.HasPrefix(l, "• ") {
+				listLines++
+			} else if len(l) >= 3 && l[0] >= '1' && l[0] <= '9' && (l[1] == '.' || l[1] == ')') && l[2] == ' ' {
+				listLines++
+			}
+		}
+		hasList = listLines >= 2
+	}
+	if !hasList {
+		return false
+	}
+	for _, group := range [][]string{workflowBatchCues, workflowActionCues, workflowBatchExtraIntentCues} {
+		for _, cue := range group {
+			if strings.Contains(lower, cue) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// workflowInputCandidate is a lightweight, high-recall cheap-exit pre-filter that
+// skips trivial single-shot queries (0ms extra LLM latency) while letting both
+// cross-domain chains and structural multi-entity batch requests reach the LLM
+// intent router (routeWorkflowIntent) for self-judgment.
 func workflowInputCandidate(question string, tools []promptkit.ToolDefinition) bool {
 	trimmed := strings.TrimSpace(question)
 	if len([]rune(trimmed)) < 8 || isRecentInboxRequest(trimmed) {
 		return false
 	}
 	activeDomains := workflowActiveDomains(tools)
-	if len(activeDomains) < 2 {
+	if len(activeDomains) == 0 {
 		return false
 	}
 	lower := strings.ToLower(trimmed)
+	if hasMultiEntityBatchStructure(trimmed, lower) {
+		return true
+	}
+	if len(activeDomains) < 2 {
+		return false
+	}
 	matchedDomains := 0
 	for domain, cues := range workflowDomainCues {
 		if !activeDomains[domain] {
@@ -141,7 +189,7 @@ type workflowIntent struct {
 	Reason          string   `json:"reason"`
 }
 
-func (m desktopTaskModel) routeWorkflowIntent(ctx context.Context, question, history string, domains []string) workflowIntent {
+func (m desktopTaskModel) routeWorkflowIntent(ctx context.Context, question, history string, domains, toolNames []string) workflowIntent {
 	var route workflowIntent
 	schema := taskObject(map[string]any{
 		"mode":             taskEnum("chat", "workflow"),
@@ -149,21 +197,24 @@ func (m desktopTaskModel) routeWorkflowIntent(ctx context.Context, question, his
 		"expected_domains": map[string]any{"type": "array", "items": taskString()},
 		"reason":           taskString(),
 	})
-	prompt := `현재 요청이 서로 다른 도구나 단계의 결과를 다음 단계 입력으로 이어받아야 하는 다단계 작업이면 workflow, 그렇지 않으면 chat으로 분류한다.
+	prompt := `현재 요청이 다단계 도구 실행 계획이 필요한 작업이면 workflow, 그렇지 않으면 chat으로 스스로 판단해 분류한다.
 규칙:
-- 단순 인사, 일반 설명, 개념 질문, 사용법, 번역, 계산 하나, 단일 웹 검색, 단일 이메일 목록 확인, 단일 캘린더 조회, 단일 날씨 조회는 반드시 chat이다.
-- 앞 단계의 도구 결과(예: 메일에서 찾은 트래킹 번호·항공편·일정, 녹취록에서 뽑은 항목, 메모리에서 찾은 조건)를 꺼내서 다음 도구(예: 웹 조회, 캘린더 대조, 비교 계산)로 이어서 처리해야 할 때만 workflow다.
-- 확실하지 않으면 chat을 선택한다.
-- workflow이면 request_evidence에 현재 요청 원문 중 다단계 지시 부분을 그대로 복사하고, expected_domains에 필요한 도메인 이름(예: gmail, web, calendar, drive, memory, transcript, system)을 나열한다. chat이면 request_evidence는 빈 문자열, expected_domains는 빈 배열로 둔다.
+- 단순 인사, 일반 설명, 개념 질문, 사용법, 번역, 계산 하나, 단일 대상 웹 검색, 단일 이메일 목록 확인, 단일 캘린더 조회, 단일 날씨 조회는 반드시 chat이다.
+- 다음 두 가지 중 하나에 해당하면 workflow다:
+  1) 연쇄 다단계 작업: 앞 단계의 도구 결과(예: 메일에서 찾은 트래킹 번호·항공편·일정, 녹취록에서 뽑은 항목, 메모리에서 찾은 조건)를 꺼내서 다음 도구(예: 웹 조회, 캘린더 대조, 비교 계산)로 이어서 처리해야 하는 경우.
+  2) 반복 다중 대상 조회 작업: 여러 대상(예: 3개 이상의 인물·항목·기업·장소 등)을 각각/한 명씩 개별 도구 호출로 조회·확인한 뒤 종합하거나 정리·비교해야 하는 경우.
+- 사용 가능한 도구 목록을 보고 실제 도구 호출이 여러 번 필요한지 판단한다. 확실하지 않으면 chat을 선택한다.
+- workflow이면 request_evidence에 현재 요청 원문 중 다단계 또는 다중 대상 지시 부분을 그대로 복사하고, expected_domains에 필요한 도메인 이름(예: gmail, web, calendar, drive, memory, transcript, system)을 나열한다. chat이면 request_evidence는 빈 문자열, expected_domains는 빈 배열로 둔다.
 예시:
 - "오늘 서울 날씨 알려줘" -> chat
+- "최진실 생년월일 나무위키에서 알려줘" -> chat
 - "최근 이메일 확인해줘" -> chat
 - "UPS가 뭐야?" -> chat
-- "내일 일정 알려줘" -> chat
 - "이메일을 확인해서 ups 배송을 조회 해줘" -> workflow (expected_domains: ["gmail", "web"])
 - "어제 회의 녹취록에서 언급된 일정 뽑아서 캘린더에 겹치는지 확인해줘" -> workflow (expected_domains: ["transcript", "calendar"])
-- "내가 저장해둔 선호 시간대 참고해서 다음 주 캘린더 빈 시간 찾아줘" -> workflow (expected_domains: ["memory", "calendar"])` +
+- "최진실, 이영자, 엄정화, 김희선 각각 생년월일을 한명씩 나무위키에서 검색하고 정리해줘" -> workflow (expected_domains: ["web"])` +
 		"\nAvailable non-desktop tool domains: " + strings.Join(domains, ", ") +
+		"\nAvailable non-desktop tools: " + strings.Join(toolNames, ", ") +
 		"\nCurrent request:\n" + question +
 		"\nRecent conversation (reference only):\n" + history
 
@@ -228,11 +279,11 @@ func workflowAvailableTools(catalog []promptkit.ToolDefinition, receipts []chath
 				continue
 			}
 		case "search_web", "naver_search":
-			if counts["search_web"]+counts["naver_search"] >= 4 {
+			if counts["search_web"]+counts["naver_search"] >= 6 {
 				continue
 			}
 		case "search_web_multi":
-			if counts["search_web"]+counts["naver_search"]+counts["search_web_multi"]*2 >= 4 {
+			if counts["search_web"]+counts["naver_search"]+counts["search_web_multi"]*2 >= 6 {
 				continue
 			}
 		case "execute_command":
@@ -454,7 +505,7 @@ func runWorkflowTask(ctx context.Context, m desktopTaskModel, question, history 
 		catalog = append(catalog, tool)
 	}
 	activeDomainMap := workflowActiveDomains(catalog)
-	if len(activeDomainMap) < 2 || len(catalog) == 0 {
+	if len(activeDomainMap) == 0 || len(catalog) == 0 {
 		return false, ""
 	}
 	domains := make([]string, 0, len(activeDomainMap))
@@ -462,8 +513,13 @@ func runWorkflowTask(ctx context.Context, m desktopTaskModel, question, history 
 		domains = append(domains, d)
 	}
 	slices.Sort(domains)
+	toolNames := make([]string, 0, len(catalog))
+	for _, t := range catalog {
+		toolNames = append(toolNames, t.Name)
+	}
+	slices.Sort(toolNames)
 
-	intent := m.routeWorkflowIntent(ctx, question, history, domains)
+	intent := m.routeWorkflowIntent(ctx, question, history, domains, toolNames)
 	if intent.Mode != "workflow" {
 		return false, ""
 	}
@@ -478,9 +534,9 @@ func runWorkflowTask(ctx context.Context, m desktopTaskModel, question, history 
 	}
 	catalogSummaryJSON, _ := json.Marshal(catalogSummary)
 
-	planPrompt := `Decide whether the CURRENT request truly requires a multi-step tool workflow (2 to 6 dependent steps using the available non-desktop tools).
+	planPrompt := `Decide whether the CURRENT request truly requires a multi-step tool workflow (2 to 6 dependent steps OR iterative per-entity lookup steps using the available non-desktop tools).
 If a single tool call or ordinary conversation can answer the request directly, set workflow_required=false and steps=[].
-Otherwise set workflow_required=true and create 2 to 6 concise, concrete tool-backed steps with observable done_when criteria in the user's language.
+Otherwise set workflow_required=true and create 2 to 6 concise, concrete tool-backed steps (e.g. one step per entity/source when looking up multiple items individually) with observable done_when criteria in the user's language.
 Do not include "summarize" or "report to user" as a separate tool step unless it needs a tool; the final step should be the last information-gathering or verification step needed to answer the user.
 Never plan desktop/screen control actions.` + "\nAvailable tools:\n" + string(catalogSummaryJSON) + "\n" + goalContext
 

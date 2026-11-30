@@ -1,0 +1,276 @@
+/*
+ * Created by DINKIssTyle on 2026.
+ * Copyright (C) 2026 DINKI'ssTyle. All rights reserved.
+ *
+ * Semantic Design Tokens — Hybrid Modern Chat (ChatGPT clarity + Gemini accents)
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* ── Surface Hierarchy (Dark) ── */
+  --surface-canvas: #0e1117;
+  --surface-sidebar: #131720;
+  --surface-elevated: #171c26;
+  --surface-card: #181e29;
+  --surface-card-hover: #1f2736;
+  --surface-card-active: #232d40;
+  --surface-composer: #171c26;
+  --surface-composer-inner: #12161f;
+  --surface-header: rgba(14, 17, 23, 0.82);
+  --surface-overlay: rgba(6, 9, 15, 0.64);
+  --surface-code: #0b0f17;
+  --surface-code-header: #141a26;
+  --surface-pill: rgba(255, 255, 255, 0.06);
+  --surface-pill-hover: rgba(255, 255, 255, 0.11);
+
+  /* ── Ink / Text Hierarchy (Dark) ── */
+  --ink-primary: #e6edf7;
+  --ink-secondary: #b4c0d3;
+  --ink-muted: #8b98ad;
+  --ink-subtle: #66758c;
+  --ink-inverse: #ffffff;
+
+  /* ── Borders (Dark) ── */
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-default: rgba(255, 255, 255, 0.12);
+  --border-strong: rgba(114, 152, 255, 0.34);
+  --border-focus: rgba(114, 152, 255, 0.68);
+
+  /* ── Accents & Status (Dark — Gemini-inspired indigo/blue) ── */
+  --accent-primary: #6b9bff;
+  --accent-primary-rgb: 107, 155, 255;
+  --accent-secondary: #8b7cff;
+  --accent-hover: #85adff;
+  --accent-soft: rgba(107, 155, 255, 0.14);
+  --accent-soft-strong: rgba(107, 155, 255, 0.22);
+  --accent-gradient: linear-gradient(135deg, #6b9bff 0%, #8b7cff 100%);
+
+  --status-running: #6b9bff;
+  --status-running-bg: rgba(107, 155, 255, 0.14);
+  --status-running-border: rgba(107, 155, 255, 0.3);
+
+  --status-success: #4ade80;
+  --status-success-bg: rgba(74, 222, 128, 0.12);
+  --status-success-border: rgba(74, 222, 128, 0.28);
+
+  --status-warning: #fbbf24;
+  --status-warning-bg: rgba(251, 191, 36, 0.12);
+  --status-warning-border: rgba(251, 191, 36, 0.28);
+
+  --status-danger: #f87171;
+  --status-danger-bg: rgba(248, 113, 113, 0.12);
+  --status-danger-border: rgba(248, 113, 113, 0.3);
+
+  /* ── Typography ── */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo",
+    "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco,
+    Consolas, monospace;
+  --text-xs: 11px;
+  --text-sm: 13px;
+  --text-base: 15px;
+  --text-md: 16px;
+  --text-lg: 18px;
+  --text-xl: 22px;
+  --text-2xl: 28px;
+  --chat-font-size: 16px;
+  --chat-line-height: 1.65;
+
+  /* ── Spacing, Radii & Layout ── */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --radius-pill: 999px;
+
+  --sidebar-width: 272px;
+  --chat-column-max-width: 48rem;
+
+  /* ── Elevation & Shadows (Dark) ── */
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.22);
+  --shadow-card: 0 6px 20px rgba(0, 0, 0, 0.24);
+  --shadow-composer: 0 14px 36px rgba(0, 0, 0, 0.34), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --shadow-popover: 0 16px 42px rgba(0, 0, 0, 0.42);
+  --focus-ring: 0 0 0 2px var(--surface-canvas), 0 0 0 4px var(--border-focus);
+
+  /* ── Motion ── */
+  --ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --duration-fast: 150ms;
+  --duration-base: 220ms;
+  --duration-slow: 320ms;
+
+  /* ── Syntax Highlighting Tokens (Dark) ── */
+  --hljs-fg: #d7e0ee;
+  --hljs-comment: #768390;
+  --hljs-keyword: #ff7b72;
+  --hljs-title: #d2a8ff;
+  --hljs-attr: #79c0ff;
+  --hljs-string: #a5d6ff;
+  --hljs-symbol: #ffa657;
+  --hljs-tag: #7ee787;
+  --hljs-addition-bg: rgba(46, 160, 67, 0.18);
+  --hljs-deletion-bg: rgba(248, 81, 73, 0.18);
+
+  /* ── Legacy Variable Aliases (Preserves existing style.css & modals) ── */
+  --bg-color: var(--surface-canvas);
+  --sidebar-bg: var(--surface-sidebar);
+  --bg-card: var(--surface-card);
+  --chat-bg: var(--surface-canvas);
+  --input-bg: var(--surface-composer-inner);
+  --text-color: var(--ink-primary);
+  --text-secondary: var(--ink-secondary);
+  --text-muted: var(--ink-muted);
+  --text-subtle: var(--ink-subtle);
+  --accent-color: var(--accent-primary);
+  --accent-color-rgb: var(--accent-primary-rgb);
+  --border-color: var(--border-default);
+  --error-color: var(--status-danger);
+  --danger-color: #e5484d;
+  --success-color: var(--status-success);
+  --ai-bubble-bg: var(--surface-card);
+  --ai-text-color: var(--ink-primary);
+  --code-bg: var(--surface-code);
+  --composer-shell: var(--surface-composer);
+  --composer-inner: var(--surface-composer-inner);
+  --composer-highlight: rgba(255, 255, 255, 0.12);
+  --composer-glow: rgba(107, 155, 255, 0.14);
+  --composer-ring-soft: rgba(255, 255, 255, 0.12);
+  --composer-ring-strong: rgba(255, 255, 255, 0.9);
+  --saved-library-bg: radial-gradient(circle at top left, rgba(107, 155, 255, 0.12), transparent 42%),
+    linear-gradient(180deg, rgba(14, 17, 23, 0.98), rgba(14, 17, 23, 0.99));
+  --saved-library-header-bg: transparent;
+  --saved-library-search-bg: rgba(255, 255, 255, 0.04);
+  --saved-library-search-shadow: none;
+  --saved-library-search-clear-bg: rgba(255, 255, 255, 0.08);
+  --saved-library-search-clear-hover-bg: rgba(255, 255, 255, 0.14);
+  --saved-library-card-bg: var(--surface-card);
+  --saved-library-card-shadow: var(--shadow-card);
+  --saved-library-title-color: var(--ink-primary);
+  --saved-turn-content-bg: rgba(255, 255, 255, 0.03);
+  --saved-turn-title-edit-bg: rgba(255, 255, 255, 0.035);
+  --saved-turn-title-hover-bg: rgba(255, 255, 255, 0.05);
+  --saved-turn-title-focus-bg: rgba(255, 255, 255, 0.025);
+  --saved-turn-title-btn-bg: rgba(255, 255, 255, 0.06);
+  --saved-turn-title-btn-hover-bg: rgba(255, 255, 255, 0.11);
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+
+  /* ── Surface Hierarchy (Light) ── */
+  --surface-canvas: #ffffff;
+  --surface-sidebar: #f7f8fa;
+  --surface-elevated: #ffffff;
+  --surface-card: #f6f8fb;
+  --surface-card-hover: #eef2f7;
+  --surface-card-active: #e5ecf6;
+  --surface-composer: #ffffff;
+  --surface-composer-inner: #f8fafc;
+  --surface-header: rgba(255, 255, 255, 0.86);
+  --surface-overlay: rgba(15, 23, 42, 0.4);
+  --surface-code: #f6f8fa;
+  --surface-code-header: #eaeef4;
+  --surface-pill: rgba(15, 23, 42, 0.05);
+  --surface-pill-hover: rgba(15, 23, 42, 0.09);
+
+  /* ── Ink / Text Hierarchy (Light) ── */
+  --ink-primary: #18202c;
+  --ink-secondary: #435064;
+  --ink-muted: #5d6c82;
+  --ink-subtle: #7c8aa0;
+  --ink-inverse: #ffffff;
+
+  /* ── Borders (Light) ── */
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-default: rgba(15, 23, 42, 0.13);
+  --border-strong: rgba(37, 99, 235, 0.3);
+  --border-focus: rgba(37, 99, 235, 0.65);
+
+  /* ── Accents & Status (Light) ── */
+  --accent-primary: #2563eb;
+  --accent-primary-rgb: 37, 99, 235;
+  --accent-secondary: #6366f1;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.1);
+  --accent-soft-strong: rgba(37, 99, 235, 0.16);
+  --accent-gradient: linear-gradient(135deg, #2563eb 0%, #6366f1 100%);
+
+  --status-running: #2563eb;
+  --status-running-bg: rgba(37, 99, 235, 0.09);
+  --status-running-border: rgba(37, 99, 235, 0.24);
+
+  --status-success: #0f8c4d;
+  --status-success-bg: rgba(15, 140, 77, 0.09);
+  --status-success-border: rgba(15, 140, 77, 0.24);
+
+  --status-warning: #b45309;
+  --status-warning-bg: rgba(217, 119, 6, 0.1);
+  --status-warning-border: rgba(217, 119, 6, 0.24);
+
+  --status-danger: #c9362c;
+  --status-danger-bg: rgba(201, 54, 44, 0.08);
+  --status-danger-border: rgba(201, 54, 44, 0.24);
+
+  /* ── Elevation & Shadows (Light) ── */
+  --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
+  --shadow-card: 0 6px 20px rgba(15, 23, 42, 0.07);
+  --shadow-composer: 0 12px 32px rgba(15, 23, 42, 0.09), 0 0 0 1px rgba(15, 23, 42, 0.07);
+  --shadow-popover: 0 16px 40px rgba(15, 23, 42, 0.14);
+
+  /* ── Syntax Highlighting Tokens (Light) ── */
+  --hljs-fg: #24292f;
+  --hljs-comment: #6e7781;
+  --hljs-keyword: #cf222e;
+  --hljs-title: #8250df;
+  --hljs-attr: #0550ae;
+  --hljs-string: #0a3069;
+  --hljs-symbol: #953800;
+  --hljs-tag: #116329;
+  --hljs-addition-bg: #dafbe1;
+  --hljs-deletion-bg: #ffebe9;
+
+  /* ── Legacy Aliases (Light overrides) ── */
+  --danger-color: #c9362c;
+  --composer-highlight: rgba(15, 23, 42, 0.08);
+  --composer-glow: rgba(37, 99, 235, 0.12);
+  --composer-ring-soft: rgba(15, 23, 42, 0.12);
+  --composer-ring-strong: rgba(15, 23, 42, 0.28);
+  --saved-library-bg: #ffffff;
+  --saved-library-header-bg: rgba(255, 255, 255, 0.78);
+  --saved-library-search-bg: rgba(255, 255, 255, 0.92);
+  --saved-library-search-shadow: inset 0 1px 3px rgba(15, 23, 42, 0.05);
+  --saved-library-search-clear-bg: rgba(15, 23, 42, 0.06);
+  --saved-library-search-clear-hover-bg: rgba(15, 23, 42, 0.1);
+  --saved-library-card-bg: rgba(255, 255, 255, 0.92);
+  --saved-library-card-shadow: var(--shadow-card);
+  --saved-library-title-color: var(--ink-primary);
+  --saved-turn-content-bg: rgba(255, 255, 255, 0.8);
+  --saved-turn-title-edit-bg: rgba(255, 255, 255, 0.82);
+  --saved-turn-title-hover-bg: #ffffff;
+  --saved-turn-title-focus-bg: #ffffff;
+  --saved-turn-title-btn-bg: rgba(15, 23, 42, 0.04);
+  --saved-turn-title-btn-hover-bg: rgba(15, 23, 42, 0.08);
+}
+
+/* Accessible global focus ring */
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 1ms;
+    --duration-base: 1ms;
+    --duration-slow: 1ms;
+  }
+}

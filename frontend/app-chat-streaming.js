@@ -4,9 +4,10 @@
  */
 
 (function attachDKSTChatStreaming(global) {
-    const TRAILING_SOURCES_HEADING_RE = /^(?:#{1,6}\s*|\*{1,2}\s*)?(?:검색\s*출처|참고\s*출처|참고\s*자료|출처|sources?|references?)(?:\s*\*{1,2})?\s*:?\s*$/i;
+    const TRAILING_SOURCES_EMOJI_LINE_RE = /^(?:[\u{1F300}-\u{1FAFF}\u2600-\u27BF\uFE0F\s])+$/u;
+    const TRAILING_SOURCES_HEADING_RE = /^(?:#{1,6}\s*|\*{1,2}\s*)?(?:[\u{1F300}-\u{1FAFF}\u2600-\u27BF\uFE0F]\s*)*(?:검색\s*출처|참고\s*출처|참고\s*자료|참고|출처|sources?|references?)(?:\s*[\u{1F300}-\u{1FAFF}\u2600-\u27BF\uFE0F])*(?:\s*\*{1,2})?\s*:?\s*$/iu;
     const TRAILING_SOURCE_MD_LINK_RE = /^\s*(?:[-*•+]|\d+[.)])\s*\[((?:\\.|[^\]])+)\]\(\s*(https?:\/\/[^)\s]+)\s*\)(?:\s*[-–—:]\s*(.*))?$/i;
-    const TRAILING_SOURCE_BARE_URL_RE = /^\s*(?:[-*•+]|\d+[.)])\s*(?:([^:]+?)\s*[:\-–—]\s*)?(https?:\/\/\S+)\s*$/i;
+    const TRAILING_SOURCE_BARE_URL_RE = /^\s*(?:[-*•+]|\d+[.)])\s*(?:(.*?)\s*(?:[:\-–—]\s*)?)?(https?:\/\/\S+)\s*$/i;
 
     function unescapeMarkdownSourceTitle(title) {
         return String(title || '')
@@ -27,7 +28,8 @@
         const bareMatch = trimmed.match(TRAILING_SOURCE_BARE_URL_RE);
         if (bareMatch) {
             const url = String(bareMatch[2] || '').replace(/[).,;!?]+$/, '').trim();
-            const title = unescapeMarkdownSourceTitle(bareMatch[1] || '') || url;
+            const rawTitle = String(bareMatch[1] || '').replace(/[\s:\-–—]+$/, '').trim();
+            const title = unescapeMarkdownSourceTitle(rawTitle) || url;
             if (url) return { title, url };
         }
         return null;
@@ -44,9 +46,13 @@
         if (end < 0) {
             return { bodyText: source, sources: [] };
         }
+        const isTrimmableHeadingPrefix = (rawLine) => {
+            const t = String(rawLine || '').trim();
+            return !t || /^[-*_]{3,}$/.test(t) || TRAILING_SOURCES_EMOJI_LINE_RE.test(t);
+        };
         if (TRAILING_SOURCES_HEADING_RE.test(lines[end].trim())) {
             let cut = end;
-            while (cut > 0 && (!lines[cut - 1].trim() || lines[cut - 1].trim() === '---')) cut -= 1;
+            while (cut > 0 && isTrimmableHeadingPrefix(lines[cut - 1])) cut -= 1;
             return { bodyText: lines.slice(0, cut).join('\n').trimEnd(), sources: [] };
         }
 
@@ -66,7 +72,7 @@
             }
             if (parsedReversed.length > 0 && TRAILING_SOURCES_HEADING_RE.test(line)) {
                 let cut = i;
-                while (cut > 0 && (!lines[cut - 1].trim() || lines[cut - 1].trim() === '---')) cut -= 1;
+                while (cut > 0 && isTrimmableHeadingPrefix(lines[cut - 1])) cut -= 1;
                 const seen = new Set();
                 const sources = [];
                 for (let k = parsedReversed.length - 1; k >= 0; k -= 1) {
@@ -337,6 +343,7 @@
             renderAssistantSourcesCard?.(el, sources);
 
             renderMarkdownIntoHost(committedHost, cleanText);
+            global.DKSTCards?.enhanceCodeBlocks?.(committedHost);
             pendingHost.innerHTML = '';
             pendingHost.textContent = '';
             pendingHost.dataset.markdownSource = '';

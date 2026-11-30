@@ -5,9 +5,24 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	"dinkisstyle-chat/internal/mcp"
 )
+
+const (
+	DefaultCheckpointInterval      = 1500 * time.Millisecond
+	DefaultCheckpointRuneThreshold = 1024
+)
+
+type SessionAttachmentRef struct {
+	ID       string `json:"id"`
+	MimeType string `json:"mime_type,omitempty"`
+	FileName string `json:"file_name,omitempty"`
+	ByteSize int64  `json:"byte_size,omitempty"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
+}
 
 type SessionToolHistorySnapshot struct {
 	Tool   string `json:"tool"`
@@ -50,15 +65,20 @@ type SessionTurnSnapshot struct {
 	Task             *DesktopTask             `json:"task,omitempty"`
 	TurnID           string                   `json:"turn_id"`
 	Status           string                   `json:"status,omitempty"`
+	ModelID          string                   `json:"model_id,omitempty"`
 	UserContent      string                   `json:"user_content,omitempty"`
 	AssistantContent string                   `json:"assistant_content,omitempty"`
+	Attachments      []SessionAttachmentRef   `json:"attachments,omitempty"`
+	Error            string                   `json:"error,omitempty"`
+	CreatedAt        string                   `json:"created_at,omitempty"`
+	UpdatedAt        string                   `json:"updated_at,omitempty"`
 	Reasoning        SessionReasoningSnapshot `json:"reasoning,omitempty"`
 	Skills           []SessionSkillSnapshot   `json:"skills,omitempty"`
 	Tool             *SessionToolCardSnapshot `json:"tool,omitempty"`
 }
 
 type SessionUISnapshot struct {
-	ToolCards    map[string]SessionToolCardSnapshot `json:"tool_cards"`
+	ToolCards    map[string]SessionToolCardSnapshot `json:"tool_cards,omitempty"`
 	Messages     []SessionMessageSnapshot           `json:"messages,omitempty"`
 	Turns        []SessionTurnSnapshot              `json:"turns,omitempty"`
 	LastEventSeq int                                `json:"last_event_seq,omitempty"`
@@ -83,12 +103,18 @@ type SessionPersistState struct {
 }
 
 type SessionTracker struct {
-	UserID       string
-	ClientTurnID string
-	Session      mcp.ChatSessionEntry
-	SessionOK    bool
-	Snapshot     SessionUISnapshot
-	UIStateJSON  string
+	UserID                  string
+	ClientTurnID            string
+	Session                 mcp.ChatSessionEntry
+	SessionOK               bool
+	Snapshot                SessionUISnapshot
+	UIStateJSON             string
+	checkpointInterval      time.Duration
+	checkpointRuneThreshold int
+	lastCheckpointAt        time.Time
+	runesSinceCheckpoint    int
+	nowFunc                 func() time.Time
+	onPersist               func(mcp.ChatSessionEntry)
 }
 
 func ParseUISnapshot(raw string) SessionUISnapshot {
@@ -117,18 +143,21 @@ func ParseUISnapshot(raw string) SessionUISnapshot {
 	return snapshot
 }
 
+// EncodeUISnapshot serializes the canonical Turns + LastEventSeq view only,
+// avoiding duplicate legacy Messages/ToolCards payloads while remaining
+// backward-compatible on read via ParseUISnapshot + hydrateLegacySnapshotViews.
 func EncodeUISnapshot(snapshot SessionUISnapshot) string {
-	if snapshot.ToolCards == nil {
-		snapshot.ToolCards = map[string]SessionToolCardSnapshot{}
-	}
-	if snapshot.Messages == nil {
-		snapshot.Messages = []SessionMessageSnapshot{}
-	}
 	if snapshot.Turns == nil {
 		snapshot.Turns = []SessionTurnSnapshot{}
 	}
-	hydrateLegacySnapshotViews(&snapshot)
-	bytes, err := json.Marshal(snapshot)
+	if len(snapshot.Turns) == 0 && (len(snapshot.Messages) > 0 || len(snapshot.ToolCards) > 0) {
+		hydrateLegacySnapshotViews(&snapshot)
+	}
+	canonical := SessionUISnapshot{
+		Turns:        snapshot.Turns,
+		LastEventSeq: snapshot.LastEventSeq,
+	}
+	bytes, err := json.Marshal(canonical)
 	if err != nil {
 		return "{}"
 	}
@@ -136,14 +165,89 @@ func EncodeUISnapshot(snapshot SessionUISnapshot) string {
 }
 
 func NewSessionTracker(userID, clientTurnID string, entry mcp.ChatSessionEntry, ok bool, snapshot SessionUISnapshot, uiStateJSON string) *SessionTracker {
+	nowFn := time.Now
 	return &SessionTracker{
-		UserID:       userID,
-		ClientTurnID: clientTurnID,
-		Session:      entry,
-		SessionOK:    ok,
-		Snapshot:     snapshot,
-		UIStateJSON:  uiStateJSON,
+		UserID:                  userID,
+		ClientTurnID:            clientTurnID,
+		Session:                 entry,
+		SessionOK:               ok,
+		Snapshot:                snapshot,
+		UIStateJSON:             uiStateJSON,
+		checkpointInterval:      DefaultCheckpointInterval,
+		checkpointRuneThreshold: DefaultCheckpointRuneThreshold,
+		lastCheckpointAt:        nowFn(),
+		nowFunc:                 nowFn,
 	}
+}
+
+func (t *SessionTracker) SetCheckpointPolicy(interval time.Duration, runeThreshold int) {
+	if t == nil {
+		return
+	}
+	if interval > 0 {
+		t.checkpointInterval = interval
+	}
+	if runeThreshold > 0 {
+		t.checkpointRuneThreshold = runeThreshold
+	}
+}
+
+func (t *SessionTracker) SetNowFunc(fn func() time.Time) {
+	if t == nil || fn == nil {
+		return
+	}
+	t.nowFunc = fn
+	t.lastCheckpointAt = fn()
+}
+
+func (t *SessionTracker) SetOnPersist(fn func(mcp.ChatSessionEntry)) {
+	if t == nil {
+		return
+	}
+	t.onPersist = fn
+}
+
+func (t *SessionTracker) now() time.Time {
+	if t != nil && t.nowFunc != nil {
+		return t.nowFunc()
+	}
+	return time.Now()
+}
+
+func deltaRuneCount(eventType string, payload interface{}) int {
+	switch strings.TrimSpace(eventType) {
+	case "message.delta", "reasoning.delta":
+	default:
+		return 0
+	}
+	payloadMap, _ := payload.(map[string]interface{})
+	if payloadMap == nil {
+		return 0
+	}
+	for _, key := range []string{"content", "reasoning_content", "text", "full_content"} {
+		if value, ok := payloadMap[key].(string); ok && value != "" {
+			return len([]rune(value))
+		}
+	}
+	return 0
+}
+
+func (t *SessionTracker) shouldCheckpointDelta(eventType string, payload interface{}) bool {
+	if t == nil {
+		return false
+	}
+	added := deltaRuneCount(eventType, payload)
+	if added <= 0 {
+		return false
+	}
+	t.runesSinceCheckpoint += added
+	if t.checkpointRuneThreshold > 0 && t.runesSinceCheckpoint >= t.checkpointRuneThreshold {
+		return true
+	}
+	if t.checkpointInterval > 0 && t.now().Sub(t.lastCheckpointAt) >= t.checkpointInterval {
+		return true
+	}
+	return false
 }
 
 func (t *SessionTracker) AppendEvent(state SessionPersistState, role, eventType string, payload interface{}) {
@@ -171,14 +275,23 @@ func (t *SessionTracker) AppendEvent(state SessionPersistState, role, eventType 
 		updateToolSnapshot(&t.Snapshot, t.ClientTurnID, eventType, payload)
 	}
 	if shouldUpdateSessionTurnSnapshot(eventType) {
-		updateTurnSnapshot(&t.Snapshot, t.ClientTurnID, role, eventType, payload)
+		updateTurnSnapshot(&t.Snapshot, t.ClientTurnID, role, eventType, payload, state.ModelID, t.now())
 	}
-	if shouldPersistSessionUISnapshot(eventType) {
+	shouldCheckpoint := t.shouldCheckpointDelta(eventType, payload)
+	if shouldPersistSessionUISnapshot(eventType) || shouldCheckpoint {
 		t.UIStateJSON = EncodeUISnapshot(t.Snapshot)
 		state.UIStateJSON = t.UIStateJSON
 		t.Session.UIStateJSON = t.UIStateJSON
-		if _, err := mcp.UpsertChatSession(toChatSessionEntry(t.Session.UserID, t.Session.SessionKey, state)); err != nil {
+		t.lastCheckpointAt = t.now()
+		t.runesSinceCheckpoint = 0
+		saved, err := mcp.UpsertChatSession(toChatSessionEntry(t.Session.UserID, t.Session.SessionKey, state))
+		if err != nil {
 			log.Printf("[chat-session] failed to persist ui state for %s: %v", t.UserID, err)
+		} else {
+			t.Session = saved
+			if t.onPersist != nil {
+				t.onPersist(saved)
+			}
 		}
 	}
 }
@@ -214,7 +327,7 @@ func shouldPersistSessionUISnapshot(eventType string) bool {
 		return true
 	}
 	switch strings.TrimSpace(eventType) {
-	case "message.created", "skill.applied", "chat.end", "request.complete", "request.cancelled", "session.cleared":
+	case "message.created", "skill.applied", "chat.end", "request.complete", "request.cancelled", "request.failed", "session.cleared":
 		return true
 	default:
 		return false
@@ -226,7 +339,7 @@ func shouldUpdateSessionTurnSnapshot(eventType string) bool {
 		return true
 	}
 	switch strings.TrimSpace(eventType) {
-	case "message.created", "message.delta", "reasoning.start", "reasoning.delta", "reasoning.end", "skill.applied", "tool_call.start", "tool_call.arguments", "tool_call.success", "tool_call.failure", "chat.end", "request.complete", "request.cancelled", "session.cleared":
+	case "message.created", "message.delta", "reasoning.start", "reasoning.delta", "reasoning.end", "skill.applied", "tool_call.start", "tool_call.arguments", "tool_call.success", "tool_call.failure", "chat.end", "request.complete", "request.cancelled", "request.failed", "session.cleared":
 		return true
 	default:
 		return false
@@ -237,12 +350,43 @@ func (t *SessionTracker) Finalize(state SessionPersistState) {
 	if t == nil || !t.SessionOK {
 		return
 	}
+	if strings.EqualFold(strings.TrimSpace(state.Status), "failed") || strings.EqualFold(strings.TrimSpace(state.Status), "interrupted") {
+		MarkInterruptedTurns(&t.Snapshot)
+	}
 	t.UIStateJSON = EncodeUISnapshot(t.Snapshot)
 	state.UIStateJSON = t.UIStateJSON
 	t.Session.UIStateJSON = t.UIStateJSON
-	if _, err := mcp.UpsertChatSession(toChatSessionEntry(t.Session.UserID, t.Session.SessionKey, state)); err != nil {
+	t.lastCheckpointAt = t.now()
+	t.runesSinceCheckpoint = 0
+	saved, err := mcp.UpsertChatSession(toChatSessionEntry(t.Session.UserID, t.Session.SessionKey, state))
+	if err != nil {
 		log.Printf("[chat-session] failed to finalize current session for %s: %v", t.UserID, err)
+		return
 	}
+	t.Session = saved
+	if t.onPersist != nil {
+		t.onPersist(saved)
+	}
+}
+
+// MarkInterruptedTurns transitions any in-flight ("running" or "streaming") turns
+// to "interrupted" while preserving all checkpointed assistant/reasoning content.
+func MarkInterruptedTurns(snapshot *SessionUISnapshot) bool {
+	if snapshot == nil {
+		return false
+	}
+	changed := false
+	for i := range snapshot.Turns {
+		status := strings.ToLower(strings.TrimSpace(snapshot.Turns[i].Status))
+		if status == "running" || status == "streaming" {
+			snapshot.Turns[i].Status = "interrupted"
+			if strings.EqualFold(strings.TrimSpace(snapshot.Turns[i].Reasoning.State), "running") {
+				snapshot.Turns[i].Reasoning.State = "interrupted"
+			}
+			changed = true
+		}
+	}
+	return changed
 }
 
 func toChatSessionEntry(userID, sessionKey string, state SessionPersistState) mcp.ChatSessionEntry {
@@ -807,7 +951,7 @@ func updateMessageSnapshot(snapshot *SessionUISnapshot, turnID, role, eventType 
 	}
 }
 
-func updateTurnSnapshot(snapshot *SessionUISnapshot, turnID, role, eventType string, payload interface{}) {
+func updateTurnSnapshot(snapshot *SessionUISnapshot, turnID, role, eventType string, payload interface{}, meta ...interface{}) {
 	if snapshot == nil || strings.TrimSpace(turnID) == "" {
 		return
 	}
@@ -815,6 +959,29 @@ func updateTurnSnapshot(snapshot *SessionUISnapshot, turnID, role, eventType str
 	if turn == nil {
 		return
 	}
+	modelID := ""
+	now := time.Now().UTC()
+	for _, m := range meta {
+		switch v := m.(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				modelID = strings.TrimSpace(v)
+			}
+		case time.Time:
+			if !v.IsZero() {
+				now = v.UTC()
+			}
+		}
+	}
+	nowISO := now.UTC().Format(time.RFC3339Nano)
+	if turn.CreatedAt == "" {
+		turn.CreatedAt = nowISO
+	}
+	turn.UpdatedAt = nowISO
+	if modelID != "" && turn.ModelID == "" {
+		turn.ModelID = modelID
+	}
+
 	msg := ensureMessageSnapshot(snapshot, turnID)
 	turn.UserContent = msg.UserContent
 	turn.AssistantContent = msg.AssistantContent
@@ -833,6 +1000,19 @@ func updateTurnSnapshot(snapshot *SessionUISnapshot, turnID, role, eventType str
 	}
 
 	switch strings.TrimSpace(eventType) {
+	case "message.created":
+		if role == "user" {
+			if payloadMap, ok := payload.(map[string]interface{}); ok {
+				if rawAtt, ok := payloadMap["attachments"]; ok && rawAtt != nil {
+					if bytes, err := json.Marshal(rawAtt); err == nil {
+						var refs []SessionAttachmentRef
+						if json.Unmarshal(bytes, &refs) == nil && len(refs) > 0 {
+							turn.Attachments = refs
+						}
+					}
+				}
+			}
+		}
 	case "task.progress":
 		payloadMap, _ := payload.(map[string]interface{})
 		if raw, err := json.Marshal(payloadMap["task"]); err == nil {
@@ -841,14 +1021,14 @@ func updateTurnSnapshot(snapshot *SessionUISnapshot, turnID, role, eventType str
 				turn.Task = &task
 			}
 		}
-		turn.Status = "running"
+		turn.Status = "streaming"
 	case "reasoning.start", "reasoning.delta":
-		turn.Status = "running"
+		turn.Status = "streaming"
 		turn.Reasoning.State = "running"
 	case "reasoning.end":
 		turn.Reasoning.State = "completed"
 		if strings.TrimSpace(turn.Status) == "" {
-			turn.Status = "running"
+			turn.Status = "streaming"
 		}
 	case "skill.applied":
 		payloadMap, _ := payload.(map[string]interface{})
@@ -860,32 +1040,42 @@ func updateTurnSnapshot(snapshot *SessionUISnapshot, turnID, role, eventType str
 				}
 			}
 		}
-		turn.Status = "running"
+		turn.Status = "streaming"
 	case "tool_call.start", "tool_call.arguments":
-		turn.Status = "running"
+		turn.Status = "streaming"
 	case "tool_call.success":
-		turn.Status = "running"
+		turn.Status = "streaming"
 	case "tool_call.failure":
-		turn.Status = "running"
+		turn.Status = "streaming"
 	case "message.delta":
-		turn.Status = "running"
+		turn.Status = "streaming"
 	case "chat.end", "request.complete":
 		turn.Status = "completed"
+		turn.Error = ""
 		if turn.Reasoning.DurationMS > 0 || strings.TrimSpace(turn.Reasoning.Content) != "" {
 			turn.Reasoning.State = "completed"
 		}
 	case "request.cancelled":
 		turn.Status = "cancelled"
+	case "request.failed":
+		turn.Status = "interrupted"
+		if payloadMap, ok := payload.(map[string]interface{}); ok {
+			if errMsg, ok := payloadMap["error"].(string); ok && strings.TrimSpace(errMsg) != "" {
+				turn.Error = strings.TrimSpace(errMsg)
+			}
+		}
 	case "session.cleared":
 		turn.Status = ""
 		turn.UserContent = ""
 		turn.AssistantContent = ""
+		turn.Attachments = nil
+		turn.Error = ""
 		turn.Reasoning = SessionReasoningSnapshot{}
 		turn.Skills = nil
 		turn.Tool = nil
 	default:
 		if strings.TrimSpace(turn.Status) == "" && (strings.TrimSpace(turn.AssistantContent) != "" || strings.TrimSpace(turn.Reasoning.Content) != "") {
-			turn.Status = "running"
+			turn.Status = "streaming"
 		}
 	}
 }

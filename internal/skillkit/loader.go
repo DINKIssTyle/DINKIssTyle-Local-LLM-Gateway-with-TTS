@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -120,7 +121,23 @@ func LoadAndCompile(config Config, userText string) Compilation {
 		}
 	}
 	selected := selectSkills(filtered, userText, len(filtered), config.PreferredNamespaces)
-	if config.CompactDiscovery {
+	hasExplicit := false
+	for _, candidate := range selected {
+		if candidate.explicit {
+			hasExplicit = true
+			break
+		}
+	}
+	if hasExplicit && (config.CompactDiscovery || config.CompactRest) {
+		var onlyExplicit []scoredSkill
+		for _, candidate := range selected {
+			if candidate.explicit {
+				candidate.compact = false
+				onlyExplicit = append(onlyExplicit, candidate)
+			}
+		}
+		selected = onlyExplicit
+	} else if config.CompactDiscovery {
 		var relevant []scoredSkill
 		for _, candidate := range selected {
 			if candidate.explicit || candidate.score > 0 || candidate.skill.Discovery == "always" {
@@ -163,7 +180,7 @@ func LoadAndCompile(config Config, userText string) Compilation {
 			}
 		}
 	}
-	prompt, included, issues := compilePrompt(selected, config.MaxPromptChars)
+	prompt, included, issues := compilePrompt(selected, config.MaxPromptChars, userText)
 	diagnostics = append(diagnostics, issues...)
 
 	return Compilation{
@@ -657,11 +674,41 @@ func explicitlySelected(skills []Skill, userText string) []Skill {
 	return selected
 }
 
-func compilePrompt(selected []scoredSkill, maxChars int) (string, []Skill, []Diagnostic) {
+var explicitSkillPrefixPattern = regexp.MustCompile(`(?i)^(?:\$(?:builtin|user):[a-z0-9-]+(?:\s+|$))+`)
+
+// StripExplicitSkillInvocations removes leading $builtin:... / $user:... skill
+// invocation prefixes from user text before sending it to the LLM so repeated
+// invocations of the same skill do not drown out short new queries (e.g. "dlss").
+// If stripping would leave an empty string, the original trimmed text is returned.
+func StripExplicitSkillInvocations(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return ""
+	}
+	cleaned := strings.TrimSpace(explicitSkillPrefixPattern.ReplaceAllString(trimmed, ""))
+	if cleaned == "" {
+		return trimmed
+	}
+	return cleaned
+}
+
+func compilePrompt(selected []scoredSkill, maxChars int, userText string) (string, []Skill, []Diagnostic) {
 	if len(selected) == 0 {
 		return "", nil, nil
 	}
-	const header = "\n\n### AVAILABLE SKILL PROCEDURES ###\nDecide from the current user's intent whether any procedure below is relevant. These are available references, not automatically applied instructions. Ignore irrelevant procedures; a shared word is not sufficient relevance. An explicit $skill request takes priority. Skills do not grant tools or permissions. A skill ID such as builtin:wttr-weather is a procedure identifier, NOT a callable tool. Apply its instructions by calling actual tools from the provided tool definitions; never call a skill ID as a tool name. For a relevant procedure, follow its prescribed source, direct URL, and tool order instead of generic search routing. If no procedure is relevant, answer normally.\n"
+	hasExplicit := false
+	for _, candidate := range selected {
+		if candidate.explicit {
+			hasExplicit = true
+			break
+		}
+	}
+	const defaultHeader = "\n\n### AVAILABLE SKILL PROCEDURES ###\nDecide from the current user's intent whether any procedure below is relevant. These are available references, not automatically applied instructions. Ignore irrelevant procedures; a shared word is not sufficient relevance. An explicit $skill request takes priority. Skills do not grant tools or permissions. A skill ID such as builtin:wttr-weather is a procedure identifier, NOT a callable tool. Apply its instructions by calling actual tools from the provided tool definitions; never call a skill ID as a tool name. For a relevant procedure, follow its prescribed source, direct URL, and tool order instead of generic search routing. If no procedure is relevant, answer normally.\n"
+	header := defaultHeader
+	if hasExplicit {
+		cleanQuery := StripExplicitSkillInvocations(userText)
+		header = fmt.Sprintf("\n\n### AVAILABLE SKILL PROCEDURES ###\nThe user explicitly requested the skill procedure(s) below for the current query (%q). Treat this as a NEW independent lookup for %q — NEVER reuse or repeat a previous turn's answer or assume it is a duplicate request. Execute the skill's prescribed source, direct URL, and required tool call(s) fresh now. Skills do not grant tools or permissions. A skill ID such as builtin:wttr-weather is a procedure identifier, NOT a callable tool. Apply its instructions by calling actual tools from the provided tool definitions; never call a skill ID as a tool name.\n", cleanQuery, cleanQuery)
+	}
 	const footer = "### END AVAILABLE SKILL PROCEDURES ###\n"
 
 	b := strings.Builder{}

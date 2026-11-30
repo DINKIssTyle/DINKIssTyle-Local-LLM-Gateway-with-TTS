@@ -207,7 +207,9 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.equal(glassesBatteryText(0),'0%');
  assert.equal(glassesBatteryText(undefined),'--');
  const {speechSegmentOptions,SpeechSegmenter,mergePCM,pcmLevel}=await import('./audio-segments.mjs');
- Object.assign(context,{speechSegmentOptions,SpeechSegmenter,mergePCM,pcmLevel});
+ const {KWSClient}=await import('./kws-client.mjs');
+ const {encodeIMAADPCM}=await import('./adpcm.mjs');
+ Object.assign(context,{speechSegmentOptions,SpeechSegmenter,mergePCM,pcmLevel,KWSClient,encodeIMAADPCM});
  const vad=new SpeechSegmenter();
  const voiced=Buffer.alloc(3200);for(let i=0;i<voiced.length;i+=2)voiced.writeInt16LE(5000,i);
  for(let i=0;i<20;i++)assert.equal(vad.push(Buffer.alloc(3200)),null,'silence must not generate clips');

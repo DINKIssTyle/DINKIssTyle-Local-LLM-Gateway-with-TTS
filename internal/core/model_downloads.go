@@ -299,6 +299,25 @@ func (a *App) getManagedModelDownloadPlan(key string) (ManagedModelStatus, []Dow
 		}
 		return getSTTModelStatusFor(qwenSTTModelID), specs, installQwenSTTDependencies, nil
 
+	case "stt:" + kwsModelID:
+		dir := getWritableSTTAssetsDir(kwsModelID)
+		archivePath := filepath.Join(dir, "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2")
+		specs := []DownloadFileSpec{
+			{URL: kwsModelArchiveURL, DestPath: archivePath, Label: "sherpa-onnx-kws-en.tar.bz2"},
+		}
+		return getKWSModelStatus(), specs, func() error {
+			if err := extractKWSArchive(archivePath, dir); err != nil {
+				return err
+			}
+			if err := installKWSDependencies(); err != nil {
+				return err
+			}
+			if a.ctx != nil {
+				wruntime.EventsEmit(a.ctx, "assets-ready")
+			}
+			return nil
+		}, nil
+
 	default:
 		return ManagedModelStatus{}, nil, nil, fmt.Errorf("unknown managed model key: %s", key)
 	}

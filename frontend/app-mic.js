@@ -67,6 +67,8 @@
             return !!(AppState.audio?.isPlayingQueue
                 || AppState.audio?.currentAudio
                 || AppState.audio?.streamingTTSActive
+                || AppState.audio?.playbackStatus === 'loading'
+                || AppState.audio?.playbackStatus === 'playing'
                 || global.speechSynthesis?.speaking);
         }
 
@@ -160,15 +162,68 @@
             return !!(AppState.chat?.isGenerating || isSpeaking());
         }
 
-        function encodePCM16Base64(audio) {
-            const bytes = new Uint8Array(audio.length * 2);
-            const view = new DataView(bytes.buffer);
-            audio.forEach((sample, i) => view.setInt16(i * 2, sample, true));
+        const IMA_INDEX_TABLE = new Int8Array([-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8]);
+        const IMA_STEP_TABLE = new Int16Array([
+            7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+            50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+            337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+            2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+            15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+        ]);
+
+        function bytesToBase64(bytes) {
             let binary = '';
             for (let i = 0; i < bytes.length; i += 8192) {
                 binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
             }
             return global.btoa(binary);
+        }
+
+        function encodeIMAADPCMFromInt16(audio) {
+            const samples = audio.length;
+            if (samples === 0) return new Uint8Array(0);
+            const first = audio[0];
+            const nibbles = samples - 1;
+            const out = new Uint8Array(4 + ((nibbles + 1) >> 1));
+            const outView = new DataView(out.buffer);
+            outView.setInt16(0, first, true);
+            out[2] = 0;
+            out[3] = (nibbles & 1) ? 1 : 0;
+            let predictor = first;
+            let index = 0;
+            for (let i = 0; i < nibbles; i++) {
+                const sample = audio[i + 1];
+                let step = IMA_STEP_TABLE[index];
+                let diff = sample - predictor;
+                let code = 0;
+                if (diff < 0) { code = 8; diff = -diff; }
+                let vpdiff = step >> 3;
+                if (diff >= step) { code |= 4; diff -= step; vpdiff += step; }
+                step >>= 1;
+                if (diff >= step) { code |= 2; diff -= step; vpdiff += step; }
+                step >>= 1;
+                if (diff >= step) { code |= 1; vpdiff += step; }
+                predictor = (code & 8) ? predictor - vpdiff : predictor + vpdiff;
+                if (predictor > 32767) predictor = 32767;
+                else if (predictor < -32768) predictor = -32768;
+                index += IMA_INDEX_TABLE[code];
+                if (index < 0) index = 0;
+                else if (index > 88) index = 88;
+                const byteIdx = 4 + (i >> 1);
+                if ((i & 1) === 0) out[byteIdx] = code & 0x0f;
+                else out[byteIdx] |= (code & 0x0f) << 4;
+            }
+            return out;
+        }
+
+        function encodeSTTAudio(audio) {
+            if (config.sttAudioCodec === 'adpcm') {
+                return { audio: bytesToBase64(encodeIMAADPCMFromInt16(audio)), format: 'adpcm' };
+            }
+            const bytes = new Uint8Array(audio.length * 2);
+            const view = new DataView(bytes.buffer);
+            audio.forEach((sample, i) => view.setInt16(i * 2, sample, true));
+            return { audio: bytesToBase64(bytes), format: 'pcm' };
         }
 
         function isCurrent(id) {
@@ -199,6 +254,11 @@
 
         async function acceptTranscript(text, id, options = {}) {
             if (!isCurrent(id)) return;
+            // Never accept or auto-send transcripts captured while TTS is speaking (echo guard).
+            if (isSpeaking()) {
+                if (config.sttContinuous && isCurrent(id)) scheduleListen(id);
+                return;
+            }
             text = String(text || '').trim();
             if (messageInput) {
                 if (typeof options.baseText === 'string') {
@@ -233,6 +293,14 @@
             AppState.input.isSTTActive = true;
             const id = ++session;
             updateUIState();
+            if (isBusy()) {
+                if (config.sttContinuous) {
+                    scheduleListen(id);
+                } else {
+                    stop({ suppressAutoSend: true, forceAbort: true });
+                }
+                return;
+            }
             if (usesServerSTT()) {
                 startLocal(id).catch(error => { if (isCurrent(id)) reportError(error); });
             } else startBrowser(id);
@@ -322,10 +390,16 @@
                 global.clearInterval(pauseTimer);
                 if (AppState.input.recognition === recognition) AppState.input.recognition = null;
                 if (!isCurrent(id) || failed) return;
+                if (isSpeaking()) {
+                    browserHasText = false;
+                    if (config.sttContinuous && isCurrent(id)) scheduleListen(id);
+                    else stop({ suppressAutoSend: true, forceAbort: true });
+                    return;
+                }
                 if (messageInput && browserHasText) {
                     messageInput.value = browserCommittedText;
                 }
-                const shouldSend = browserHasText && !paused && !AppState.input.sttSuppressAutoSend;
+                const shouldSend = browserHasText && !paused && !isSpeaking() && !AppState.input.sttSuppressAutoSend;
                 browserHasText = false;
                 if (!config.sttContinuous) stop();
                 try {
@@ -406,12 +480,13 @@
                     const controller = new AbortController();
                     previewController = controller;
                     try {
+                        const encoded = encodeSTTAudio(audioSnapshot);
                         const response = await global.fetch('/api/stt/preview', {
                             method: 'POST', credentials: 'same-origin', signal: controller.signal,
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({
-                                engine, fallback: false, audio: encodePCM16Base64(audioSnapshot),
-                                format: 'pcm', sampleRate: 16000,
+                                engine, fallback: false, audio: encoded.audio,
+                                format: encoded.format, sampleRate: 16000,
                                 language: config.ttsLang || 'ko', speechFilter: 'strict',
                                 sessionId: localSessionId, segmentId: segId, revision: rev
                             })
@@ -495,11 +570,11 @@
             const controller = new AbortController();
             requestController = controller;
             try {
-                // Encode explicitly as little-endian PCM16, as expected by the server STT engines.
+                const encoded = encodeSTTAudio(audio);
                 const response = await global.fetch('/api/stt/transcribe', {
                     method: 'POST', credentials: 'same-origin', signal: controller.signal,
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ engine, fallback: false, audio: encodePCM16Base64(audio), format: 'pcm', sampleRate: 16000,
+                    body: JSON.stringify({ engine, fallback: false, audio: encoded.audio, format: encoded.format, sampleRate: 16000,
                         language: config.ttsLang || 'ko', speechFilter: 'strict' })
                 });
                 if (!response.ok) throw new Error(await response.text());

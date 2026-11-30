@@ -102,14 +102,17 @@
 
     <!-- Fonts -->
     <link rel="preload" href="vendor/fonts/jetbrains-mono-400-latin.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="preload" href="vendor/fonts/material-icons-round.woff2?v=4" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="vendor/fonts/material-icons-round.woff2?v=5" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="fonts.css?v=2">
 
     <!-- Icons -->
-    <link rel="stylesheet" href="icons.css?v=4">
+    <link rel="stylesheet" href="icons.css?v=5">
 
     <!-- Styles -->
-    <link rel="stylesheet" href="style.css?v=21">
+    <link rel="stylesheet" href="styles/tokens.css?v=2">
+    <link rel="stylesheet" href="style.css?v=28">
+    <link rel="stylesheet" href="styles/sidebar.css?v=6">
+    <link rel="stylesheet" href="styles/cards.css?v=6">
 
     <!-- Highlight.js -->
     <link rel="stylesheet" href="vendor/github-dark.min.css">
@@ -395,6 +398,14 @@
                             <option value="qwen3-asr" data-i18n="setting.sttMethod.qwen">서버 Qwen3-ASR (Apple Silicon)</option>
                         </select>
                         <p class="setting-desc" data-i18n="setting.sttMethod.desc">Whisper·Qwen3-ASR은 서버 Asset Manager에서 해당 STT 모델을 설치해야 합니다. Qwen3-ASR은 Apple Silicon Mac에서 사용할 수 있습니다. 음성 입력 언어는 TTS 언어 설정을 따릅니다.</p>
+                    </div>
+                    <div class="setting-item">
+                        <label for="cfg-stt-audio-codec" data-i18n="setting.sttAudioCodec.label">STT 오디오 전송 압축</label>
+                        <select id="cfg-stt-audio-codec">
+                            <option value="pcm" data-i18n="setting.sttAudioCodec.pcm">무압축 (PCM16 · 기본)</option>
+                            <option value="adpcm" data-i18n="setting.sttAudioCodec.adpcm">압축 (IMA-ADPCM · 데이터 약 1/4)</option>
+                        </select>
+                        <p class="setting-desc" data-i18n="setting.sttAudioCodec.desc">서버 Whisper·Qwen3-ASR 사용 시 IMA-ADPCM으로 압축 전송하여 모바일 데이터 사용량을 약 4분의 1로 줄입니다.</p>
                     </div>
                     <div class="setting-item">
                         <div class="setting-toggle" onclick="toggleSwitch('cfg-stt-continuous')">
@@ -735,129 +746,193 @@
     </div>
 
 
-    <!-- Main Chat -->
-    <div id="main-chat">
-
-        <div id="chat-header">
-            <div class="chat-header-left">
-                <button class="icon-btn header-library-btn" onclick="toggleSavedLibrary()" title="Saved Library">
-                    <span class="material-icons-round">local_library</span>
-                </button>
-                <div class="header-model-picker">
-                    <button id="header-model-trigger" class="header-model-trigger" type="button"
-                        onclick="openModelPickerModal(event)" aria-haspopup="dialog" aria-expanded="false"
-                        title="Select model">
-                        <span id="header-model-name" class="header-model-name">Loading...</span>
-                        <span class="material-icons-round header-model-trigger-icon">keyboard_arrow_down</span>
-                    </button>
+    <!-- App Shell: Collapsible History Sidebar + Main Chat -->
+    <div id="app-shell">
+        <div id="sidebar-backdrop" onclick="closeMobileSidebar()" aria-hidden="true"></div>
+        <aside id="app-sidebar" aria-label="Chat History">
+            <div class="sidebar-header">
+                <div class="sidebar-brand">
+                    <span class="sidebar-brand-mark" aria-hidden="true">
+                        <span class="material-icons-round">auto_awesome</span>
+                    </span>
+                    <span class="sidebar-brand-text">DKST Chat</span>
                 </div>
-            </div>
-            <div class="chat-header-actions">
-                <div class="font-size-controls" aria-label="Text size controls">
-                    <button class="icon-btn" onclick="adjustChatFontSize(-1)" title="Decrease text size">
-                        <span class="material-icons-round">remove</span>
-                    </button>
-                    <button class="icon-btn" onclick="adjustChatFontSize(1)" title="Increase text size">
-                        <span class="material-icons-round">add</span>
-                    </button>
-                </div>
-                <button class="icon-btn" onclick="clearChat()" title="Clear Chat">
-                    <span class="material-icons-round">delete_outline</span>
-                </button>
-                <button class="icon-btn" onclick="openSettingsModal()" title="Settings">
-                    <span class="material-icons-round">settings</span>
+                <button id="sidebar-collapse-btn" class="icon-btn" type="button" onclick="toggleSidebar()"
+                    data-i18n-title="action.toggleSidebar" title="Toggle Sidebar" aria-label="Toggle Sidebar">
+                    <span class="material-icons-round">left_panel_close</span>
                 </button>
             </div>
-        </div>
-
-        <div id="chat-scroll-region" class="chat-scroll-region">
-            <div id="chat-messages">
-                <!-- Messages will be injected here -->
-                <!-- Messages will be injected here -->
+            <div class="sidebar-new-chat-wrap">
+                <button id="sidebar-new-chat-btn" class="sidebar-new-chat-btn" type="button" onclick="startNewChat()">
+                    <span class="material-icons-round" aria-hidden="true">edit_square</span>
+                    <span data-i18n="action.newChat">New Chat</span>
+                </button>
             </div>
-            <div id="chat-restore-overlay" class="chat-restore-overlay" hidden aria-live="polite"></div>
-        </div>
-
-        <button id="scroll-to-bottom-btn" class="scroll-to-bottom-btn" type="button" onclick="jumpToLatestMessages()"
-            title="Scroll to bottom" aria-label="Scroll to bottom" aria-hidden="true">
-            <span class="material-icons-round">keyboard_arrow_down</span>
-        </button>
-
-        <div id="reasoning-control-bar" class="reasoning-control-bar" hidden aria-hidden="true">
-            <select id="composer-reasoning-select" class="reasoning-control-select" aria-label="Reasoning control">
-                <option value="">Auto</option>
-            </select>
-        </div>
-
-        <section id="saved-library-view" class="saved-library-view" hidden>
-            <div class="saved-library-header">
-                <div class="saved-library-tabs" role="tablist" aria-label="Library">
-                    <button id="library-saved-tab" type="button" role="tab" data-library-tab="saved" aria-selected="true" aria-controls="saved-library-list" data-i18n="library.savedTab">Saved Turns</button>
-                    <button id="library-transcripts-tab" type="button" role="tab" data-library-tab="transcripts" aria-selected="false" aria-controls="saved-library-list" tabindex="-1" data-i18n="transcripts.tab">Transcripts</button>
-                </div>
-                <div class="saved-library-search-shell">
-                    <input id="saved-library-search" type="text" placeholder="Search saved turns..."
-                        oninput="handleSavedLibrarySearch(this.value)"
+            <div class="sidebar-search-wrap">
+                <div class="sidebar-search-shell">
+                    <span class="material-icons-round sidebar-search-icon" aria-hidden="true">search</span>
+                    <input id="sidebar-history-search" class="sidebar-search-input" type="text"
+                        data-i18n-placeholder="sidebar.searchPlaceholder" placeholder="Search chats..."
                         autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
-                    <button id="saved-library-search-clear" class="saved-library-search-clear" type="button"
-                        onclick="clearSavedLibrarySearch()" title="Clear search" hidden>
-                        <span class="material-icons-round">cancel</span>
+                    <button id="sidebar-history-search-clear" class="sidebar-search-clear" type="button" hidden
+                        title="Clear search" aria-label="Clear search">
+                        <span class="material-icons-round">close</span>
                     </button>
                 </div>
             </div>
-            <div id="saved-library-list" class="saved-library-list" role="tabpanel" aria-labelledby="library-saved-tab"></div>
-        </section>
-
-        <div id="preview-container">
-            <div class="preview-wrapper">
-                <img id="image-preview" class="preview-img" src="" alt="Preview">
-                <div class="remove-img-btn" onclick="removeImage()">
-                    <span class="material-icons-round">close</span>
+            <div id="sidebar-history-list" class="sidebar-history-list" role="list" aria-label="Conversations"></div>
+            <div class="sidebar-footer">
+                <button id="sidebar-saved-btn" class="sidebar-nav-btn" type="button" onclick="openLibraryTabFromSidebar('saved')">
+                    <span class="material-icons-round" aria-hidden="true">bookmarks</span>
+                    <span data-i18n="library.savedTab">Saved Turns</span>
+                </button>
+                <button id="sidebar-transcripts-btn" class="sidebar-nav-btn" type="button" onclick="openLibraryTabFromSidebar('transcripts')">
+                    <span class="material-icons-round" aria-hidden="true">description</span>
+                    <span data-i18n="transcripts.tab">Transcripts</span>
+                </button>
+                <div class="sidebar-footer-row">
+                    <button id="sidebar-import-btn" class="sidebar-nav-btn" type="button" onclick="triggerHistoryImport()">
+                        <span class="material-icons-round" aria-hidden="true">upload</span>
+                        <span data-i18n="sidebar.import">Import</span>
+                    </button>
+                    <input type="file" id="history-import-input" accept="application/json,.json" style="display:none">
+                    <button id="sidebar-settings-btn" class="sidebar-nav-btn" type="button" onclick="openSettingsModal()">
+                        <span class="material-icons-round" aria-hidden="true">settings</span>
+                        <span data-i18n="modal.settings.title">Settings</span>
+                    </button>
                 </div>
             </div>
-        </div>
+        </aside>
 
-        <div id="input-area">
-            <div id="skill-picker" class="skill-picker" hidden>
-                <div id="skill-picker-status" role="status"></div>
-                <div id="skill-options" role="listbox" data-i18n-aria-label="skills.menu" aria-label="Skills"></div>
+        <!-- Main Chat -->
+        <div id="main-chat">
+
+            <div id="chat-header">
+                <div class="chat-header-left">
+                    <button id="sidebar-toggle-btn" class="icon-btn header-sidebar-btn" type="button"
+                        onclick="toggleSidebar()" data-i18n-title="action.toggleSidebar" title="Toggle Sidebar"
+                        aria-label="Toggle Sidebar" aria-controls="app-sidebar">
+                        <span class="material-icons-round">dock_to_right</span>
+                    </button>
+                    <button id="header-new-chat-btn" class="icon-btn header-new-chat-btn" type="button"
+                        onclick="startNewChat()" data-i18n-title="action.newChat" title="New Chat"
+                        aria-label="New Chat">
+                        <span class="material-icons-round">edit_square</span>
+                    </button>
+                    <div class="header-model-picker">
+                        <button id="header-model-trigger" class="header-model-trigger" type="button"
+                            onclick="openModelPickerModal(event)" aria-haspopup="dialog" aria-expanded="false"
+                            title="Select model">
+                            <span id="header-model-name" class="header-model-name">Loading...</span>
+                            <span class="material-icons-round header-model-trigger-icon">keyboard_arrow_down</span>
+                        </button>
+                    </div>
+                </div>
+                <div class="chat-header-actions">
+                    <div class="font-size-controls" aria-label="Text size controls">
+                        <button class="icon-btn" onclick="adjustChatFontSize(-1)" title="Decrease text size">
+                            <span class="material-icons-round">remove</span>
+                        </button>
+                        <button class="icon-btn" onclick="adjustChatFontSize(1)" title="Increase text size">
+                            <span class="material-icons-round">add</span>
+                        </button>
+                    </div>
+                    <button id="header-theme-toggle" class="icon-btn" type="button" onclick="toggleQuickWebTheme()"
+                        data-i18n-title="action.toggleTheme" title="Toggle Theme" aria-label="Toggle Theme">
+                        <span class="material-icons-round">contrast</span>
+                    </button>
+                </div>
             </div>
-            <div class="input-container">
-                <span class="composer-progress-shimmer" aria-hidden="true">
-                    <span class="composer-progress-shimmer__beam"></span>
-                </span>
-                <div id="chat-progress-dock" class="chat-progress-dock" hidden></div>
-                <div id="composer-skills" class="composer-skills" hidden></div>
-                <div class="input-main">
-                    <textarea id="message-input" name="chat_prompt_input" rows="1" placeholder="Type a message..."
-                        data-i18n-placeholder="input.placeholder"
-                        autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"
-                        writingsuggestions="false"
-                        enterkeyhint="send" inputmode="text" data-form-type="other" data-lpignore="true"
-                        aria-autocomplete="none" aria-controls="skill-options"></textarea>
 
-                    <div class="input-actions">
-                        <span id="stateful-budget-indicator" class="stateful-budget-indicator" hidden
-                            aria-hidden="true"></span>
-                        <input type="file" id="image-upload" accept="image/*" style="display: none"
-                            onchange="handleImageUpload(this)">
-                        <button class="icon-btn" id="open-skill-picker" type="button" aria-haspopup="dialog"
-                            aria-label="Choose a skill" title="Choose a skill">
-                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-                                <path id="skill-puzzle-icon" d="M9 4V3a3 3 0 0 1 6 0v1h4a1 1 0 0 1 1 1v4h1a3 3 0 0 1 0 6h-1v4a1 1 0 0 1-1 1h-4v-1a3 3 0 0 0-6 0v1H5a1 1 0 0 1-1-1v-4h1a3 3 0 0 0 0-6H4V5a1 1 0 0 1 1-1z" transform="translate(1.8 2.5) scale(.85)"/>
-                            </svg>
+            <div id="chat-scroll-region" class="chat-scroll-region">
+                <div id="chat-messages">
+                    <!-- Messages will be injected here -->
+                </div>
+                <div id="chat-restore-overlay" class="chat-restore-overlay" hidden aria-live="polite"></div>
+            </div>
+
+            <button id="scroll-to-bottom-btn" class="scroll-to-bottom-btn" type="button" onclick="jumpToLatestMessages()"
+                title="Scroll to bottom" aria-label="Scroll to bottom" aria-hidden="true">
+                <span class="material-icons-round">keyboard_arrow_down</span>
+            </button>
+
+            <div id="tts-status-bar" class="tts-status-bar" hidden aria-hidden="true"></div>
+
+            <div id="reasoning-control-bar" class="reasoning-control-bar" hidden aria-hidden="true">
+                <select id="composer-reasoning-select" class="reasoning-control-select" aria-label="Reasoning control">
+                    <option value="">Auto</option>
+                </select>
+            </div>
+
+            <section id="saved-library-view" class="saved-library-view" hidden>
+                <div class="saved-library-header">
+                    <div class="saved-library-tabs" role="tablist" aria-label="Library">
+                        <button id="library-saved-tab" type="button" role="tab" data-library-tab="saved" aria-selected="true" aria-controls="saved-library-list" data-i18n="library.savedTab">Saved Turns</button>
+                        <button id="library-transcripts-tab" type="button" role="tab" data-library-tab="transcripts" aria-selected="false" aria-controls="saved-library-list" tabindex="-1" data-i18n="transcripts.tab">Transcripts</button>
+                    </div>
+                    <div class="saved-library-search-shell">
+                        <input id="saved-library-search" type="text" placeholder="Search saved turns..."
+                            oninput="handleSavedLibrarySearch(this.value)"
+                            autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+                        <button id="saved-library-search-clear" class="saved-library-search-clear" type="button"
+                            onclick="clearSavedLibrarySearch()" title="Clear search" hidden>
+                            <span class="material-icons-round">cancel</span>
                         </button>
-                        <button class="icon-btn" onclick="triggerImagePicker()" title="Upload Image">
-                            <span class="material-icons-round">add_photo_alternate</span>
-                        </button>
-                        <button class="icon-btn mic-inline-btn" id="inline-mic-btn" onclick="toggleSTT()"
-                            title="Voice Input">
-                            <span class="material-icons-round">mic</span>
-                        </button>
-                        <button class="icon-btn send-btn" id="send-btn" title="Send Message" hidden>
-                            <span class="material-icons-round">send</span>
-                        </button>
+                    </div>
+                </div>
+                <div id="saved-library-list" class="saved-library-list" role="tabpanel" aria-labelledby="library-saved-tab"></div>
+            </section>
+
+            <div id="input-area">
+                <div id="skill-picker" class="skill-picker" hidden>
+                    <div id="skill-picker-status" role="status"></div>
+                    <div id="skill-options" role="listbox" data-i18n-aria-label="skills.menu" aria-label="Skills"></div>
+                </div>
+                <div class="input-container">
+                    <span class="composer-progress-shimmer" aria-hidden="true">
+                        <span class="composer-progress-shimmer__beam"></span>
+                    </span>
+                    <div id="chat-progress-dock" class="chat-progress-dock" hidden></div>
+                    <div id="preview-container">
+                        <div class="preview-wrapper attachment-card">
+                            <img id="image-preview" class="preview-img attachment-card-thumb" src="" alt="Preview">
+                            <div class="remove-img-btn" onclick="removeImage()">
+                                <span class="material-icons-round">close</span>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="composer-skills" class="composer-skills" hidden></div>
+                    <div class="input-main">
+                        <textarea id="message-input" name="chat_prompt_input" rows="1" placeholder="Type a message..."
+                            data-i18n-placeholder="input.placeholder"
+                            autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"
+                            writingsuggestions="false"
+                            enterkeyhint="send" inputmode="text" data-form-type="other" data-lpignore="true"
+                            aria-autocomplete="none" aria-controls="skill-options"></textarea>
+
+                        <div class="input-actions">
+                            <span id="stateful-budget-indicator" class="stateful-budget-indicator" hidden
+                                aria-hidden="true"></span>
+                            <input type="file" id="image-upload" accept="image/*" style="display: none"
+                                onchange="handleImageUpload(this)">
+                            <button class="icon-btn" id="open-skill-picker" type="button" aria-haspopup="dialog"
+                                aria-label="Choose a skill" title="Choose a skill">
+                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                    stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                                    <path id="skill-puzzle-icon" d="M9 4V3a3 3 0 0 1 6 0v1h4a1 1 0 0 1 1 1v4h1a3 3 0 0 1 0 6h-1v4a1 1 0 0 1-1 1h-4v-1a3 3 0 0 0-6 0v1H5a1 1 0 0 1-1-1v-4h1a3 3 0 0 0 0-6H4V5a1 1 0 0 1 1-1z" transform="translate(1.8 2.5) scale(.85)"/>
+                                </svg>
+                            </button>
+                            <button class="icon-btn" onclick="triggerImagePicker()" title="Upload Image">
+                                <span class="material-icons-round">add_photo_alternate</span>
+                            </button>
+                            <button class="icon-btn mic-inline-btn" id="inline-mic-btn" onclick="toggleSTT()"
+                                title="Voice Input">
+                                <span class="material-icons-round">mic</span>
+                            </button>
+                            <button class="icon-btn send-btn" id="send-btn" title="Send Message" hidden>
+                                <span class="material-icons-round">send</span>
+                            </button>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -965,20 +1040,23 @@
                 return null;
             });
     </script>
-    <script src="app-utils.js?v=3"></script>
-    <script src="app-i18n.js?v=17"></script>
+    <script src="app-utils.js?v=4"></script>
+    <script src="app-i18n.js?v=18"></script>
     <script src="app-transcript-library.js?v=1"></script>
     <script src="app-saved-library.js?v=2"></script>
     <script src="app-models.js?v=2"></script>
     <script src="supertonic3.js?v=3"></script>
-    <script src="app-tts.js?v=14"></script>
-    <script src="app-session.js?v=2"></script>
+    <script src="app-tts.js?v=17"></script>
+    <script src="app-session.js?v=3"></script>
+    <script src="app-history-cache.js?v=1"></script>
+    <script src="app-history.js?v=4"></script>
+    <script src="app-cards.js?v=1"></script>
     <script src="app-stream-protocol.js?v=1"></script>
-    <script src="app-chat-streaming.js?v=1"></script>
-    <script src="app-chat-ui.js?v=2"></script>
+    <script src="app-chat-streaming.js?v=3"></script>
+    <script src="app-chat-ui.js?v=3"></script>
     <script src="app-progress-ui.js?v=1"></script>
-    <script src="app-mic.js?v=5"></script>
-    <script src="app.js?v=48"></script>
+    <script src="app-mic.js?v=6"></script>
+    <script src="app.js?v=58"></script>
 
 </body>
 

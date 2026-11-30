@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"dinkisstyle-chat/internal/promptkit"
+	"dinkisstyle-chat/internal/skillkit"
 )
 
 var gemmaHistoryThinking = regexp.MustCompile(`(?is)<think>.*?(?:</think>|$)|<\|channel>\s*thought\b.*?(?:<channel\|>|$)`)
@@ -82,7 +83,7 @@ func PrepareGemma4History(body map[string]any, fallback []SessionTurnSnapshot) b
 		if t.Status != "" && t.Status != "completed" {
 			continue
 		}
-		u := strings.TrimSpace(t.UserContent)
+		u := strings.TrimSpace(skillkit.StripExplicitSkillInvocations(t.UserContent))
 		a := strings.TrimSpace(gemmaHistoryThinking.ReplaceAllString(t.AssistantContent, ""))
 		if u == "" || a == "" {
 			continue

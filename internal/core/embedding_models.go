@@ -238,6 +238,7 @@ func (a *App) GetManagedModels() []ManagedModelStatus {
 		getSTTModelStatusFor(defaultSTTModelID),
 		getSTTModelStatusFor(mlxSTTModelID),
 		getSTTModelStatusFor(qwenSTTModelID),
+		getKWSModelStatus(),
 	}
 	for i := range items {
 		if state, ok := getManagedDownloadState(items[i].Key); ok {

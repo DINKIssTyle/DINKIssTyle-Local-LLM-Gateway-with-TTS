@@ -316,3 +316,47 @@ test('local STT displays live /api/stt/preview text in messageInput during speec
     assert.equal(h.sent.length, 1);
     assert.equal(h.sent[0].text, '지금 말하고 있는 문장입니다');
 });
+
+test('browser and local STT never auto-send transcripts while TTS playback is active', async () => {
+    const h = setup({ sttMethod: 'browser', sttContinuous: true });
+    h.state.audio.playbackStatus = 'playing';
+    h.state.audio.isPlayingQueue = true;
+
+    // Starting STT while TTS is speaking must defer instead of opening recognition immediately
+    h.controller.start();
+    assert.equal(h.recognitions.length, 0);
+    h.controller.stop({ suppressAutoSend: true, forceAbort: true });
+
+    // An active recognition whose onend fires after TTS starts speaking must NOT auto-send
+    const h2 = setup({ sttMethod: 'browser', sttContinuous: false });
+    h2.controller.start();
+    assert.equal(h2.recognitions.length, 1);
+    const rec = h2.recognitions[0];
+    rec.result('블랙 프라이데이 유래');
+    h2.state.audio.playbackStatus = 'playing';
+    h2.state.audio.isPlayingQueue = true;
+    await rec.onend();
+    assert.equal(h2.sent.length, 0, 'STT must not send transcript captured while TTS is speaking');
+});
+
+test('local STT compresses preview and final uploads with IMA-ADPCM when sttAudioCodec is adpcm', async () => {
+    const h = setup({ sttMethod: 'local', sttAudioCodec: 'adpcm', sttContinuous: false });
+    h.controller.start();
+    await flush();
+    const process = h.contexts[0].processor.onaudioprocess;
+    const frame = value => ({ inputBuffer: { getChannelData: () => new Float32Array(4096).fill(value) } });
+    for (let i = 0; i < 4; i++) process(frame(0.15));
+    await flush();
+    for (let i = 0; i < 4; i++) process(frame(0));
+    await flush();
+    const previewReq = h.requests.find(r => r.url.endsWith('/preview'));
+    const finalReq = h.requests.find(r => r.url.endsWith('/transcribe'));
+    assert.ok(previewReq && finalReq);
+    const previewBody = JSON.parse(previewReq.options.body);
+    const finalBody = JSON.parse(finalReq.options.body);
+    assert.equal(previewBody.format, 'adpcm');
+    assert.equal(finalBody.format, 'adpcm');
+    const decodedLen = Buffer.from(finalBody.audio, 'base64').length;
+    // 8 frames * 4096 samples = 32768 samples -> 65536 PCM bytes -> ~16388 ADPCM bytes
+    assert.ok(decodedLen > 4 && decodedLen < 20000, `expected ~4x ADPCM compression, got ${decodedLen} bytes`);
+});

@@ -3,8 +3,11 @@
 package mcp
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -40,10 +43,13 @@ const (
 )
 
 const (
-	retentionChatEventsLongDays   = 14
-	retentionChatEventsShortHours = 1
-	retentionBackgroundJobsDays   = 7
+	retentionChatEventsLongDays      = 14
+	retentionChatEventsShortHours    = 1
+	retentionBackgroundJobsDays      = 7
+	retentionSoftDeletedSessionsDays = 30
 )
+
+var ErrChatSessionVersionConflict = errors.New("chat session version conflict")
 
 const (
 	sqliteBusyTimeout = 5000
@@ -318,6 +324,17 @@ func createSchema() error {
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		user_id TEXT NOT NULL,
 		session_key TEXT NOT NULL DEFAULT 'default',
+		title TEXT NOT NULL DEFAULT '',
+		title_source TEXT NOT NULL DEFAULT 'auto_pending',
+		auto_title_failures INTEGER NOT NULL DEFAULT 0,
+		pinned INTEGER NOT NULL DEFAULT 0,
+		pinned_at DATETIME,
+		archived INTEGER NOT NULL DEFAULT 0,
+		deleted_at DATETIME,
+		version INTEGER NOT NULL DEFAULT 1,
+		last_message_preview TEXT NOT NULL DEFAULT '',
+		last_message_at DATETIME,
+		message_count INTEGER NOT NULL DEFAULT 0,
 		status TEXT NOT NULL DEFAULT 'idle',
 		llm_mode TEXT NOT NULL DEFAULT 'standard',
 		model_id TEXT NOT NULL DEFAULT '',
@@ -347,6 +364,37 @@ func createSchema() error {
 
 	CREATE INDEX IF NOT EXISTS idx_chat_sessions_current_job
 	ON chat_sessions(current_job_id);
+
+	CREATE VIRTUAL TABLE IF NOT EXISTS chat_sessions_fts
+	USING fts5(
+		title,
+		body_text,
+		session_id UNINDEXED,
+		user_id UNINDEXED,
+		tokenize = 'unicode61'
+	);
+
+	CREATE TABLE IF NOT EXISTS chat_attachments (
+		id TEXT PRIMARY KEY,
+		user_id TEXT NOT NULL,
+		session_id INTEGER NOT NULL,
+		turn_id TEXT NOT NULL DEFAULT '',
+		mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+		file_name TEXT NOT NULL DEFAULT '',
+		byte_size INTEGER NOT NULL DEFAULT 0,
+		width INTEGER NOT NULL DEFAULT 0,
+		height INTEGER NOT NULL DEFAULT 0,
+		rel_path TEXT NOT NULL,
+		sha256 TEXT NOT NULL DEFAULT '',
+		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		FOREIGN KEY(session_id) REFERENCES chat_sessions(id) ON DELETE CASCADE
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_chat_attachments_user_session
+	ON chat_attachments(user_id, session_id, created_at ASC);
+
+	CREATE INDEX IF NOT EXISTS idx_chat_attachments_sha256
+	ON chat_attachments(user_id, sha256);
 
 	CREATE TABLE IF NOT EXISTS chat_events (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -808,9 +856,8 @@ func migrateChatSessionsSchema() error {
 	if err != nil {
 		return fmt.Errorf("failed to inspect chat_sessions schema: %w", err)
 	}
-	defer rows.Close()
 
-	hasUIStateJSON := false
+	cols := map[string]bool{}
 	for rows.Next() {
 		var cid int
 		var name string
@@ -819,22 +866,249 @@ func migrateChatSessionsSchema() error {
 		var dflt sql.NullString
 		var pk int
 		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
 			return fmt.Errorf("failed to scan chat_sessions schema: %w", err)
 		}
-		if name == "ui_state_json" {
-			hasUIStateJSON = true
+		cols[name] = true
+	}
+	rows.Close()
+
+	additions := []struct {
+		name string
+		ddl  string
+	}{
+		{"ui_state_json", `ALTER TABLE chat_sessions ADD COLUMN ui_state_json TEXT NOT NULL DEFAULT '{}'`},
+		{"title", `ALTER TABLE chat_sessions ADD COLUMN title TEXT NOT NULL DEFAULT ''`},
+		{"title_source", `ALTER TABLE chat_sessions ADD COLUMN title_source TEXT NOT NULL DEFAULT 'auto_pending'`},
+		{"auto_title_failures", `ALTER TABLE chat_sessions ADD COLUMN auto_title_failures INTEGER NOT NULL DEFAULT 0`},
+		{"pinned", `ALTER TABLE chat_sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`},
+		{"pinned_at", `ALTER TABLE chat_sessions ADD COLUMN pinned_at DATETIME`},
+		{"archived", `ALTER TABLE chat_sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`},
+		{"deleted_at", `ALTER TABLE chat_sessions ADD COLUMN deleted_at DATETIME`},
+		{"version", `ALTER TABLE chat_sessions ADD COLUMN version INTEGER NOT NULL DEFAULT 1`},
+		{"last_message_preview", `ALTER TABLE chat_sessions ADD COLUMN last_message_preview TEXT NOT NULL DEFAULT ''`},
+		{"last_message_at", `ALTER TABLE chat_sessions ADD COLUMN last_message_at DATETIME`},
+		{"message_count", `ALTER TABLE chat_sessions ADD COLUMN message_count INTEGER NOT NULL DEFAULT 0`},
+	}
+
+	for _, col := range additions {
+		if cols[col.name] {
+			continue
+		}
+		if _, err := db.Exec(col.ddl); err != nil {
+			return fmt.Errorf("failed to add %s to chat_sessions: %w", col.name, err)
 		}
 	}
 
-	if hasUIStateJSON {
+	if _, err := db.Exec(`UPDATE chat_sessions SET ui_state_json = '{}' WHERE TRIM(COALESCE(ui_state_json, '')) = ''`); err != nil {
+		return fmt.Errorf("failed to backfill ui_state_json: %w", err)
+	}
+	if _, err := db.Exec(`UPDATE chat_sessions SET version = 1 WHERE version IS NULL OR version < 1`); err != nil {
+		return fmt.Errorf("failed to backfill chat_sessions version: %w", err)
+	}
+
+	if _, err := db.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_chat_sessions_sidebar
+		ON chat_sessions(user_id, deleted_at, archived, pinned DESC, COALESCE(last_message_at, updated_at) DESC)
+	`); err != nil {
+		return fmt.Errorf("failed to create idx_chat_sessions_sidebar: %w", err)
+	}
+
+	// Lossless backfill for existing sessions (e.g. legacy session_key='default')
+	// so titles, previews, message counts, and FTS index are populated.
+	return backfillChatSessionsMetadataAndFTS()
+}
+
+type chatSessionSnapshotMeta struct {
+	FirstUserText string
+	LastPreview   string
+	MessageCount  int
+	BodyText      string
+}
+
+func extractChatSessionSnapshotMeta(uiStateJSON string) chatSessionSnapshotMeta {
+	raw := strings.TrimSpace(uiStateJSON)
+	if raw == "" || raw == "{}" {
+		return chatSessionSnapshotMeta{}
+	}
+	var parsed struct {
+		Turns []struct {
+			UserContent      string `json:"user_content"`
+			AssistantContent string `json:"assistant_content"`
+		} `json:"turns"`
+		Messages []struct {
+			UserContent      string `json:"user_content"`
+			AssistantContent string `json:"assistant_content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return chatSessionSnapshotMeta{}
+	}
+	var meta chatSessionSnapshotMeta
+	var bodyParts []string
+	appendTurn := func(userText, assistantText string) {
+		u := strings.TrimSpace(userText)
+		a := strings.TrimSpace(assistantText)
+		if u == "" && a == "" {
+			return
+		}
+		if u != "" {
+			if meta.FirstUserText == "" {
+				meta.FirstUserText = u
+			}
+			meta.MessageCount++
+			meta.LastPreview = compactSessionPreview(u, 160)
+			bodyParts = append(bodyParts, u)
+		}
+		if a != "" {
+			meta.MessageCount++
+			meta.LastPreview = compactSessionPreview(a, 160)
+			bodyParts = append(bodyParts, a)
+		}
+	}
+	if len(parsed.Turns) > 0 {
+		for _, t := range parsed.Turns {
+			appendTurn(t.UserContent, t.AssistantContent)
+		}
+	} else if len(parsed.Messages) > 0 {
+		for _, m := range parsed.Messages {
+			appendTurn(m.UserContent, m.AssistantContent)
+		}
+	}
+	meta.BodyText = strings.Join(bodyParts, "\n")
+	return meta
+}
+
+func compactSessionPreview(text string, maxRunes int) string {
+	normalized := strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
+	if maxRunes <= 0 {
+		return normalized
+	}
+	runes := []rune(normalized)
+	if len(runes) <= maxRunes {
+		return normalized
+	}
+	return strings.TrimSpace(string(runes[:maxRunes])) + "…"
+}
+
+func buildChatSessionFallbackTitle(firstUserText string) string {
+	normalized := strings.Join(strings.Fields(strings.TrimSpace(firstUserText)), " ")
+	if normalized == "" {
+		return ""
+	}
+	runes := []rune(normalized)
+	if len(runes) <= 42 {
+		return normalized
+	}
+	return strings.TrimSpace(string(runes[:42])) + "…"
+}
+
+func upsertChatSessionFTSTx(tx *sql.Tx, sessionID int64, userID, title, bodyText string) error {
+	if _, err := tx.Exec(`DELETE FROM chat_sessions_fts WHERE session_id = ?`, sessionID); err != nil {
+		return fmt.Errorf("failed to delete old chat_sessions_fts row: %w", err)
+	}
+	if strings.TrimSpace(title) == "" && strings.TrimSpace(bodyText) == "" {
+		return nil
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO chat_sessions_fts(title, body_text, session_id, user_id)
+		VALUES (?, ?, ?, ?)
+	`, buildFTSIndexedText(title), buildFTSIndexedText(bodyText), sessionID, strings.TrimSpace(userID)); err != nil {
+		return fmt.Errorf("failed to insert chat_sessions_fts row: %w", err)
+	}
+	return nil
+}
+
+func backfillChatSessionsMetadataAndFTS() error {
+	rows, err := db.Query(`
+		SELECT id, user_id, title, title_source, ui_state_json, last_message_preview, message_count, updated_at, last_message_at, deleted_at
+		FROM chat_sessions
+	`)
+	if err != nil {
+		return fmt.Errorf("failed to query chat_sessions for backfill: %w", err)
+	}
+
+	type item struct {
+		id            int64
+		userID        string
+		title         string
+		titleSource   string
+		uiStateJSON   string
+		preview       string
+		messageCount  int
+		updatedAt     time.Time
+		lastMessageAt sql.NullTime
+		deletedAt     sql.NullTime
+	}
+	var list []item
+	for rows.Next() {
+		var it item
+		if err := rows.Scan(&it.id, &it.userID, &it.title, &it.titleSource, &it.uiStateJSON, &it.preview, &it.messageCount, &it.updatedAt, &it.lastMessageAt, &it.deletedAt); err != nil {
+			rows.Close()
+			return fmt.Errorf("failed to scan chat_sessions backfill row: %w", err)
+		}
+		list = append(list, it)
+	}
+	rows.Close()
+	if len(list) == 0 {
 		return nil
 	}
 
-	if _, err := db.Exec(`ALTER TABLE chat_sessions ADD COLUMN ui_state_json TEXT NOT NULL DEFAULT '{}'`); err != nil {
-		return fmt.Errorf("failed to add ui_state_json to chat_sessions: %w", err)
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to begin chat_sessions backfill tx: %w", err)
 	}
-	if _, err := db.Exec(`UPDATE chat_sessions SET ui_state_json = '{}' WHERE TRIM(COALESCE(ui_state_json, '')) = ''`); err != nil {
-		return fmt.Errorf("failed to backfill ui_state_json: %w", err)
+	defer tx.Rollback()
+
+	for _, it := range list {
+		meta := extractChatSessionSnapshotMeta(it.uiStateJSON)
+		title := strings.TrimSpace(it.title)
+		titleSource := strings.TrimSpace(it.titleSource)
+		if titleSource == "" {
+			titleSource = "auto_pending"
+		}
+		needsUpdate := false
+		if title == "" && meta.FirstUserText != "" {
+			title = buildChatSessionFallbackTitle(meta.FirstUserText)
+			if titleSource == "auto_pending" {
+				titleSource = "fallback"
+			}
+			needsUpdate = true
+		}
+		preview := it.preview
+		if strings.TrimSpace(preview) == "" && meta.LastPreview != "" {
+			preview = meta.LastPreview
+			needsUpdate = true
+		}
+		msgCount := it.messageCount
+		if msgCount == 0 && meta.MessageCount > 0 {
+			msgCount = meta.MessageCount
+			needsUpdate = true
+		}
+		lastMsgAt := it.lastMessageAt
+		if !lastMsgAt.Valid && msgCount > 0 && !it.updatedAt.IsZero() {
+			lastMsgAt = sql.NullTime{Time: it.updatedAt.UTC(), Valid: true}
+			needsUpdate = true
+		}
+		if needsUpdate {
+			if _, err := tx.Exec(`
+				UPDATE chat_sessions
+				SET title = ?, title_source = ?, last_message_preview = ?, message_count = ?, last_message_at = ?
+				WHERE id = ?
+			`, title, titleSource, preview, msgCount, nullTimeValue(lastMsgAt), it.id); err != nil {
+				return fmt.Errorf("failed to backfill chat_session %d: %w", it.id, err)
+			}
+		}
+		var ftsCount int
+		_ = tx.QueryRow(`SELECT COUNT(*) FROM chat_sessions_fts WHERE session_id = ?`, it.id).Scan(&ftsCount)
+		if ftsCount == 0 && !it.deletedAt.Valid && (title != "" || meta.BodyText != "") {
+			if err := upsertChatSessionFTSTx(tx, it.id, it.userID, title, meta.BodyText); err != nil {
+				return err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit chat_sessions backfill: %w", err)
 	}
 	return nil
 }
@@ -1086,6 +1360,9 @@ func runRetentionMaintenance(now time.Time) error {
 	if err := pruneOldChatEvents(now); err != nil {
 		return err
 	}
+	if err := PruneSoftDeletedChatSessions(now); err != nil {
+		return err
+	}
 	if err := pruneAgedMemories(now); err != nil {
 		return err
 	}
@@ -1280,28 +1557,124 @@ type AuthSessionEntry struct {
 }
 
 type ChatSessionEntry struct {
-	ID               int64
-	UserID           string
-	SessionKey       string
-	Status           string
-	LLMMode          string
-	ModelID          string
-	CurrentJobID     sql.NullInt64
-	LastResponseID   string
-	SummaryText      string
-	TurnCount        int
-	EstimatedChars   int
-	LastInputTokens  int
-	LastOutputTokens int
-	PeakInputTokens  int
-	TokenBudget      int
-	RiskScore        float64
-	RiskLevel        string
-	LastResetReason  string
-	UIStateJSON      string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
-	ClearedAt        sql.NullTime
+	ID                 int64
+	UserID             string
+	SessionKey         string
+	Title              string
+	TitleSource        string
+	AutoTitleFailures  int
+	Pinned             bool
+	PinnedAt           sql.NullTime
+	Archived           bool
+	DeletedAt          sql.NullTime
+	Version            int
+	LastMessagePreview string
+	LastMessageAt      sql.NullTime
+	MessageCount       int
+	Status             string
+	LLMMode            string
+	ModelID            string
+	CurrentJobID       sql.NullInt64
+	LastResponseID     string
+	SummaryText        string
+	TurnCount          int
+	EstimatedChars     int
+	LastInputTokens    int
+	LastOutputTokens   int
+	PeakInputTokens    int
+	TokenBudget        int
+	RiskScore          float64
+	RiskLevel          string
+	LastResetReason    string
+	UIStateJSON        string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	ClearedAt          sql.NullTime
+}
+
+type ChatSessionSummary struct {
+	ID                 int64      `json:"id"`
+	SessionKey         string     `json:"session_key"`
+	Title              string     `json:"title"`
+	TitleSource        string     `json:"title_source"`
+	AutoTitleFailures  int        `json:"auto_title_failures"`
+	Pinned             bool       `json:"pinned"`
+	PinnedAt           *time.Time `json:"pinned_at,omitempty"`
+	Archived           bool       `json:"archived"`
+	DeletedAt          *time.Time `json:"deleted_at,omitempty"`
+	Status             string     `json:"status"`
+	LLMMode            string     `json:"llm_mode"`
+	ModelID            string     `json:"model_id"`
+	Version            int        `json:"version"`
+	LastMessagePreview string     `json:"last_message_preview"`
+	LastMessageAt      *time.Time `json:"last_message_at,omitempty"`
+	MessageCount       int        `json:"message_count"`
+	Snippet            string     `json:"snippet,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+}
+
+func (e ChatSessionEntry) ToSummary() ChatSessionSummary {
+	s := ChatSessionSummary{
+		ID:                 e.ID,
+		SessionKey:         e.SessionKey,
+		Title:              e.Title,
+		TitleSource:        e.TitleSource,
+		AutoTitleFailures:  e.AutoTitleFailures,
+		Pinned:             e.Pinned,
+		Archived:           e.Archived,
+		Status:             e.Status,
+		LLMMode:            e.LLMMode,
+		ModelID:            e.ModelID,
+		Version:            e.Version,
+		LastMessagePreview: e.LastMessagePreview,
+		MessageCount:       e.MessageCount,
+		CreatedAt:          e.CreatedAt.UTC(),
+		UpdatedAt:          e.UpdatedAt.UTC(),
+	}
+	if e.PinnedAt.Valid {
+		t := e.PinnedAt.Time.UTC()
+		s.PinnedAt = &t
+	}
+	if e.DeletedAt.Valid {
+		t := e.DeletedAt.Time.UTC()
+		s.DeletedAt = &t
+	}
+	if e.LastMessageAt.Valid {
+		t := e.LastMessageAt.Time.UTC()
+		s.LastMessageAt = &t
+	}
+	return s
+}
+
+type ListChatSessionsOptions struct {
+	Query    string
+	Archived bool
+	Limit    int
+	Offset   int
+}
+
+type ChatSessionPatch struct {
+	Title           *string
+	TitleSource     *string
+	Pinned          *bool
+	Archived        *bool
+	ExpectedVersion int
+}
+
+type ChatAttachmentEntry struct {
+	ID        string    `json:"id"`
+	UserID    string    `json:"user_id"`
+	SessionID int64     `json:"session_id"`
+	TurnID    string    `json:"turn_id"`
+	MimeType  string    `json:"mime_type"`
+	FileName  string    `json:"file_name"`
+	ByteSize  int64     `json:"byte_size"`
+	Width     int       `json:"width"`
+	Height    int       `json:"height"`
+	RelPath   string    `json:"rel_path"`
+	SHA256    string    `json:"sha256"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type ChatEventEntry struct {
@@ -1440,6 +1813,67 @@ func PurgeExpiredAuthSessions(now time.Time) error {
 	return nil
 }
 
+const chatSessionSelectColumns = `
+	id, user_id, session_key, title, title_source, auto_title_failures,
+	pinned, pinned_at, archived, deleted_at, version,
+	last_message_preview, last_message_at, message_count,
+	status, llm_mode, model_id, current_job_id,
+	last_response_id, summary_text, turn_count, estimated_chars,
+	last_input_tokens, last_output_tokens, peak_input_tokens, token_budget,
+	risk_score, risk_level, last_reset_reason, ui_state_json, created_at, updated_at, cleared_at`
+
+func scanChatSessionRow(scanner interface{ Scan(dest ...interface{}) error }) (ChatSessionEntry, error) {
+	var entry ChatSessionEntry
+	var pinnedInt int
+	var archivedInt int
+	err := scanner.Scan(
+		&entry.ID,
+		&entry.UserID,
+		&entry.SessionKey,
+		&entry.Title,
+		&entry.TitleSource,
+		&entry.AutoTitleFailures,
+		&pinnedInt,
+		&entry.PinnedAt,
+		&archivedInt,
+		&entry.DeletedAt,
+		&entry.Version,
+		&entry.LastMessagePreview,
+		&entry.LastMessageAt,
+		&entry.MessageCount,
+		&entry.Status,
+		&entry.LLMMode,
+		&entry.ModelID,
+		&entry.CurrentJobID,
+		&entry.LastResponseID,
+		&entry.SummaryText,
+		&entry.TurnCount,
+		&entry.EstimatedChars,
+		&entry.LastInputTokens,
+		&entry.LastOutputTokens,
+		&entry.PeakInputTokens,
+		&entry.TokenBudget,
+		&entry.RiskScore,
+		&entry.RiskLevel,
+		&entry.LastResetReason,
+		&entry.UIStateJSON,
+		&entry.CreatedAt,
+		&entry.UpdatedAt,
+		&entry.ClearedAt,
+	)
+	entry.Pinned = pinnedInt != 0
+	entry.Archived = archivedInt != 0
+	return entry, err
+}
+
+func generateChatSessionKey() string {
+	buf := make([]byte, 12)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("chat_%d", time.Now().UTC().UnixNano())
+	}
+	return "chat_" + hex.EncodeToString(buf)
+}
+
 func UpsertChatSession(entry ChatSessionEntry) (ChatSessionEntry, error) {
 	var saved ChatSessionEntry
 	if db == nil {
@@ -1474,14 +1908,103 @@ func UpsertChatSession(entry ChatSessionEntry) (ChatSessionEntry, error) {
 		entry.UIStateJSON = "{}"
 	}
 
+	meta := extractChatSessionSnapshotMeta(entry.UIStateJSON)
+	now := time.Now().UTC()
+
+	tx, err := db.Begin()
+	if err != nil {
+		return saved, fmt.Errorf("failed to begin upsert chat session tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Check existing row to preserve user-controlled metadata (title/pin/archive/deleted)
+	// when SessionTracker persists runtime streaming updates.
+	existing, existingErr := scanChatSessionRow(tx.QueryRow(`SELECT `+chatSessionSelectColumns+` FROM chat_sessions WHERE user_id = ? AND session_key = ?`, entry.UserID, entry.SessionKey))
+	hasExisting := existingErr == nil
+	if existingErr != nil && !errors.Is(existingErr, sql.ErrNoRows) {
+		return saved, fmt.Errorf("failed to inspect existing chat session: %w", existingErr)
+	}
+
+	title := strings.TrimSpace(entry.Title)
+	titleSource := strings.TrimSpace(entry.TitleSource)
+	autoTitleFailures := entry.AutoTitleFailures
+	pinned := entry.Pinned
+	pinnedAt := entry.PinnedAt
+	archived := entry.Archived
+	deletedAt := entry.DeletedAt
+
+	if hasExisting {
+		if title == "" {
+			title = existing.Title
+		}
+		if titleSource == "" {
+			titleSource = existing.TitleSource
+		}
+		if autoTitleFailures == 0 {
+			autoTitleFailures = existing.AutoTitleFailures
+		}
+		if !entry.Pinned && existing.Pinned {
+			pinned = existing.Pinned
+			pinnedAt = existing.PinnedAt
+		}
+		if !entry.Archived && existing.Archived {
+			archived = existing.Archived
+		}
+		if !entry.DeletedAt.Valid && existing.DeletedAt.Valid {
+			deletedAt = existing.DeletedAt
+		}
+	}
+	if titleSource == "" {
+		titleSource = "auto_pending"
+	}
+	if title == "" && meta.FirstUserText != "" {
+		title = buildChatSessionFallbackTitle(meta.FirstUserText)
+		if titleSource == "auto_pending" {
+			titleSource = "fallback"
+		}
+	}
+
+	preview := strings.TrimSpace(entry.LastMessagePreview)
+	if meta.LastPreview != "" {
+		preview = meta.LastPreview
+	} else if hasExisting && preview == "" && entry.UIStateJSON != "{}" {
+		preview = existing.LastMessagePreview
+	}
+	msgCount := meta.MessageCount
+	if msgCount == 0 && entry.MessageCount > 0 {
+		msgCount = entry.MessageCount
+	}
+	lastMsgAt := entry.LastMessageAt
+	if msgCount > 0 {
+		if !hasExisting || msgCount != existing.MessageCount || preview != existing.LastMessagePreview || !existing.LastMessageAt.Valid {
+			lastMsgAt = sql.NullTime{Time: now, Valid: true}
+		} else {
+			lastMsgAt = existing.LastMessageAt
+		}
+	}
+
 	query := `
 	INSERT INTO chat_sessions (
-		user_id, session_key, status, llm_mode, model_id, current_job_id,
+		user_id, session_key, title, title_source, auto_title_failures,
+		pinned, pinned_at, archived, deleted_at, version,
+		last_message_preview, last_message_at, message_count,
+		status, llm_mode, model_id, current_job_id,
 		last_response_id, summary_text, turn_count, estimated_chars,
 		last_input_tokens, last_output_tokens, peak_input_tokens, token_budget,
 		risk_score, risk_level, last_reset_reason, ui_state_json, updated_at, cleared_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(user_id, session_key) DO UPDATE SET
+		title = excluded.title,
+		title_source = excluded.title_source,
+		auto_title_failures = excluded.auto_title_failures,
+		pinned = excluded.pinned,
+		pinned_at = excluded.pinned_at,
+		archived = excluded.archived,
+		deleted_at = excluded.deleted_at,
+		version = chat_sessions.version + 1,
+		last_message_preview = excluded.last_message_preview,
+		last_message_at = excluded.last_message_at,
+		message_count = excluded.message_count,
 		status = excluded.status,
 		llm_mode = excluded.llm_mode,
 		model_id = excluded.model_id,
@@ -1501,11 +2024,20 @@ func UpsertChatSession(entry ChatSessionEntry) (ChatSessionEntry, error) {
 		updated_at = excluded.updated_at,
 		cleared_at = excluded.cleared_at`
 
-	updatedAt := time.Now().UTC()
-	_, err := db.Exec(
+	if _, err := tx.Exec(
 		query,
 		entry.UserID,
 		entry.SessionKey,
+		title,
+		titleSource,
+		autoTitleFailures,
+		boolToInt(pinned),
+		nullTimeValue(pinnedAt),
+		boolToInt(archived),
+		nullTimeValue(deletedAt),
+		preview,
+		nullTimeValue(lastMsgAt),
+		msgCount,
 		entry.Status,
 		entry.LLMMode,
 		entry.ModelID,
@@ -1522,13 +2054,27 @@ func UpsertChatSession(entry ChatSessionEntry) (ChatSessionEntry, error) {
 		entry.RiskLevel,
 		entry.LastResetReason,
 		entry.UIStateJSON,
-		updatedAt,
+		now,
 		nullTimeValue(entry.ClearedAt),
-	)
-	if err != nil {
+	); err != nil {
 		return saved, fmt.Errorf("failed to upsert chat session: %w", err)
 	}
-	return GetChatSession(entry.UserID, entry.SessionKey)
+
+	saved, err = scanChatSessionRow(tx.QueryRow(`SELECT `+chatSessionSelectColumns+` FROM chat_sessions WHERE user_id = ? AND session_key = ?`, entry.UserID, entry.SessionKey))
+	if err != nil {
+		return saved, fmt.Errorf("failed to reload upserted chat session: %w", err)
+	}
+
+	if !saved.DeletedAt.Valid {
+		if err := upsertChatSessionFTSTx(tx, saved.ID, saved.UserID, saved.Title, meta.BodyText); err != nil {
+			return saved, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return saved, fmt.Errorf("failed to commit upsert chat session: %w", err)
+	}
+	return saved, nil
 }
 
 func GetChatSession(userID, sessionKey string) (ChatSessionEntry, error) {
@@ -1543,18 +2089,312 @@ func GetChatSession(userID, sessionKey string) (ChatSessionEntry, error) {
 		sessionKey = "default"
 	}
 
-	query := `
-	SELECT id, user_id, session_key, status, llm_mode, model_id, current_job_id,
-		last_response_id, summary_text, turn_count, estimated_chars,
-		last_input_tokens, last_output_tokens, peak_input_tokens, token_budget,
-		risk_score, risk_level, last_reset_reason, ui_state_json, created_at, updated_at, cleared_at
-	FROM chat_sessions
-	WHERE user_id = ? AND session_key = ?`
+	entry, err := scanChatSessionRow(db.QueryRow(`SELECT `+chatSessionSelectColumns+` FROM chat_sessions WHERE user_id = ? AND session_key = ?`, userID, sessionKey))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return entry, err
+		}
+		return entry, fmt.Errorf("failed to fetch chat session: %w", err)
+	}
+	return entry, nil
+}
 
-	err := db.QueryRow(query, userID, sessionKey).Scan(
+func GetChatSessionByID(userID string, sessionID int64) (ChatSessionEntry, error) {
+	var entry ChatSessionEntry
+	if db == nil {
+		return entry, fmt.Errorf("database not initialized")
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" || sessionID <= 0 {
+		return entry, sql.ErrNoRows
+	}
+	entry, err := scanChatSessionRow(db.QueryRow(`SELECT `+chatSessionSelectColumns+` FROM chat_sessions WHERE user_id = ? AND id = ?`, userID, sessionID))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return entry, err
+		}
+		return entry, fmt.Errorf("failed to fetch chat session by id: %w", err)
+	}
+	return entry, nil
+}
+
+// GetCurrentChatSession returns the user's most recently updated non-deleted, non-archived
+// session, preserving backward compatibility with legacy single-session callers.
+func GetCurrentChatSession(userID string) (ChatSessionEntry, error) {
+	var entry ChatSessionEntry
+	if db == nil {
+		return entry, fmt.Errorf("database not initialized")
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return entry, sql.ErrNoRows
+	}
+	entry, err := scanChatSessionRow(db.QueryRow(`
+		SELECT `+chatSessionSelectColumns+`
+		FROM chat_sessions
+		WHERE user_id = ? AND deleted_at IS NULL AND archived = 0
+		ORDER BY COALESCE(last_message_at, updated_at) DESC, id DESC
+		LIMIT 1`, userID))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return entry, err
+		}
+		return entry, fmt.Errorf("failed to fetch current chat session: %w", err)
+	}
+	return entry, nil
+}
+
+func CreateChatSession(userID, title, modelID, llmMode string) (ChatSessionEntry, error) {
+	var saved ChatSessionEntry
+	if db == nil {
+		return saved, fmt.Errorf("database not initialized")
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return saved, fmt.Errorf("user id is required")
+	}
+	title = strings.TrimSpace(title)
+	titleSource := "auto_pending"
+	if title != "" {
+		titleSource = "manual"
+	}
+	llmMode = strings.TrimSpace(llmMode)
+	if llmMode == "" {
+		llmMode = "standard"
+	}
+	sessionKey := generateChatSessionKey()
+	now := time.Now().UTC()
+
+	tx, err := db.Begin()
+	if err != nil {
+		return saved, fmt.Errorf("failed to begin create chat session tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	res, err := tx.Exec(`
+		INSERT INTO chat_sessions (
+			user_id, session_key, title, title_source, status, llm_mode, model_id,
+			version, ui_state_json, created_at, updated_at
+		) VALUES (?, ?, ?, ?, 'idle', ?, ?, 1, '{}', ?, ?)
+	`, userID, sessionKey, title, titleSource, llmMode, strings.TrimSpace(modelID), now, now)
+	if err != nil {
+		return saved, fmt.Errorf("failed to insert chat session: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return saved, fmt.Errorf("failed to get created chat session id: %w", err)
+	}
+	if title != "" {
+		if err := upsertChatSessionFTSTx(tx, id, userID, title, ""); err != nil {
+			return saved, err
+		}
+	}
+	saved, err = scanChatSessionRow(tx.QueryRow(`SELECT `+chatSessionSelectColumns+` FROM chat_sessions WHERE id = ?`, id))
+	if err != nil {
+		return saved, fmt.Errorf("failed to load created chat session: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return saved, fmt.Errorf("failed to commit create chat session: %w", err)
+	}
+	return saved, nil
+}
+
+func ListChatSessions(userID string, opts ListChatSessionsOptions) ([]ChatSessionSummary, int, error) {
+	if db == nil {
+		return nil, 0, fmt.Errorf("database not initialized")
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil, 0, fmt.Errorf("user id is required")
+	}
+	if opts.Limit <= 0 || opts.Limit > 200 {
+		opts.Limit = 50
+	}
+	if opts.Offset < 0 {
+		opts.Offset = 0
+	}
+	if strings.TrimSpace(opts.Query) != "" {
+		return SearchChatSessionsFTS(userID, opts.Query, opts.Archived, opts.Limit, opts.Offset)
+	}
+
+	archivedInt := boolToInt(opts.Archived)
+	var total int
+	if err := db.QueryRow(`
+		SELECT COUNT(*)
+		FROM chat_sessions
+		WHERE user_id = ? AND deleted_at IS NULL AND archived = ?`,
+		userID, archivedInt,
+	).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("failed to count chat sessions: %w", err)
+	}
+
+	rows, err := db.Query(`
+		SELECT `+chatSessionSelectColumns+`
+		FROM chat_sessions
+		WHERE user_id = ? AND deleted_at IS NULL AND archived = ?
+		ORDER BY pinned DESC, COALESCE(last_message_at, updated_at) DESC, id DESC
+		LIMIT ? OFFSET ?`,
+		userID, archivedInt, opts.Limit, opts.Offset,
+	)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to list chat sessions: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]ChatSessionSummary, 0)
+	for rows.Next() {
+		entry, err := scanChatSessionRow(rows)
+		if err != nil {
+			return nil, 0, fmt.Errorf("failed to scan chat session: %w", err)
+		}
+		items = append(items, entry.ToSummary())
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("failed to iterate chat sessions: %w", err)
+	}
+	return items, total, nil
+}
+
+func buildChatSessionFTSQuery(raw string) string {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(fields))
+	for _, token := range fields {
+		cleaned := strings.ReplaceAll(token, `"`, `""`)
+		if cleaned == "" {
+			continue
+		}
+		parts = append(parts, `"`+cleaned+`"*`)
+	}
+	return strings.Join(parts, " AND ")
+}
+
+func SearchChatSessionsFTS(userID, query string, archived bool, limit, offset int) ([]ChatSessionSummary, int, error) {
+	if db == nil {
+		return nil, 0, fmt.Errorf("database not initialized")
+	}
+	userID = strings.TrimSpace(userID)
+	query = strings.TrimSpace(query)
+	if userID == "" {
+		return nil, 0, fmt.Errorf("user id is required")
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	archivedInt := boolToInt(archived)
+	ftsQuery := buildChatSessionFTSQuery(query)
+
+	if ftsQuery != "" {
+		var total int
+		countErr := db.QueryRow(`
+			SELECT COUNT(*)
+			FROM chat_sessions_fts f
+			INNER JOIN chat_sessions s ON s.id = f.session_id
+			WHERE f.user_id = ? AND s.user_id = ? AND s.deleted_at IS NULL AND s.archived = ?
+			  AND chat_sessions_fts MATCH ?`,
+			userID, userID, archivedInt, ftsQuery,
+		).Scan(&total)
+		if countErr == nil && total > 0 {
+			rows, err := db.Query(`
+				SELECT `+prefixColumns("s", chatSessionSelectColumns)+`,
+				       snippet(chat_sessions_fts, 1, '<mark>', '</mark>', '…', 18)
+				FROM chat_sessions_fts f
+				INNER JOIN chat_sessions s ON s.id = f.session_id
+				WHERE f.user_id = ? AND s.user_id = ? AND s.deleted_at IS NULL AND s.archived = ?
+				  AND chat_sessions_fts MATCH ?
+				ORDER BY s.pinned DESC, bm25(chat_sessions_fts), COALESCE(s.last_message_at, s.updated_at) DESC
+				LIMIT ? OFFSET ?`,
+				userID, userID, archivedInt, ftsQuery, limit, offset,
+			)
+			if err == nil {
+				defer rows.Close()
+				items := make([]ChatSessionSummary, 0)
+				for rows.Next() {
+					entry, snippet, scanErr := scanChatSessionRowWithSnippet(rows)
+					if scanErr != nil {
+						return nil, 0, fmt.Errorf("failed to scan fts chat session: %w", scanErr)
+					}
+					summary := entry.ToSummary()
+					summary.Snippet = strings.TrimSpace(snippet)
+					items = append(items, summary)
+				}
+				if err := rows.Err(); err != nil {
+					return nil, 0, fmt.Errorf("failed to iterate fts chat sessions: %w", err)
+				}
+				return items, total, nil
+			}
+		}
+	}
+
+	// Substring LIKE fallback for punctuation/short CJK queries that FTS5 unicode61 misses.
+	likePattern := "%" + strings.ToLower(query) + "%"
+	var total int
+	if err := db.QueryRow(`
+		SELECT COUNT(*)
+		FROM chat_sessions
+		WHERE user_id = ? AND deleted_at IS NULL AND archived = ?
+		  AND (LOWER(title) LIKE ? OR LOWER(last_message_preview) LIKE ? OR LOWER(ui_state_json) LIKE ?)`,
+		userID, archivedInt, likePattern, likePattern, likePattern,
+	).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("failed to count fallback chat session search: %w", err)
+	}
+	rows, err := db.Query(`
+		SELECT `+chatSessionSelectColumns+`
+		FROM chat_sessions
+		WHERE user_id = ? AND deleted_at IS NULL AND archived = ?
+		  AND (LOWER(title) LIKE ? OR LOWER(last_message_preview) LIKE ? OR LOWER(ui_state_json) LIKE ?)
+		ORDER BY pinned DESC, COALESCE(last_message_at, updated_at) DESC, id DESC
+		LIMIT ? OFFSET ?`,
+		userID, archivedInt, likePattern, likePattern, likePattern, limit, offset,
+	)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to search chat sessions fallback: %w", err)
+	}
+	defer rows.Close()
+	items := make([]ChatSessionSummary, 0)
+	for rows.Next() {
+		entry, err := scanChatSessionRow(rows)
+		if err != nil {
+			return nil, 0, fmt.Errorf("failed to scan fallback search chat session: %w", err)
+		}
+		items = append(items, entry.ToSummary())
+	}
+	return items, total, nil
+}
+
+func prefixColumns(alias, cols string) string {
+	parts := strings.Split(cols, ",")
+	for i, part := range parts {
+		parts[i] = alias + "." + strings.TrimSpace(part)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func scanChatSessionRowWithSnippet(scanner interface{ Scan(dest ...interface{}) error }) (ChatSessionEntry, string, error) {
+	var entry ChatSessionEntry
+	var pinnedInt int
+	var archivedInt int
+	var snippet sql.NullString
+	err := scanner.Scan(
 		&entry.ID,
 		&entry.UserID,
 		&entry.SessionKey,
+		&entry.Title,
+		&entry.TitleSource,
+		&entry.AutoTitleFailures,
+		&pinnedInt,
+		&entry.PinnedAt,
+		&archivedInt,
+		&entry.DeletedAt,
+		&entry.Version,
+		&entry.LastMessagePreview,
+		&entry.LastMessageAt,
+		&entry.MessageCount,
 		&entry.Status,
 		&entry.LLMMode,
 		&entry.ModelID,
@@ -1574,18 +2414,322 @@ func GetChatSession(userID, sessionKey string) (ChatSessionEntry, error) {
 		&entry.CreatedAt,
 		&entry.UpdatedAt,
 		&entry.ClearedAt,
+		&snippet,
+	)
+	entry.Pinned = pinnedInt != 0
+	entry.Archived = archivedInt != 0
+	return entry, snippet.String, err
+}
+
+func PatchChatSession(userID string, sessionID int64, patch ChatSessionPatch) (ChatSessionEntry, error) {
+	var updated ChatSessionEntry
+	if db == nil {
+		return updated, fmt.Errorf("database not initialized")
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" || sessionID <= 0 {
+		return updated, sql.ErrNoRows
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return updated, fmt.Errorf("failed to begin patch chat session tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	current, err := scanChatSessionRow(tx.QueryRow(`SELECT `+chatSessionSelectColumns+` FROM chat_sessions WHERE user_id = ? AND id = ? AND deleted_at IS NULL`, userID, sessionID))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return updated, err
+		}
+		return updated, fmt.Errorf("failed to load chat session for patch: %w", err)
+	}
+	if patch.ExpectedVersion > 0 && current.Version != patch.ExpectedVersion {
+		return current, ErrChatSessionVersionConflict
+	}
+
+	now := time.Now().UTC()
+	title := current.Title
+	titleSource := current.TitleSource
+	pinned := current.Pinned
+	pinnedAt := current.PinnedAt
+	archived := current.Archived
+
+	if patch.Title != nil {
+		title = strings.TrimSpace(*patch.Title)
+		if patch.TitleSource != nil && strings.TrimSpace(*patch.TitleSource) != "" {
+			titleSource = strings.TrimSpace(*patch.TitleSource)
+		} else {
+			titleSource = "manual"
+		}
+	} else if patch.TitleSource != nil && strings.TrimSpace(*patch.TitleSource) != "" {
+		titleSource = strings.TrimSpace(*patch.TitleSource)
+	}
+	if patch.Pinned != nil {
+		pinned = *patch.Pinned
+		if pinned {
+			pinnedAt = sql.NullTime{Time: now, Valid: true}
+		} else {
+			pinnedAt = sql.NullTime{}
+		}
+	}
+	if patch.Archived != nil {
+		archived = *patch.Archived
+	}
+
+	if _, err := tx.Exec(`
+		UPDATE chat_sessions
+		SET title = ?, title_source = ?, pinned = ?, pinned_at = ?, archived = ?,
+		    version = version + 1, updated_at = ?
+		WHERE id = ? AND user_id = ?`,
+		title, titleSource, boolToInt(pinned), nullTimeValue(pinnedAt), boolToInt(archived),
+		now, sessionID, userID,
+	); err != nil {
+		return updated, fmt.Errorf("failed to update chat session: %w", err)
+	}
+
+	updated, err = scanChatSessionRow(tx.QueryRow(`SELECT `+chatSessionSelectColumns+` FROM chat_sessions WHERE id = ? AND user_id = ?`, sessionID, userID))
+	if err != nil {
+		return updated, fmt.Errorf("failed to reload patched chat session: %w", err)
+	}
+
+	meta := extractChatSessionSnapshotMeta(updated.UIStateJSON)
+	if err := upsertChatSessionFTSTx(tx, updated.ID, updated.UserID, updated.Title, meta.BodyText); err != nil {
+		return updated, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return updated, fmt.Errorf("failed to commit patch chat session: %w", err)
+	}
+	return updated, nil
+}
+
+func UpdateChatSessionTitle(userID string, sessionID int64, title, titleSource string) (ChatSessionEntry, error) {
+	t := strings.TrimSpace(title)
+	ts := strings.TrimSpace(titleSource)
+	return PatchChatSession(userID, sessionID, ChatSessionPatch{
+		Title:       &t,
+		TitleSource: &ts,
+	})
+}
+
+func IncrementChatSessionAutoTitleFailure(userID string, sessionID int64) error {
+	if db == nil {
+		return fmt.Errorf("database not initialized")
+	}
+	_, err := db.Exec(`UPDATE chat_sessions SET auto_title_failures = auto_title_failures + 1 WHERE user_id = ? AND id = ?`, strings.TrimSpace(userID), sessionID)
+	return err
+}
+
+func SoftDeleteChatSession(userID string, sessionID int64) (ChatSessionEntry, error) {
+	var deleted ChatSessionEntry
+	if db == nil {
+		return deleted, fmt.Errorf("database not initialized")
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" || sessionID <= 0 {
+		return deleted, sql.ErrNoRows
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return deleted, fmt.Errorf("failed to begin soft delete chat session tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UTC()
+	res, err := tx.Exec(`
+		UPDATE chat_sessions
+		SET deleted_at = ?, pinned = 0, pinned_at = NULL, version = version + 1, updated_at = ?
+		WHERE user_id = ? AND id = ? AND deleted_at IS NULL`,
+		now, now, userID, sessionID,
 	)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return entry, err
-		}
-		return entry, fmt.Errorf("failed to fetch chat session: %w", err)
+		return deleted, fmt.Errorf("failed to soft delete chat session: %w", err)
 	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return deleted, sql.ErrNoRows
+	}
+	if _, err := tx.Exec(`DELETE FROM chat_sessions_fts WHERE session_id = ?`, sessionID); err != nil {
+		return deleted, fmt.Errorf("failed to remove soft-deleted session from fts: %w", err)
+	}
+	deleted, err = scanChatSessionRow(tx.QueryRow(`SELECT `+chatSessionSelectColumns+` FROM chat_sessions WHERE user_id = ? AND id = ?`, userID, sessionID))
+	if err != nil {
+		return deleted, fmt.Errorf("failed to reload soft-deleted chat session: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return deleted, fmt.Errorf("failed to commit soft delete chat session: %w", err)
+	}
+	return deleted, nil
+}
+
+func RestoreChatSession(userID string, sessionID int64) (ChatSessionEntry, error) {
+	var restored ChatSessionEntry
+	if db == nil {
+		return restored, fmt.Errorf("database not initialized")
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" || sessionID <= 0 {
+		return restored, sql.ErrNoRows
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return restored, fmt.Errorf("failed to begin restore chat session tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UTC()
+	res, err := tx.Exec(`
+		UPDATE chat_sessions
+		SET deleted_at = NULL, version = version + 1, updated_at = ?
+		WHERE user_id = ? AND id = ? AND deleted_at IS NOT NULL`,
+		now, userID, sessionID,
+	)
+	if err != nil {
+		return restored, fmt.Errorf("failed to restore chat session: %w", err)
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return restored, sql.ErrNoRows
+	}
+	restored, err = scanChatSessionRow(tx.QueryRow(`SELECT `+chatSessionSelectColumns+` FROM chat_sessions WHERE user_id = ? AND id = ?`, userID, sessionID))
+	if err != nil {
+		return restored, fmt.Errorf("failed to reload restored chat session: %w", err)
+	}
+	meta := extractChatSessionSnapshotMeta(restored.UIStateJSON)
+	if err := upsertChatSessionFTSTx(tx, restored.ID, restored.UserID, restored.Title, meta.BodyText); err != nil {
+		return restored, err
+	}
+	if err := tx.Commit(); err != nil {
+		return restored, fmt.Errorf("failed to commit restore chat session: %w", err)
+	}
+	return restored, nil
+}
+
+func HardDeleteChatSession(userID string, sessionID int64) error {
+	if db == nil {
+		return fmt.Errorf("database not initialized")
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" || sessionID <= 0 {
+		return sql.ErrNoRows
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to begin hard delete chat session tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DELETE FROM chat_events WHERE user_id = ? AND session_id = ?`, userID, sessionID); err != nil {
+		return fmt.Errorf("failed to delete chat events: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM chat_attachments WHERE user_id = ? AND session_id = ?`, userID, sessionID); err != nil {
+		return fmt.Errorf("failed to delete chat attachments: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM chat_sessions_fts WHERE session_id = ?`, sessionID); err != nil {
+		return fmt.Errorf("failed to delete chat session fts: %w", err)
+	}
+	res, err := tx.Exec(`DELETE FROM chat_sessions WHERE user_id = ? AND id = ?`, userID, sessionID)
+	if err != nil {
+		return fmt.Errorf("failed to delete chat session: %w", err)
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return sql.ErrNoRows
+	}
+	return tx.Commit()
+}
+
+func PruneSoftDeletedChatSessions(now time.Time) error {
+	if db == nil {
+		return fmt.Errorf("database not initialized")
+	}
+	cutoff := now.AddDate(0, 0, -retentionSoftDeletedSessionsDays).UTC()
+	rows, err := db.Query(`SELECT id, user_id FROM chat_sessions WHERE deleted_at IS NOT NULL AND deleted_at < ?`, cutoff)
+	if err != nil {
+		return fmt.Errorf("failed to query expired soft-deleted chat sessions: %w", err)
+	}
+	type target struct {
+		id     int64
+		userID string
+	}
+	var targets []target
+	for rows.Next() {
+		var t target
+		if err := rows.Scan(&t.id, &t.userID); err != nil {
+			rows.Close()
+			return fmt.Errorf("failed to scan expired soft-deleted chat session: %w", err)
+		}
+		targets = append(targets, t)
+	}
+	rows.Close()
+	for _, t := range targets {
+		if err := HardDeleteChatSession(t.userID, t.id); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	return nil
+}
+
+func CreateChatAttachment(entry ChatAttachmentEntry) (ChatAttachmentEntry, error) {
+	if db == nil {
+		return entry, fmt.Errorf("database not initialized")
+	}
+	entry.UserID = strings.TrimSpace(entry.UserID)
+	entry.ID = strings.TrimSpace(entry.ID)
+	if entry.UserID == "" || entry.SessionID <= 0 || strings.TrimSpace(entry.RelPath) == "" {
+		return entry, fmt.Errorf("user_id, session_id, and rel_path are required")
+	}
+	if entry.ID == "" {
+		buf := make([]byte, 12)
+		if _, err := rand.Read(buf); err == nil {
+			entry.ID = "att_" + hex.EncodeToString(buf)
+		} else {
+			entry.ID = fmt.Sprintf("att_%d", time.Now().UTC().UnixNano())
+		}
+	}
+	if strings.TrimSpace(entry.MimeType) == "" {
+		entry.MimeType = "application/octet-stream"
+	}
+	now := time.Now().UTC()
+	if _, err := db.Exec(`
+		INSERT INTO chat_attachments (id, user_id, session_id, turn_id, mime_type, file_name, byte_size, width, height, rel_path, sha256, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.ID, entry.UserID, entry.SessionID, strings.TrimSpace(entry.TurnID),
+		entry.MimeType, strings.TrimSpace(entry.FileName), entry.ByteSize,
+		entry.Width, entry.Height, entry.RelPath, strings.TrimSpace(entry.SHA256), now,
+	); err != nil {
+		return entry, fmt.Errorf("failed to insert chat attachment: %w", err)
+	}
+	entry.CreatedAt = now
 	return entry, nil
 }
 
-func GetCurrentChatSession(userID string) (ChatSessionEntry, error) {
-	return GetChatSession(userID, "default")
+func GetChatAttachment(userID, attachmentID string) (ChatAttachmentEntry, error) {
+	var entry ChatAttachmentEntry
+	if db == nil {
+		return entry, fmt.Errorf("database not initialized")
+	}
+	err := db.QueryRow(`
+		SELECT id, user_id, session_id, turn_id, mime_type, file_name, byte_size, width, height, rel_path, sha256, created_at
+		FROM chat_attachments
+		WHERE user_id = ? AND id = ?`,
+		strings.TrimSpace(userID), strings.TrimSpace(attachmentID),
+	).Scan(
+		&entry.ID, &entry.UserID, &entry.SessionID, &entry.TurnID,
+		&entry.MimeType, &entry.FileName, &entry.ByteSize,
+		&entry.Width, &entry.Height, &entry.RelPath, &entry.SHA256, &entry.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return entry, err
+		}
+		return entry, fmt.Errorf("failed to fetch chat attachment: %w", err)
+	}
+	return entry, nil
 }
 
 func HasRunningChatSession() (bool, error) {

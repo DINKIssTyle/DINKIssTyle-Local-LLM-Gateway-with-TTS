@@ -99,6 +99,19 @@ func (b *sttUploadBuffer) store(key string, audio []byte, now time.Time) {
 	}
 }
 
+func (b *sttUploadBuffer) remove(owner string, req STTTranscribeRequest) {
+	if req.SessionID == "" || req.SegmentID == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.entries == nil {
+		return
+	}
+	key := owner + "\x00" + req.SessionID + "\x00" + req.SegmentID + "\x00" + req.Engine + "\x00" + req.Language
+	delete(b.entries, key)
+}
+
 func (b *sttUploadBuffer) expire() {
 	b.mu.Lock()
 	defer b.mu.Unlock()

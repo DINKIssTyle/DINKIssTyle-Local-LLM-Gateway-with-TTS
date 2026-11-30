@@ -191,6 +191,17 @@
             }
         }
 
+        function resetAllSpeakButtons(exceptBtn = null) {
+            if (!global.document?.querySelectorAll) return;
+            global.document.querySelectorAll('.speak-btn.playing, .speak-btn.loading').forEach((btn) => {
+                if (exceptBtn && btn === exceptBtn) return;
+                const icon = btn.querySelector('.material-icons-round');
+                if (icon) icon.textContent = 'volume_up';
+                btn.classList.remove('playing', 'loading');
+                btn.disabled = false;
+            });
+        }
+
         function stopAllAudio() {
             activeTTSSessionId += 1;
             abortActiveServerTTS();
@@ -219,6 +230,7 @@
                 btn.classList.remove('playing', 'loading');
                 btn.disabled = false;
             }
+            resetAllSpeakButtons();
 
             setPlaybackState?.({
                 currentAudioBtn: null,
@@ -227,6 +239,8 @@
                 streamingTTSBuffer: '',
                 streamingTTSCommittedIndex: 0,
                 activeTTSSessionLabel: '',
+                playbackStatus: 'idle',
+                activeVoiceLabel: '',
                 ttsQueue: []
             });
 
@@ -247,12 +261,15 @@
                 targetBtn.classList.remove('playing', 'loading');
                 targetBtn.disabled = false;
             }
+            resetAllSpeakButtons();
             streamingElementId = null;
             setPlaybackState?.({
                 currentAudioBtn: null,
                 isPlayingQueue: false,
                 streamingTTSActive: false,
-                activeTTSSessionLabel: ''
+                activeTTSSessionLabel: '',
+                playbackStatus: 'idle',
+                activeVoiceLabel: ''
             });
             clearMediaSessionMetadata();
             onSyncCurrentAudioButtonUI?.();
@@ -283,6 +300,14 @@
             }
         }
 
+        function getActiveVoiceLabel() {
+            const engine = getCurrentTTSEngine();
+            if (engine === 'os') {
+                return getSelectedOSTTSVoice()?.name || 'OS TTS';
+            }
+            return `Supertonic · ${config.ttsVoice || 'F1'}`;
+        }
+
         async function speakMessage(text, btn = null) {
             const state = getPlaybackState?.() || {};
             if ((state.isPlayingQueue || state.streamingTTSActive) && btn && btn === state.currentAudioBtn) {
@@ -301,11 +326,15 @@
             const cleanText = cleanTextForTTS(text);
             if (!cleanText) return;
 
+            const engine = getCurrentTTSEngine();
+            const voiceLabel = getActiveVoiceLabel();
             const sessionId = ++activeTTSSessionId;
             setPlaybackState?.({
                 currentAudioBtn: btn,
                 isPlayingQueue: true,
                 ttsSessionId: sessionId,
+                playbackStatus: 'loading',
+                activeVoiceLabel: voiceLabel,
                 activeTTSSessionLabel: cleanText.substring(0, 120) + (cleanText.length > 120 ? '...' : '')
             });
 
@@ -318,8 +347,6 @@
 
             onSyncWakeLock?.();
             updateMediaSessionMetadata(cleanText);
-
-            const engine = getCurrentTTSEngine();
 
             if (engine === 'os') {
                 await speakWithOSTTS(cleanText, btn, sessionId);
@@ -349,6 +376,10 @@
                     const icon = targetBtn.querySelector('.material-icons-round');
                     if (icon) icon.textContent = 'stop';
                 }
+                setPlaybackState?.({
+                    playbackStatus: 'playing',
+                    activeVoiceLabel: getActiveVoiceLabel()
+                });
 
                 await global.DKSTSupertonic3.speakSupertonic3(chunks, {
                     voice: config.ttsVoice || 'F1',
@@ -390,6 +421,10 @@
                     const icon = targetBtn.querySelector('.material-icons-round');
                     if (icon) icon.textContent = 'stop';
                 }
+                setPlaybackState?.({
+                    playbackStatus: 'playing',
+                    activeVoiceLabel: getActiveVoiceLabel()
+                });
 
                 await unlockAudioContext();
                 if (sessionId !== activeTTSSessionId) return finalPlayback;
@@ -504,6 +539,10 @@
                 const icon = targetBtn.querySelector('.material-icons-round');
                 if (icon) icon.textContent = 'stop';
             }
+            setPlaybackState?.({
+                playbackStatus: 'playing',
+                activeVoiceLabel: getActiveVoiceLabel()
+            });
 
             const osVoice = getSelectedOSTTSVoice();
             const osRate = Math.max(0.1, Math.min(10.0, Number(config.osTtsRate) || 1.0));
@@ -559,7 +598,9 @@
                 streamingTTSBuffer: '',
                 streamingTTSCommittedIndex: 0,
                 ttsSessionId: sessionId,
-                isPlayingQueue: true
+                isPlayingQueue: true,
+                playbackStatus: 'loading',
+                activeVoiceLabel: getActiveVoiceLabel()
             });
             syncCurrentAudioButtonUI();
             onSyncWakeLock?.();
@@ -622,6 +663,11 @@
 
         function pushStreamingChunk(sentence) {
             streamingChunks.push(sentence);
+            if (sentence) {
+                setPlaybackState?.({
+                    activeTTSSessionLabel: sentence.substring(0, 120) + (sentence.length > 120 ? '...' : '')
+                });
+            }
             if (!isStreamingPlaying) {
                 playStreamingQueue();
             }
@@ -843,7 +889,13 @@
                     }
                 }
             }
-            if (!btn) return;
+            if (!btn) {
+                if (!state.isPlayingQueue && !state.streamingTTSActive) {
+                    resetAllSpeakButtons();
+                }
+                return;
+            }
+            resetAllSpeakButtons(btn);
             const icon = btn.querySelector('.material-icons-round');
             if (state.isPlayingQueue || state.streamingTTSActive) {
                 if (icon) icon.textContent = 'stop';

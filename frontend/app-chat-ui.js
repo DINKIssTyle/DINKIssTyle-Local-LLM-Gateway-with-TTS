@@ -10,7 +10,8 @@
             chatMessages = null,
             inputArea = null,
             reasoningControlBar = null,
-            scrollToBottomBtn = null
+            scrollToBottomBtn = null,
+            ttsStatusBar = null
         } = refs;
         const {
             attachStreamingAudioButtonToMessage,
@@ -294,8 +295,12 @@
             const reasoningHeight = (!reasoningControlBar || reasoningControlBar.hidden)
                 ? 0
                 : reasoningControlBar.getBoundingClientRect().height;
+            const ttsBarHeight = (!ttsStatusBar || ttsStatusBar.hidden)
+                ? 0
+                : (ttsStatusBar.getBoundingClientRect?.().height || 0);
             const occlusion = inputRect ? Math.max(0, containerRect.bottom - inputRect.top) : 0;
-            const desiredBottom = containerRect.bottom - occlusion - Math.max(16, reasoningHeight > 0 ? 28 : 16);
+            const extraBarHeight = Math.max(reasoningHeight, ttsBarHeight);
+            const desiredBottom = containerRect.bottom - occlusion - Math.max(16, extraBarHeight > 0 ? extraBarHeight + 14 : 16);
             const delta = targetRect.bottom - desiredBottom;
 
             if (delta > 0) {

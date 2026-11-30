@@ -41,6 +41,8 @@ import { HintGate,hintActivityTiming } from './hint-gate.mjs';
 import { waitForEvenAppBridge, AudioInputSource, OsEventTypeList } from '@evenrealities/even_hub_sdk';
 import { normalizeModels } from './model-list.mjs';
 import { SpeechSegmenter, mergePCM } from './audio-segments.mjs';
+import { KWSClient } from './kws-client.mjs';
+import { encodeIMAADPCM } from './adpcm.mjs';
 import { modeHeaderText, translationHeaderText, rightAlignedStatusText, hudStatusText, hudNoticeText, withAnimatedDots, extractVisibleAndReasoning, stripSourcesForGlasses, formatToolStatusText, sliceHUDWindow, normalizeGlassesMode, nextGlassesMode, glassesModeMenuIdToMode, targetLanguageLabel, glassesModeShortLabel, glassesModeBadgeText } from './hud-status.mjs';
 import { LocalAgreement } from './local-agreement.mjs';
 
@@ -84,6 +86,9 @@ import { LocalAgreement } from './local-agreement.mjs';
     translationEngine: "",
     voiceMode: 'continuous',
     triggerWord: '이븐',
+    useKws: true,
+    kwsSilenceGate: true,
+    audioCodec: 'pcm',
     speechFilter: 'strict',
     sttEngine: 'whisper',
     audioInputSource:'glasses',
@@ -358,6 +363,10 @@ import { LocalAgreement } from './local-agreement.mjs';
     chatQuestion: document.getElementById('chat-question'),
     chatOutput: document.getElementById('chat-output'),
     triggerWord: document.getElementById('trigger-word'),
+    useKws: document.getElementById('use-kws'),
+    kwsSilenceGate: document.getElementById('kws-silence-gate'),
+    audioCodec: document.getElementById('audio-codec'),
+    kwsStatus: document.getElementById('kws-status'),
     speechFilter: document.getElementById('speech-filter'),
     sttEngine: document.getElementById('stt-engine'),
     audioInputSource:document.getElementById('audio-input-source'),
@@ -379,6 +388,43 @@ import { LocalAgreement } from './local-agreement.mjs';
 
   const previewIntent=new PreviewIntent();
   let previewWakeId='';
+  function updateKWSStatus(st){
+    if(!els.kwsStatus || !st?.message)return;
+    els.kwsStatus.textContent=st.message;
+  }
+  function handleKWSWake({keyword}={}){
+    if(!isRecording || normalizeGlassesMode(config.glassesMode)!=='ai' || headPaused || submittedVoiceSegment)return;
+    const wakeName=String(keyword || triggerLabels()[0] || 'AI').trim() || 'AI';
+    abortPendingPreview();
+    previewIntent.reset();previewWakeId='';previewWakePrompt='';
+    // Discard the wake-word audio prefix so STT only transcribes the actual question
+    // (preventing English wake words from biasing auto language detection).
+    segmenter?.reset();activeUtterance=null;pendingPreview=null;
+    voiceWakeJobs.clear();chatEpoch++;hintGate.reset();
+    if(activeAIJob?.hint){activeAIJob.cancelReason='chat_priority';aiAbortController?.abort();}
+    for(let i=pendingAI.length-1;i>=0;i--)if(pendingAI[i].hint)pendingAI.splice(i,1);
+    tapQuestionAfterSequence=nextCaptureSequence;
+    pendingTrigger=true;
+    clearHintStack();hintLifetime.clear();answerAutoCloseEligible=false;answerVoicePrompt='';
+    setWakeListening(wakeName,'');
+    if(els.hintStatus)els.hintStatus.textContent='KWS 호출어 감지 · 질문을 말씀하세요';
+    setHUDNotice('질문 대기');
+    renderLiveHUD();
+  }
+  const kwsClient=new KWSClient({onWake:handleKWSWake,onStatus:updateKWSStatus});
+  function syncKWSConnection(mode=normalizeGlassesMode(config.glassesMode)){
+    if(isRecording && isContinuousCaptureMode(mode) && mode==='ai' && config.useKws!==false){
+      kwsClient.connect({
+        serverUrl:config.serverUrl,
+        token:config.authToken || config.apiKey || '',
+        keywords:triggerLabels(),
+        codec:config.audioCodec==='adpcm'?'adpcm':'pcm',
+        silenceGate:config.kwsSilenceGate!==false,
+      });
+    }else{
+      kwsClient.close();
+    }
+  }
   const loadedModelPromises=new Map(),loadedModelInstances=new Map(),modelLoadErrors=new Map();
   function modelLoadKey(model){return JSON.stringify([config.serverUrl,getAuthHeaders().Authorization || '',model]);}
   function isModelUnloadedError(status,detail=''){
@@ -939,6 +985,12 @@ import { LocalAgreement } from './local-agreement.mjs';
     if (els.translateTargetLang) els.translateTargetLang.value = config.translateTargetLang;
     els.voiceMode.value = config.voiceMode;
     els.triggerWord.value = config.triggerWord;
+    config.useKws = config.useKws !== false;
+    if (els.useKws) els.useKws.checked = config.useKws;
+    config.kwsSilenceGate = config.kwsSilenceGate !== false;
+    if (els.kwsSilenceGate) els.kwsSilenceGate.checked = config.kwsSilenceGate;
+    config.audioCodec = config.audioCodec === 'adpcm' ? 'adpcm' : 'pcm';
+    if (els.audioCodec) els.audioCodec.value = config.audioCodec;
     els.speechFilter.value = config.speechFilter;
     config.roleModels=normalizeRoleModels(config.roleModels);renderRoleModelSelectors();
     config.audioInputSource=config.audioInputSource==='phone'?'phone':'glasses';
@@ -1025,6 +1077,7 @@ import { LocalAgreement } from './local-agreement.mjs';
       if (!isContinuousCaptureMode(nextMode)) {
         manualTimer = setTimeout(() => stopVoiceRecording().catch(console.warn), 25000);
       }
+      syncKWSConnection(nextMode);
     }
   }
 
@@ -1109,6 +1162,9 @@ import { LocalAgreement } from './local-agreement.mjs';
     if (els.translateTargetLang?.value) config.translateTargetLang = els.translateTargetLang.value;
     config.voiceMode = 'continuous';
     config.triggerWord = els.triggerWord.value.trim();
+    if (els.useKws) config.useKws = els.useKws.checked !== false;
+    if (els.kwsSilenceGate) config.kwsSilenceGate = els.kwsSilenceGate.checked !== false;
+    if (els.audioCodec) config.audioCodec = els.audioCodec.value === 'adpcm' ? 'adpcm' : 'pcm';
     config.speechFilter = els.speechFilter.value === 'standard' ? 'standard' : 'strict';
     config.audioInputSource=els.audioInputSource.value==='phone'?'phone':'glasses';
     config.glassesInput=readGlassesInputControls();
@@ -2263,6 +2319,9 @@ import { LocalAgreement } from './local-agreement.mjs';
     if (els.translateTargetLang?.value) config.translateTargetLang = els.translateTargetLang.value;
     config.voiceMode = 'continuous';
     config.triggerWord = els.triggerWord.value.trim();
+    if (els.useKws) config.useKws = els.useKws.checked !== false;
+    if (els.kwsSilenceGate) config.kwsSilenceGate = els.kwsSilenceGate.checked !== false;
+    if (els.audioCodec) config.audioCodec = els.audioCodec.value === 'adpcm' ? 'adpcm' : 'pcm';
     config.speechFilter = els.speechFilter.value === 'standard' ? 'standard' : 'strict';
     config.audioInputSource=els.audioInputSource.value==='phone'?'phone':'glasses';
     config.glassesInput=readGlassesInputControls();
@@ -2336,6 +2395,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     }, 6000);
     if (!continuousCapture) manualTimer = setTimeout(() => stopVoiceRecording().catch(console.warn), 25000);
     setVoiceHint(`${captureAudioSource===AudioInputSource.Phone?'휴대폰':'안경'} 마이크 켜짐 · ${receivedCaptureAudio?'오디오 수신 중':'오디오 수신 대기'}`);
+    syncKWSConnection(mode);
     if (pendingClips.length) drainClips();
   }
 
@@ -2382,6 +2442,7 @@ import { LocalAgreement } from './local-agreement.mjs';
       return;
     }
     if(normalizeGlassesMode(config.glassesMode)==='ai'){
+      if(kwsClient.ready && !pendingTrigger && !headPaused)kwsClient.sendPCM(bytes,{speech:level>=segmenter.threshold});
       segmenter.silenceMs=(pendingTrigger || (previewWakeId && previewWakePrompt))?Math.min(segmenter.baseSilenceMs,500):previewWakeId?Math.min(segmenter.baseSilenceMs,650):segmenter.baseSilenceMs;
     }
     const clip = segmenter.push(bytes,level);
@@ -2434,7 +2495,11 @@ import { LocalAgreement } from './local-agreement.mjs';
 
   function sttPayload(clip, overrideLang = '') {
     const lang=overrideLang || resolveSTTLanguage(clip);
-    return {engine:clip.engine || activeSttEngine,fallback:config.sttFallback!==false,audio:uint8ArrayToBase64(clip.bytes),format:'pcm',sampleRate:16000,language:lang,
+    const useAdpcm=config.audioCodec==='adpcm';
+    const rawBytes=clip.bytes || new Uint8Array(0);
+    const wireBytes=(useAdpcm && rawBytes.length>0)?encodeIMAADPCM(rawBytes):rawBytes;
+    const format=useAdpcm?'adpcm':'pcm';
+    return {engine:clip.engine || activeSttEngine,fallback:config.sttFallback!==false,audio:uint8ArrayToBase64(wireBytes),format,sampleRate:16000,language:lang,
       realtime:clip.mode==='ai',sessionId:clip.sessionId,segmentId:clip.segmentId,revision:clip.revision || 0,
       startedAt:clip.startedAt,endedAt:clip.endedAt,triggerWord:clip.triggerWord || '',speechFilter:clip.speechFilter};
   }
@@ -2551,6 +2616,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     if(micStopPromise)return micStopPromise;
     if(!isRecording && !capturePreparing && !pendingMicOpen && !micMayBeOpen && !micCloseUncertain && !pendingMicCloses.size)return;
     hintGate.reset();
+    kwsClient.close();
     previewIntent.reset();previewWakeId='';previewWakePrompt='';
     const hadCapture=isRecording;
     const continuousCapture = isContinuousCaptureMode();
@@ -2739,11 +2805,25 @@ import { LocalAgreement } from './local-agreement.mjs';
       clip.inferenceDone=false;
       // Match the native app: one JSON response after durable save. Live
       // translation uses /preview without a long-lived archival SSE request.
-      const payload = {...sttPayload(clip),stream:false};
+      const deltaUpload=(clip.continuous && clip.segmentId)?audioUpload.prepare(clip):null;
+      const useFinalDelta=Boolean(deltaUpload && deltaUpload.audioDelta && deltaUpload.audioOffset>0);
+      let uploadedBytes=useFinalDelta?deltaUpload.bytes.length:clip.bytes.length;
+      let payload=useFinalDelta
+        ? {...sttPayload({...clip,bytes:deltaUpload.bytes}),audioDelta:true,audioOffset:deltaUpload.audioOffset,stream:false}
+        : {...sttPayload(clip),stream:false};
       let res = await gatewayFetch(`${config.serverUrl}/api/stt/transcribe`, {
         method: 'POST', headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload), signal: controller.signal,
       });
+      if (useFinalDelta && (res.status === 409 || res.status === 400)) {
+        audioUpload.resync(clip);
+        uploadedBytes += clip.bytes.length;
+        payload = {...sttPayload(clip),stream:false};
+        res = await gatewayFetch(`${config.serverUrl}/api/stt/transcribe`, {
+          method: 'POST', headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(payload), signal: controller.signal,
+        });
+      }
       if (!res.ok) {
         const err=new Error(`HTTP ${res.status}: ${(await res.text()).slice(0,300)}`);
         err.status=res.status;
@@ -2751,6 +2831,7 @@ import { LocalAgreement } from './local-agreement.mjs';
         err.retryable=[408,425,429].includes(res.status) || res.status>=500;
         throw err;
       }
+      audioUpload.resync(clip);
       const data = await readFinalTranscription(res,{signal:controller.signal,onRecognized:recognized=>{
         if(!recognized || recognized.sessionId!==clip.sessionId || recognized.segmentId!==clip.segmentId)return;
         clip.inferenceDone=true;
@@ -2762,7 +2843,7 @@ import { LocalAgreement } from './local-agreement.mjs';
         if(pendingPreview)drainPreview();
       }});
       if(data.warning)els.sttEngineStatus.textContent=data.warning;
-      translationMetrics.record(clip.segmentId,{stt_queue_ms:sttSentAt-clip.queuedAt,stt_http_ms:Date.now()-sttSentAt,stt_server_ms:data.timings?.server_ms ?? data.timings?.stt_ms,stt_lock_ms:data.timings?.lock_ms,stt_engine_ms:data.timings?.engine_ms,save_ms:data.timings?.save_ms,upload_bytes:clip.bytes.length,audio_bytes:clip.bytes.length});
+      translationMetrics.record(clip.segmentId,{stt_queue_ms:sttSentAt-clip.queuedAt,stt_http_ms:Date.now()-sttSentAt,stt_server_ms:data.timings?.server_ms ?? data.timings?.stt_ms,stt_lock_ms:data.timings?.lock_ms,stt_engine_ms:data.timings?.engine_ms,save_ms:data.timings?.save_ms,upload_bytes:uploadedBytes,audio_bytes:clip.bytes.length});
       if (data.text?.trim() && !data.saved) {
         const err=new Error('서버에서 전사 저장을 확인하지 못했습니다. 서버를 업데이트하세요.');
         err.retryable=false;throw err;
@@ -3729,6 +3810,9 @@ import { LocalAgreement } from './local-agreement.mjs';
       return persistSettings().catch(console.warn);
     });
     els.aiForeignTranslation.addEventListener('change',()=>applyLiveSettings({aiForeignTranslation:els.aiForeignTranslation.checked===true}));
+    els.useKws?.addEventListener('change',()=>{settingsEdited=true;config.useKws=els.useKws.checked!==false;syncKWSConnection();persistSettings().catch(console.warn);});
+    els.kwsSilenceGate?.addEventListener('change',()=>{settingsEdited=true;config.kwsSilenceGate=els.kwsSilenceGate.checked!==false;syncKWSConnection();persistSettings().catch(console.warn);});
+    els.audioCodec?.addEventListener('change',()=>{settingsEdited=true;config.audioCodec=els.audioCodec.value==='adpcm'?'adpcm':'pcm';syncKWSConnection();persistSettings().catch(console.warn);});
     els.hintWebSearch?.addEventListener('change',()=>{settingsEdited=true;config.hintWebSearch=els.hintWebSearch.checked;persistSettings().catch(console.warn);});
     els.translateExcludeSelf?.addEventListener('change',()=>{
       return applyLiveSettings({translateExcludeSelf:els.translateExcludeSelf.checked});

@@ -3,30 +3,38 @@
  * Copyright (C) 2026 DINKI'ssTyle. All rights reserved.
  */
 
-const CACHE_NAME = 'dkst-chat-v63';
+const CACHE_NAME = 'dkst-chat-v81';
 const ASSETS = [
     '/',
     '/index.html',
     '/login.html',
     '/web.html',
-    '/web.html?v=33',
+    '/web.html?v=51',
     '/fonts.css?v=2',
-    '/style.css?v=21',
-    '/icons.css?v=4',
-    '/app-utils.js?v=3',
-    '/app-i18n.js?v=17',
-    '/app-saved-library.js?v=1',
-    '/app-models.js?v=1',
+    '/styles/tokens.css?v=2',
+    '/style.css?v=28',
+    '/styles/sidebar.css?v=6',
+    '/styles/cards.css?v=6',
+    '/icons.css?v=5',
+    '/app-utils.js?v=4',
+    '/app-i18n.js?v=18',
+    '/app-transcript-library.js?v=1',
+    '/app-saved-library.js?v=2',
+    '/app-models.js?v=2',
     '/supertonic3.js?v=3',
-    '/app-tts.js?v=14',
+    '/app-tts.js?v=17',
     '/vendor/supertonic3-worker.js',
-    '/app-session.js?v=2',
+    '/app-session.js?v=3',
+    '/app-history-cache.js?v=1',
+    '/app-history.js?v=4',
+    '/app-cards.js?v=1',
     '/app-stream-protocol.js?v=1',
-    '/app-chat-streaming.js?v=1',
-    '/app-chat-ui.js?v=2',
+    '/app-chat-streaming.js?v=3',
+    '/app-chat-ui.js?v=3',
     '/app-progress-ui.js?v=1',
-    '/app-mic.js?v=5',
-    '/app.js?v=48',
+    '/app-mic.js?v=6',
+    '/haptics.js',
+    '/app.js?v=58',
     '/icons.css',
     '/public/icon-512.png',
     '/site.webmanifest',
@@ -51,7 +59,7 @@ const ASSETS = [
     '/vendor/fonts/noto-sans-kr-600.ttf',
     '/vendor/fonts/noto-sans-kr-700.ttf',
     '/vendor/fonts/jetbrains-mono-400-latin.woff2',
-    '/vendor/fonts/material-icons-round.woff2?v=4',
+    '/vendor/fonts/material-icons-round.woff2?v=5',
     '/vendor/fonts/KaTeX_Main-Regular.woff2',
     '/vendor/fonts/KaTeX_Main-Regular.woff',
     '/vendor/fonts/KaTeX_Main-Regular.ttf',
@@ -99,7 +107,7 @@ self.addEventListener('fetch', event => {
     event.respondWith(
         fetch(event.request).catch(() => {
             if (event.request.mode === 'navigate') {
-                return caches.match('/web.html?v=32')
+                return caches.match('/web.html?v=51')
                     .then(response => response || caches.match('/web.html'))
                     .then(response => response || caches.match('/index.html'))
                     .then(response => {

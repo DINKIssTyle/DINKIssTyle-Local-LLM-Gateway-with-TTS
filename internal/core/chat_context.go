@@ -9,6 +9,16 @@ import (
 	"dinkisstyle-chat/internal/mcp"
 )
 
+// assembleChatContextForSession scopes retrieval context to a specific user session.
+func assembleChatContextForSession(userID string, session mcp.ChatSessionEntry, question, currentTurnID string, messages map[string]any, useVectors bool) (recent, active string, count int) {
+	snapshot := chatharness.ParseUISnapshot(session.UIStateJSON)
+	if len(snapshot.Turns) == 0 {
+		return "", "", 0
+	}
+	scope := strings.TrimSpace(userID) + "\x00" + strings.TrimSpace(session.SessionKey)
+	return assembleChatContext(scope, question, currentTurnID, messages, snapshot, useVectors)
+}
+
 // assembleChatContext adds missing recent turns and at most one relevant
 // older turn. The stored snapshot stays the source of truth.
 func assembleChatContext(scope, question, currentTurnID string, messages map[string]any, snapshot chatharness.SessionUISnapshot, useVectors bool) (recent, active string, count int) {

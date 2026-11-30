@@ -156,3 +156,37 @@ test('finalized response replaces provisional streaming TTS when content changes
     assert.equal(finalized.length, 1);
     assert.equal(finalized[0], '안녕하세요, 반갑습니다.');
 });
+
+test('splitAssistantSources strips dangling emoji line, bold heading, and extracts bare-URL source bullets', () => {
+    const { splitAssistantSources } = globalThis.DKSTChatStreaming;
+    const input = [
+        '사이버 먼데이(Cyber Monday)는 추수감사절 다음 월요일에 열리는 대규모 온라인 쇼핑 행사입니다.',
+        '',
+        '📖',
+        '',
+        '**출처**',
+        '',
+        '- [Wikipedia] Cyber Monday: https://en.wikipedia.org/wiki/Cyber_Monday',
+        '- [qt3355.tistory.com] 사이버 먼데이( Cyber Monday )의 유래와 뜻: https://qt3355.tistory.com/330',
+        '- [infor1235.com] 사이버 먼데이 (Cyber Monday) 뜻, 역사적 유래, 주요 풍습: https://infor1235.com/cyber-monday',
+        '- [ribbitkegul.tistory.com] [미국행사] 사이버 먼데이 - Cyber Monday: https://ribbitkegul.tistory.com/110'
+    ].join('\n');
+
+    const parsed = splitAssistantSources(input);
+    assert.equal(parsed.bodyText, '사이버 먼데이(Cyber Monday)는 추수감사절 다음 월요일에 열리는 대규모 온라인 쇼핑 행사입니다.');
+    assert.equal(parsed.sources.length, 4);
+    assert.deepEqual(parsed.sources[0], {
+        title: '[Wikipedia] Cyber Monday',
+        url: 'https://en.wikipedia.org/wiki/Cyber_Monday'
+    });
+    assert.deepEqual(parsed.sources[3], {
+        title: '[ribbitkegul.tistory.com] [미국행사] 사이버 먼데이 - Cyber Monday',
+        url: 'https://ribbitkegul.tistory.com/110'
+    });
+
+    // Also verify inline emoji heading
+    const inlineEmoji = '본문입니다.\n\n### 📖 출처\n1. https://example.com/a';
+    const parsedInline = splitAssistantSources(inlineEmoji);
+    assert.equal(parsedInline.bodyText, '본문입니다.');
+    assert.deepEqual(parsedInline.sources, [{ title: 'https://example.com/a', url: 'https://example.com/a' }]);
+});

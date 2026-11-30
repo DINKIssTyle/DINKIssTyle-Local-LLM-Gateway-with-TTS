@@ -6,7 +6,7 @@
     <title>
       DKST AI Gateway for Even Realities G2
     </title>
-    <link rel="stylesheet" href="style.css?v=2.24.55">
+    <link rel="stylesheet" href="style.css?v=2.24.58">
   </head>
   <body>
     <div class="plugin-container">
@@ -21,7 +21,7 @@
               DKST Gateway
             </div>
             <div style="font-size: 11px; color: var(--text-secondary);">
-              Even Realities G2 · <span id="plugin-build-version">2.24.55</span>
+              Even Realities G2 · <span id="plugin-build-version">2.24.58</span>
             </div>
           </div>
         </div>
@@ -388,9 +388,43 @@
             <label for="trigger-word">
               AI 호출어
             </label>
-            <input id="trigger-word" type="text" value="이븐" maxlength="256" placeholder="웬즈데이, 웬즈 데이, 웸즈 데이">
+            <input id="trigger-word" type="text" value="이븐" maxlength="256" placeholder="Edith, Hey Edith, 이디스">
             <p class="setting-help">
               쉼표로 최대 8개를 등록하세요. 호출어만 말하면 다음 질문을 기다립니다.
+            </p>
+          </div>
+          <div class="form-group">
+            <label class="setting-toggle">
+              <input type="checkbox" id="use-kws" checked>
+              <span>고속 영문 호출어 감지 (Sherpa-ONNX KWS)</span>
+            </label>
+            <p class="setting-help" id="kws-status">
+              서버 Asset Manager에서 Sherpa-ONNX KWS 모델을 설치하고 영문 호출어(예: Edith, Hey Edith)를 등록하면 발화 종료를 기다리지 않고 즉시 반응합니다. STT 언어 자동 감지에는 영향을 주지 않습니다.
+            </p>
+          </div>
+          <div class="form-group">
+            <label class="setting-toggle">
+              <input type="checkbox" id="kws-silence-gate" checked>
+              <span>무음 시 KWS 전송 중지 (데이터 절약)</span>
+            </label>
+            <p class="setting-help">
+              말소리가 감지될 때(앞뒤 짧은 여운 포함)만 KWS 스트림을 전송합니다. 조용한 시간의 모바일 데이터 소모를 크게 줄입니다.
+            </p>
+          </div>
+          <div class="form-group">
+            <label for="audio-codec">
+              오디오 전송 압축
+            </label>
+            <select id="audio-codec">
+              <option value="pcm" selected>
+                무압축 (PCM16 · 기본)
+              </option>
+              <option value="adpcm">
+                압축 (IMA-ADPCM · 데이터 약 1/4)
+              </option>
+            </select>
+            <p class="setting-help">
+              IMA-ADPCM을 선택하면 KWS와 STT 업로드 데이터량을 약 4분의 1로 줄입니다.
             </p>
           </div>
           <div class="form-group">
@@ -940,7 +974,7 @@
         </button>
       </div>
     </div>
-    <script src="bundle.js?v=2.24.55">
+    <script src="bundle.js?v=2.24.58">
     </script>
   </body>
 </html>

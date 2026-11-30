@@ -36,6 +36,7 @@ let config = {
     ttsSpeedVersion: 2,
     autoTTS: false,        // Default: False (Auto-play)
     sttMethod: 'browser',
+    sttAudioCodec: 'pcm',
     sttContinuous: false,
     voiceInputAutoTTS: true, // Default: True (Override auto-play for STT messages)
     ttsFormat: 'wav',      // Default: wav
@@ -1462,7 +1463,7 @@ document.addEventListener('pointerup', (event) => {
 
 function scheduleHeaderIconButtonBlur(target) {
     if (!(target instanceof HTMLElement)) return;
-    if (!target.matches('#chat-header .icon-btn, #chat-header .header-library-btn')) return;
+    if (!target.matches('#chat-header .icon-btn')) return;
 
     window.setTimeout(() => {
         if (document.activeElement === target) {
@@ -1479,7 +1480,7 @@ function scheduleHeaderIconButtonBlur(target) {
 
 document.addEventListener('click', (event) => {
     const button = event.target instanceof Element
-        ? event.target.closest('#chat-header .icon-btn, #chat-header .header-library-btn')
+        ? event.target.closest('#chat-header .icon-btn')
         : null;
     if (button instanceof HTMLElement) {
         scheduleHeaderIconButtonBlur(button);
@@ -1488,7 +1489,7 @@ document.addEventListener('click', (event) => {
 
 document.addEventListener('touchend', (event) => {
     const touch = event.target instanceof Element
-        ? event.target.closest('#chat-header .icon-btn, #chat-header .header-library-btn')
+        ? event.target.closest('#chat-header .icon-btn')
         : null;
     if (touch instanceof HTMLElement) {
         scheduleHeaderIconButtonBlur(touch);
@@ -1978,10 +1979,58 @@ const savedTurnModalTitleInput = document.getElementById('saved-turn-inline-titl
 const savedTurnModalTitleSaveBtn = document.getElementById('saved-turn-inline-title-save');
 const savedTurnModalTitleCancelBtn = document.getElementById('saved-turn-inline-title-cancel');
 const osTTSVoiceSelect = document.getElementById('cfg-os-tts-voice');
+const ttsStatusBar = document.getElementById('tts-status-bar');
+const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+const sidebarHistoryList = document.getElementById('sidebar-history-list');
+const sidebarSearchInput = document.getElementById('sidebar-history-search');
+const sidebarSearchClear = document.getElementById('sidebar-history-search-clear');
+const historyImportInput = document.getElementById('history-import-input');
 let chatUIController = null;
 let chatStreamingController = null;
 let progressController = null;
 let micController = null;
+let historyController = null;
+let reasoningLiveTimer = null;
+let isNewChatDraftMode = false;
+let lastRenderedHistorySessionId = '';
+
+function snapChatToBottomImmediate() {
+    if (!chatMessages) return;
+    const snap = () => {
+        if (!chatMessages) return;
+        chatUIController?.scrollToBottom?.(true, { immediate: true });
+        chatMessages.scrollTop = Math.max(0, chatMessages.scrollHeight - chatMessages.clientHeight);
+        updateScrollToBottomButton();
+    };
+    snap();
+    window.requestAnimationFrame(() => {
+        snap();
+        window.requestAnimationFrame(snap);
+    });
+}
+
+function isInNewChatDraftMode() {
+    if (isNewChatDraftMode) return true;
+    if (AppState.session.didInitialBootstrap && historyController && !historyController.getActiveSessionId()) {
+        return true;
+    }
+    return false;
+}
+
+function syncTTSStatusBar() {
+    if (!ttsStatusBar || !window.DKSTCards?.updateTTSStatusBar) return;
+    const isActive = !!(AppState.audio.isPlayingQueue || AppState.audio.streamingTTSActive || AppState.audio.currentAudio);
+    const state = !isActive
+        ? 'idle'
+        : (AppState.audio.playbackStatus === 'playing' ? 'playing' : 'loading');
+    window.DKSTCards.updateTTSStatusBar(ttsStatusBar, {
+        state,
+        label: AppState.audio.activeVoiceLabel || '',
+        detail: AppState.audio.activeTTSSessionLabel || '',
+        t,
+        onStop: () => stopAllAudio()
+    });
+}
 
 function getTTSPlaybackState() {
     return {
@@ -2013,6 +2062,9 @@ function setTTSPlaybackState(patch = {}) {
     if (Object.prototype.hasOwnProperty.call(patch, 'streamingTTSBuffer')) AppState.audio.streamingTTSBuffer = patch.streamingTTSBuffer;
     if (Object.prototype.hasOwnProperty.call(patch, 'ttsSessionId')) AppState.audio.ttsSessionId = patch.ttsSessionId;
     if (Object.prototype.hasOwnProperty.call(patch, 'ttsSynthesisSpeed')) AppState.audio.ttsSynthesisSpeed = patch.ttsSynthesisSpeed;
+    if (Object.prototype.hasOwnProperty.call(patch, 'playbackStatus')) AppState.audio.playbackStatus = patch.playbackStatus;
+    if (Object.prototype.hasOwnProperty.call(patch, 'activeVoiceLabel')) AppState.audio.activeVoiceLabel = patch.activeVoiceLabel;
+    syncTTSStatusBar();
 }
 
 const ttsController = appTTS.createTTSController({
@@ -2111,6 +2163,7 @@ const sessionController = appSession.createSessionController({
     deps: {
         buildSessionFetchOptions,
         getCurrentUser: () => AppState.session.currentUser,
+        onChatHistoryExternalSync: (payload) => historyController?.handleExternalSync?.(payload),
         onExternalConfigSync: () => syncServerConfig({ log: true }),
         onLLMActivitySyncState: (state) => applyExternalLLMActivityState(state),
         onSavedTurnsExternalSync: () => loadSavedTurns()
@@ -2964,6 +3017,11 @@ async function bootstrapInitialChatView() {
     if (AppState.session.didInitialBootstrap) return;
     AppState.session.didInitialBootstrap = true;
 
+    initModernSidebarAndHistory();
+    if (historyController) {
+        historyController.loadSessions().catch((e) => console.warn('Initial history list load failed:', e));
+    }
+
     let restoredFromSession = false;
     try {
         await syncCurrentChatSessionFromServer();
@@ -3283,6 +3341,7 @@ function loadConfig() {
     config.ttsSteps = Math.max(1, Math.min(20, parseInt(config.ttsSteps, 10) || 5));
     config.ttsThreads = Math.max(1, Math.min(4, parseInt(config.ttsThreads, 10) || 4));
     config.sttMethod = ['local', 'qwen3-asr'].includes(config.sttMethod) ? config.sttMethod : 'browser';
+    config.sttAudioCodec = config.sttAudioCodec === 'adpcm' ? 'adpcm' : 'pcm';
     config.sttContinuous = config.sttContinuous === true;
     config.voiceInputAutoTTS = config.voiceInputAutoTTS !== false;
     config.contextStrategy = normalizeContextStrategyForMode(config.llmMode, config.contextStrategy);
@@ -3323,6 +3382,8 @@ function loadConfig() {
     document.getElementById('cfg-auto-tts').checked = config.autoTTS || false;
     const sttMethodEl = document.getElementById('cfg-stt-method');
     if (sttMethodEl) sttMethodEl.value = config.sttMethod;
+    const sttAudioCodecEl = document.getElementById('cfg-stt-audio-codec');
+    if (sttAudioCodecEl) sttAudioCodecEl.value = config.sttAudioCodec;
     const sttContinuousEl = document.getElementById('cfg-stt-continuous');
     if (sttContinuousEl) sttContinuousEl.checked = config.sttContinuous;
     const voiceInputAutoTTSEl = document.getElementById('cfg-voice-input-auto-tts');
@@ -3626,6 +3687,7 @@ function saveConfig(closeModal = true) {
         stopSTT({ suppressAutoSend: true, forceAbort: true });
     }
     config.sttMethod = nextSTTMethod;
+    config.sttAudioCodec = document.getElementById('cfg-stt-audio-codec')?.value === 'adpcm' ? 'adpcm' : 'pcm';
     config.sttContinuous = nextSTTContinuous;
     config.ttsEngine = document.getElementById('cfg-tts-engine').value || 'supertonic';
     config.ttsLang = document.getElementById('cfg-tts-lang').value;
@@ -3814,16 +3876,19 @@ async function fetchLastSession() {
     return sessionController.fetchLastSession();
 }
 
-async function fetchCurrentChatSession() {
-    return sessionController.fetchCurrentChatSession();
+async function fetchCurrentChatSession(sessionId = null) {
+    const activeId = sessionId ?? historyController?.getActiveSessionId?.() ?? null;
+    return sessionController.fetchCurrentChatSession(activeId);
 }
 
-async function fetchCurrentChatSessionEvents(afterSeq = 0, limit = 400) {
-    return sessionController.fetchCurrentChatSessionEvents(afterSeq, limit);
+async function fetchCurrentChatSessionEvents(afterSeq = 0, limit = 400, sessionId = null) {
+    const activeId = sessionId ?? historyController?.getActiveSessionId?.() ?? null;
+    return sessionController.fetchCurrentChatSessionEvents(afterSeq, limit, activeId);
 }
 
 async function fastForwardChatSessionEvents(limit = 400) {
     if (!AppState.session.currentUser) return;
+    if (isInNewChatDraftMode()) return;
 
     const result = await fetchCurrentChatSessionEvents(AppState.session.eventSeq, limit);
     if (result.session) {
@@ -3885,10 +3950,11 @@ function restartChatSessionEventStream() {
 }
 
 function scheduleChatSessionEventStreamReconnect(delay = 1200) {
-    if (!AppState.session.currentUser) return;
+    if (!AppState.session.currentUser || isInNewChatDraftMode()) return;
     clearChatSessionEventStreamRetry();
     AppState.session.eventStreamRetryTimer = window.setTimeout(() => {
         AppState.session.eventStreamRetryTimer = null;
+        if (isInNewChatDraftMode()) return;
         startChatSessionEventStream();
     }, Math.max(300, Number(delay) || 1200));
 }
@@ -3904,10 +3970,12 @@ function shouldDeferLiveChatSessionEvent(entry = null) {
 }
 
 function startChatSessionEventStream() {
-    if (!AppState.session.currentUser) return;
+    if (!AppState.session.currentUser || isInNewChatDraftMode()) return;
     if (AppState.session.eventStreamSource) return;
 
+    const activeSessionId = historyController?.getActiveSessionId?.() ?? null;
     const source = sessionController.openCurrentChatSessionEventStream({
+        sessionId: activeSessionId,
         afterSeq: AppState.session.eventSeq,
         onOpen: () => {
             AppState.session.eventStreamConnected = true;
@@ -3978,7 +4046,7 @@ function startChatSessionEventStream() {
 
 function scheduleChatSessionPolling(delay = 1000) {
     stopChatSessionPolling();
-    if (AppState.session.eventStreamConnected) {
+    if (isInNewChatDraftMode() || AppState.session.eventStreamConnected) {
         return;
     }
     AppState.session.pollTimer = window.setTimeout(() => {
@@ -4054,12 +4122,20 @@ function hydrateChatSessionUISnapshot(sessionSnapshot = null) {
             lastAssistantId = assistantId;
         }
 
-        if (item?.user_content) {
+        if (item?.user_content || (Array.isArray(item?.attachments) && item.attachments.length > 0)) {
             const existingUser = findTurnMessageElement(turnId, 'user');
+            const firstAttachmentUrl = Array.isArray(item?.attachments) && item.attachments[0]?.id
+                ? `/api/chat-attachments/${encodeURIComponent(String(item.attachments[0].id))}`
+                : (item?.attachments?.[0]?.url || '');
             if (!existingUser) {
-                appendMessage({ role: 'user', content: item.user_content, turnId }, { parent: fragment, skipScroll: true });
+                appendMessage({
+                    role: 'user',
+                    content: item.user_content || '',
+                    image: firstAttachmentUrl || undefined,
+                    turnId
+                }, { parent: fragment, skipScroll: true });
             }
-            upsertChatMessageState({ role: 'user', content: item.user_content, turnId });
+            upsertChatMessageState({ role: 'user', content: item.user_content || '', image: firstAttachmentUrl || undefined, turnId });
         }
         if (hasAssistantContent) {
             const existingAssistant = findTurnMessageElement(turnId, 'assistant')
@@ -4369,6 +4445,7 @@ function ensureServerReplayAssistant(turnId, sessionId, seq) {
 }
 
 function applyCurrentChatSessionSnapshot(session) {
+    if (isInNewChatDraftMode()) return;
     if (session && AppState.session.currentCache && AppState.session.currentCache.ID !== session.ID) {
         resetServerChatReplayState();
     }
@@ -4398,6 +4475,9 @@ function applyCurrentChatSessionSnapshot(session) {
     }
 
     AppState.session.currentCache = session;
+    if (session?.ID && historyController && !historyController.getActiveSessionId()) {
+        historyController.setActiveSessionId(session.ID);
+    }
     AppState.chat.passive.sessionLLMRunning = String(session?.Status || '').trim().toLowerCase() === 'running';
     if (!AppState.session.isRestoring) {
         syncSnapshotUserMessages(session);
@@ -4955,6 +5035,7 @@ async function syncCurrentChatSessionFromServer() {
 
 async function syncCurrentChatSessionFromServerInternal() {
     if (!AppState.session.currentUser) return;
+    if (isInNewChatDraftMode()) return;
 
     const session = await fetchCurrentChatSession();
     applyCurrentChatSessionSnapshot(session);
@@ -5990,8 +6071,10 @@ function removeImage() {
     updateInlineComposerActionVisibility();
 }
 
-function resetChatViewState() {
-    stopAllAudio();
+function resetChatViewState({ preserveAudio = false } = {}) {
+    if (!preserveAudio) {
+        stopAllAudio();
+    }
     AppState.chat.stateful.summary = '';
     AppState.chat.stateful.lastResponseId = null;
     AppState.chat.stateful.turnCount = 0;
@@ -6077,6 +6160,9 @@ function finishChatSessionRestore() {
 }
 
 async function clearChat() {
+    if (historyController) {
+        return startNewChat();
+    }
     triggerHaptic('buzz');
     // Stop any TTS playback and generation
     stopAllAudio();
@@ -6590,8 +6676,15 @@ async function sendMessage(options = {}) {
         updateStatefulBudgetIndicator();
     }
 
-    // Reset Input
+    // Reset Input & clear persisted draft (both active session and __new__ draft)
     messageInput.value = '';
+    if (historyController) {
+        const draftSessionId = historyController.getActiveSessionId?.() ?? null;
+        historyController.clearDraft?.(draftSessionId)?.catch?.(() => {});
+        if (draftSessionId !== null) {
+            historyController.clearDraft?.(null)?.catch?.(() => {});
+        }
+    }
     composerSkills.clear();
     renderComposerSkills();
     removeImage();
@@ -6622,6 +6715,7 @@ async function sendMessage(options = {}) {
     stopChatSessionPolling();
 
     let assistantContent = '';
+    let streamWasDetached = false;
     try {
         let retryOverrides = null;
         let repeatRecoveryApplied = false;
@@ -6703,27 +6797,54 @@ async function sendMessage(options = {}) {
             updateMessageContent(assistantId, `**[Stopped by User]**`);
             setAssistantActionBarReady(assistantId);
         } else if (e?.streamDetached || isLikelyStreamDetachError(e)) {
+            streamWasDetached = true;
             setComposerBackgroundTask('server-chat-detached', {
                 label: t('background.serverChatContinuing')
             });
             scheduleChatSessionPolling(250);
         } else {
             finalizeAssistantStatusCards(assistantId, 'failed', e.message || t('status.failed'));
-            updateMessageContent(assistantId, `**Error:** ${e.message}`);
+            const msgEl = document.getElementById(assistantId);
+            const sectionsEl = msgEl?.querySelector('.assistant-sections');
+            const errCard = window.DKSTCards?.createErrorRecoveryCard?.({
+                title: t('error.card.title'),
+                message: e.message || t('error.card.message'),
+                details: e.stack || e.message || '',
+                t,
+                onRetry: () => regenerateAssistantTurn(msgEl?.querySelector('.regenerate-btn') || msgEl),
+                onDismiss: (cardEl) => cardEl.remove()
+            });
+            if (sectionsEl && errCard) {
+                sectionsEl.querySelectorAll('.error-recovery-card').forEach((old) => old.remove());
+                sectionsEl.appendChild(errCard);
+            } else {
+                updateMessageContent(assistantId, `**Error:** ${e.message}`);
+            }
             setAssistantActionBarReady(assistantId);
         }
     } finally {
+        const finishedSessionId = historyController?.getActiveSessionId?.();
+        if (finishedSessionId) {
+            historyController.setSessionRunning(finishedSessionId, false);
+        }
         AppState.session.retryRecoveryInProgress = false;
         AppState.input.pendingVoiceInputAutoTTS = false;
         AppState.chat.isGenerating = false;
         syncWakeLock(); // Release wake lock if nothing else is active
         broadcastLLMActivityState(false, 'finished');
         stopStreamingMessageAutoScroll();
+        if (!streamWasDetached) {
+            AppState.chat.passive.sessionLLMRunning = false;
+            if (AppState.session.currentCache && String(AppState.session.currentCache.Status || '').toLowerCase() === 'running') {
+                AppState.session.currentCache = { ...AppState.session.currentCache, Status: 'idle' };
+            }
+        }
         AppState.ui.activeStreamingMessageId = null;
         AppState.chat.abortController = null;
         updateSendButtonState();
         fastForwardChatSessionEvents().catch(console.warn);
         scheduleChatSessionPolling(600);
+        historyController?.loadSessions?.().catch(() => {});
     }
 
     if (assistantContent && assistantContent.trim()) {
@@ -6739,9 +6860,13 @@ function shouldAutoPlayTTSForRequest(options = {}) {
     return !!config.autoTTS;
 }
 
-async function stopCurrentChatSessionOnServer() {
+async function stopCurrentChatSessionOnServer(sessionId = null) {
     try {
-        await fetch('/api/chat-session/stop', buildSessionFetchOptions({ method: 'POST' }));
+        const activeId = sessionId ?? historyController?.getActiveSessionId?.() ?? null;
+        const url = activeId
+            ? `/api/chat-session/stop?session_id=${encodeURIComponent(String(activeId))}`
+            : '/api/chat-session/stop';
+        await fetch(url, buildSessionFetchOptions({ method: 'POST' }));
     } catch (e) {
         console.warn('Failed to stop current chat session on server:', e);
     }
@@ -6928,6 +7053,12 @@ async function streamResponse(payload, elementId, turnId = '', streamOptions = {
     if (AppState.chat.stateful.pendingResetReason) {
         headers['X-Stateful-Reset-Reason'] = AppState.chat.stateful.pendingResetReason;
     }
+    if (historyController) {
+        const activeSessionId = historyController.getActiveSessionId();
+        headers['X-Chat-Session-Id'] = (activeSessionId !== null && activeSessionId !== undefined && activeSessionId !== '')
+            ? String(activeSessionId)
+            : 'new';
+    }
     headers['X-Context-Strategy'] = getNormalizedContextStrategy();
 
     let response;
@@ -6947,6 +7078,17 @@ async function streamResponse(payload, elementId, turnId = '', streamOptions = {
             headers: { ...headers },
             body: JSON.stringify(payload)
         }));
+    }
+
+    const returnedSessionId = response?.headers?.get?.('X-Chat-Session-Id');
+    if (returnedSessionId && historyController) {
+        isNewChatDraftMode = false;
+        const prevId = historyController.getActiveSessionId();
+        if (String(prevId || '') !== String(returnedSessionId)) {
+            historyController.setActiveSessionId(returnedSessionId);
+            historyController.loadSessions().catch(() => {});
+        }
+        historyController.setSessionRunning(returnedSessionId, true);
     }
 
     if (!response.ok) {
@@ -7051,8 +7193,16 @@ function createMessageElement(msg) {
         div.innerHTML = `
             <div class="message-inner">
                 <div class="message-label">You</div>
-                ${msg.image ? `<img src="${escapeAttr(msg.image)}" class="message-image">` : ''}
+                ${msg.image ? `<div class="message-media-card"><img src="${escapeAttr(msg.image)}" class="message-image" alt="Attachment"></div>` : ''}
                 ${textContent ? `<div class="message-bubble">${renderUserMessageText(textContent)}</div>` : ''}
+                ${textContent ? `<div class="user-message-actions">
+                    <button type="button" class="icon-btn copy-btn" onclick="copyUserMessage(this)" title="${escapeAttr(t('action.copy'))}" aria-label="${escapeAttr(t('action.copy'))}">
+                        <span class="material-icons-round">content_copy</span>
+                    </button>
+                    <button type="button" class="icon-btn edit-btn" onclick="editUserMessage(this)" title="${escapeAttr(t('action.edit'))}" aria-label="${escapeAttr(t('action.edit'))}">
+                        <span class="material-icons-round">edit</span>
+                    </button>
+                </div>` : ''}
             </div>`;
         const skillChips = div.querySelectorAll('[data-skill-namespace]');
         if (!skillCatalogLoaded && skillChips.length > 0) {
@@ -7080,9 +7230,50 @@ function createMessageElement(msg) {
         div.classList.add('has-startup-card');
         if (msg.startup.kind === 'reconnect') {
             div.classList.add('has-reconnect-card');
+            const reconnectCard = window.DKSTCards?.createErrorRecoveryCard?.({
+                title: msg.startup.title,
+                message: msg.startup.body,
+                t,
+                onRetry: () => retryChatReconnect(),
+                onDismiss: () => dismissReconnectNoticeCard()
+            });
+            if (reconnectCard) {
+                const inner = document.createElement('div');
+                inner.className = 'message-inner';
+                const sections = document.createElement('div');
+                sections.className = 'assistant-sections';
+                sections.appendChild(reconnectCard);
+                inner.appendChild(sections);
+                div.appendChild(inner);
+                return div;
+            }
         }
         const startup = msg.startup;
         const issues = Array.isArray(startup.issues) ? startup.issues : [];
+        if (window.DKSTCards?.createWelcomeHero && msg.startup.kind !== 'reconnect') {
+            const hero = window.DKSTCards.createWelcomeHero({
+                t,
+                modelName: document.getElementById('header-model-name')?.textContent || config.model || '',
+                issues,
+                showRestoreButton: !!startup.showRestoreButton,
+                restoreLabel: startup.restoreLabel || t('chat.startup.restore'),
+                onRestore: () => restoreLastSession(),
+                onSelectStarter: (promptText) => {
+                    if (!messageInput) return;
+                    messageInput.value = promptText;
+                    autoResizeInput();
+                    updateInlineComposerActionVisibility();
+                    focusMessageInput({ preserveChatScroll: true });
+                }
+            });
+            if (hero) {
+                const inner = document.createElement('div');
+                inner.className = 'message-inner';
+                inner.appendChild(hero);
+                div.appendChild(inner);
+                return div;
+            }
+        }
         const issuesHtml = issues.length > 0
             ? `<ul class="startup-issues">${issues.map(issue => `<li>${escapeHtml(issue)}</li>`).join('')}</ul>`
             : '';
@@ -7122,7 +7313,7 @@ function createMessageElement(msg) {
                     <div class="assistant-tools"></div>
                     <section class="assistant-response-card" ${textContent.trim() ? '' : 'hidden'}>
                         <div class="message-bubble plain-assistant-bubble">
-                            ${msg.image ? `<img src="${escapeAttr(msg.image)}" class="message-image">` : ''}
+                            ${msg.image ? `<div class="message-media-card"><img src="${escapeAttr(msg.image)}" class="message-image" alt="Attachment"></div>` : ''}
                             <div class="markdown-body">
                                 <div class="markdown-committed"></div>
                                 <div class="markdown-pending"></div>
@@ -7135,11 +7326,14 @@ function createMessageElement(msg) {
                     <button class="icon-btn save-btn" onclick="saveMessageTurn(this)" title="${escapeAttr(t('action.saveTurn'))}">
                         <span class="material-icons-round">bookmark_add</span>
                     </button>
-                    <button class="icon-btn copy-btn" onclick="copyMessage(this)" title="Copy">
+                    <button class="icon-btn copy-btn" onclick="copyMessage(this)" title="${escapeAttr(t('action.copy'))}">
                         <span class="material-icons-round">content_copy</span>
                     </button>
                     <button class="icon-btn speak-btn" onclick="speakMessageFromBtn(this)" title="Speak">
                         <span class="material-icons-round">volume_up</span>
+                    </button>
+                    <button class="icon-btn regenerate-btn" onclick="regenerateAssistantTurn(this)" title="${escapeAttr(t('action.regenerate'))}" aria-label="${escapeAttr(t('action.regenerate'))}">
+                        <span class="material-icons-round">refresh</span>
                     </button>
                 </div>
             </div>`;
@@ -7323,7 +7517,8 @@ chatUIController = appChatUI.createChatUIController({
         chatMessages,
         inputArea,
         reasoningControlBar,
-        scrollToBottomBtn
+        scrollToBottomBtn,
+        ttsStatusBar
     },
     deps: {
         attachStreamingAudioButtonToMessage,
@@ -7492,7 +7687,8 @@ function finalizeToolCard(card, outcome = 'done', detail = '') {
         if (outcome === 'failed') summaryEl.textContent = detail || t('status.failed');
         else if (outcome === 'stopped') summaryEl.textContent = detail || t('status.stopped');
         else summaryEl.textContent = detail || t('status.done');
-        summaryEl.classList.remove('is-query-preview');
+        summaryEl.classList.remove('is-query-preview', 'is-running', 'is-success', 'is-failure');
+        summaryEl.classList.add('card-status-badge', (outcome === 'failed' || outcome === 'stopped') ? 'is-failure' : 'is-success');
         summaryEl.title = summaryEl.textContent;
     }
     if (queryEl) {
@@ -7515,8 +7711,9 @@ function ensureReasoningCard(elementId) {
         card.innerHTML = `
             <button type="button" class="reasoning-header" onclick="toggleReasoningCard(this)">
                 <span class="reasoning-chevron material-icons-round">play_arrow</span>
+                <span class="material-icons-round reasoning-icon" aria-hidden="true">neurology</span>
                 <span class="reasoning-title is-live">${escapeHtml(t('status.thinking'))}</span>
-                <span class="section-meta">${escapeHtml(t('status.live'))}</span>
+                <span class="section-meta card-status-badge is-running">${escapeHtml(t('status.live'))}</span>
             </button>
             <div class="reasoning-body"></div>`;
         reasoningHost.appendChild(card);
@@ -7563,15 +7760,16 @@ function ensureToolCard(elementId, toolName = 'Tool') {
     card.dataset.toolName = toolName;
     card.dataset.startedAt = String(Date.now());
     card._history = [];
+    const toolIcon = window.DKSTCards?.getToolIconName?.(toolName) || 'extension';
     card.innerHTML = `
         <button type="button" class="reasoning-header tool-strip-header" onclick="toggleReasoningCard(this)">
             <span class="reasoning-chevron material-icons-round">play_arrow</span>
+            <span class="material-icons-round tool-category-icon" aria-hidden="true">${escapeHtml(toolIcon)}</span>
             <span class="tool-header-group is-live">
                 <span class="reasoning-title">Tool</span>
                 <span class="tool-header-separator" aria-hidden="true">•</span>
                 <span class="tool-header-name">${escapeHtml(formatToolDisplayName(toolName))}</span>
-                <span class="tool-header-separator" aria-hidden="true">•</span>
-                <span class="tool-header-status">${escapeHtml(t('status.running'))}</span>
+                <span class="tool-header-status card-status-badge is-running">${escapeHtml(t('status.running'))}</span>
             </span>
         </button>
         <div class="tool-card-body">
@@ -7608,8 +7806,7 @@ function renderAppliedSkills(elementId, skills) {
                     <span class="reasoning-title">${escapeHtml(t('skill.label'))}</span>
                     <span class="tool-header-separator" aria-hidden="true">•</span>
                     <span class="tool-header-name">${escapeHtml(displayName)}</span>
-                    <span class="tool-header-separator" aria-hidden="true">•</span>
-                    <span class="tool-header-status">${escapeHtml(t('status.applied'))}</span>
+                    <span class="tool-header-status card-status-badge is-success">${escapeHtml(t('status.applied'))}</span>
                 </span>
             </div>`;
         toolsHost.appendChild(card);
@@ -7716,6 +7913,8 @@ function setToolCardState(elementId, state, summary = '', args = null, toolName 
         else if (state === 'failure') statusLabel = summary || t('status.failed');
         else if (summary && !isToolExecutionFinishedSummary(summary)) statusLabel = summary;
         summaryEl.textContent = statusLabel;
+        summaryEl.classList.remove('is-running', 'is-success', 'is-failure');
+        summaryEl.classList.add('card-status-badge', state === 'running' ? 'is-running' : (state === 'failure' ? 'is-failure' : 'is-success'));
         summaryEl.classList.toggle('is-query-preview', state === 'running' && !!(previewText || lastPreviewText));
         summaryEl.title = state === 'running' && (previewText || lastPreviewText) ? (previewText || lastPreviewText) : statusLabel;
     }
@@ -8002,15 +8201,23 @@ function renderAssistantSourcesCard(targetElOrId, sources, options = {}) {
     card.innerHTML = `
         <button type="button" class="reasoning-header tool-strip-header sources-strip-header" onclick="toggleReasoningCard(this)">
             <span class="reasoning-chevron material-icons-round">play_arrow</span>
+            <span class="material-icons-round tool-category-icon" aria-hidden="true">public</span>
             <span class="tool-header-group">
                 <span class="reasoning-title">${escapeHtml(label)}</span>
-                <span class="tool-header-separator" aria-hidden="true">•</span>
-                <span class="tool-header-status">${escapeHtml(countText)}</span>
+                <span class="tool-header-status card-status-badge is-neutral">${escapeHtml(countText)}</span>
             </span>
         </button>
-        <div class="tool-card-body sources-card-body">
-            <ul class="sources-card-list">${itemsHtml}</ul>
-        </div>`;
+        <div class="tool-card-body sources-card-body"></div>`;
+
+    const sourcesBody = card.querySelector('.sources-card-body');
+    if (sourcesBody) {
+        const citationGrid = window.DKSTCards?.renderCitationGrid?.(merged, { t });
+        if (citationGrid) {
+            sourcesBody.appendChild(citationGrid);
+        } else {
+            sourcesBody.innerHTML = `<ul class="sources-card-list">${itemsHtml}</ul>`;
+        }
+    }
 
     if (wasExpanded) {
         card.classList.remove('collapsed');
@@ -8247,11 +8454,32 @@ function showReasoningStatus(elementId, text, isFinal = false, elapsedOverrideMs
         card.classList.add('collapsed');
     }
     card.classList.remove('completed', 'failed');
-    if (metaEl) metaEl.textContent = t('status.live');
+    if (metaEl) {
+        metaEl.textContent = t('status.live');
+        metaEl.classList.remove('is-success', 'is-failure');
+        metaEl.classList.add('card-status-badge', 'is-running');
+    }
     if (titleEl) {
         titleEl.classList.add('is-live');
         titleEl.textContent = formatThoughtDuration(durationMs);
         if (text && text.trim()) checkAndTriggerLabelPin();
+    }
+    if (!reasoningLiveTimer) {
+        reasoningLiveTimer = window.setInterval(() => {
+            const liveTitles = document.querySelectorAll('.reasoning-status .reasoning-title.is-live');
+            if (!liveTitles.length) {
+                window.clearInterval(reasoningLiveTimer);
+                reasoningLiveTimer = null;
+                return;
+            }
+            liveTitles.forEach((el) => {
+                const hostCard = el.closest('.reasoning-status');
+                if (!hostCard) return;
+                const sAt = Number(hostCard.dataset.startedAt || Date.now());
+                const acc = Math.max(0, Number(hostCard.dataset.accumulatedDurationMs || 0));
+                el.textContent = formatThoughtDuration(acc + Math.max(0, Date.now() - sAt));
+            });
+        }, 1000);
     }
     bodyEl.textContent = cleanText;
     syncAssistantMessageShellState(card.closest('.message.assistant'));
@@ -8295,6 +8523,8 @@ function finalizeReasoningStatus(elementId, outcome = 'done', detail = '', durat
         if (outcome === 'failed') metaEl.textContent = t('status.failed');
         else if (outcome === 'stopped') metaEl.textContent = t('status.stopped');
         else metaEl.textContent = t('status.done');
+        metaEl.classList.remove('is-running', 'is-success', 'is-failure');
+        metaEl.classList.add('card-status-badge', (outcome === 'failed' || outcome === 'stopped') ? 'is-failure' : 'is-success');
     }
 
     if (titleEl) {
@@ -8778,8 +9008,9 @@ function renderMarkdownIntoHost(host, markdownText, options = {}) {
     if (!host) return;
     const allowLooseFallback = options.allowLooseFallback !== false;
     const deferEnhancements = options.deferEnhancements === true;
-    const rendered = buildRenderedMarkdownState(markdownText || '');
-    host.dataset.markdownSource = rendered.normalized;
+    const rawMarkdown = String(markdownText || '');
+    const rendered = buildRenderedMarkdownState(rawMarkdown);
+    host.dataset.markdownSource = rawMarkdown;
     host.innerHTML = rendered.html;
     if (allowLooseFallback && shouldFallbackToLooseMarkdown(host, rendered.normalized)) {
         host.innerHTML = sanitizeRenderedMarkdownHtml(renderLooseMarkdownToHtml(rendered.normalized));
@@ -8793,6 +9024,24 @@ function renderMarkdownIntoHost(host, markdownText, options = {}) {
         renderMathInHost(host);
     }
     highlightMarkdownBlocks(host);
+    window.DKSTCards?.enhanceCodeBlocks?.(host, {
+        t,
+        onCopy: async (codeText) => {
+            try {
+                if (navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(codeText);
+                } else {
+                    fallbackCopyTextToClipboard(codeText);
+                }
+                triggerHaptic('success');
+                showToast(t('clipboard.copied'));
+                return true;
+            } catch (_) {
+                showToast(t('clipboard.copyFailed'), true);
+                return false;
+            }
+        }
+    });
     renderMermaidDiagramsInHost(host);
 }
 
@@ -9274,3 +9523,412 @@ function updateMessageInputPlaceholder() {
     messageInput.classList.toggle('stt-listening', AppState.input.isSTTActive && !isSTTPaused);
     messageInput.classList.toggle('stt-busy', AppState.input.isSTTActive && isSTTPaused);
 }
+
+// ============================================================================
+// Modern App Shell, Collapsible History Sidebar & Card Actions
+// ============================================================================
+
+const SIDEBAR_COLLAPSE_STORAGE_KEY = 'dkst-sidebar-collapsed';
+
+function isMobileSidebarViewport() {
+    return window.innerWidth < 960;
+}
+
+function closeMobileSidebar() {
+    document.body.classList.remove('sidebar-mobile-open');
+    sidebarBackdrop?.classList.remove('is-visible');
+}
+
+function toggleSidebar() {
+    triggerHaptic('light');
+    if (isMobileSidebarViewport()) {
+        const opening = !document.body.classList.contains('sidebar-mobile-open');
+        document.body.classList.toggle('sidebar-mobile-open', opening);
+        sidebarBackdrop?.classList.toggle('is-visible', opening);
+        return;
+    }
+    const nextCollapsed = !document.body.classList.contains('sidebar-collapsed');
+    document.body.classList.toggle('sidebar-collapsed', nextCollapsed);
+    try {
+        localStorage.setItem(SIDEBAR_COLLAPSE_STORAGE_KEY, nextCollapsed ? '1' : '0');
+    } catch (_) {}
+}
+
+function toggleQuickWebTheme() {
+    triggerHaptic('light');
+    const currentResolved = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+    const nextTheme = currentResolved === 'light' ? 'dark' : 'light';
+    config.webTheme = nextTheme;
+    applyWebTheme({ persist: true });
+    persistClientConfig();
+}
+
+function openLibraryTabFromSidebar(tab = 'saved') {
+    closeMobileSidebar();
+    if (!savedLibraryController.isOpen()) {
+        openSavedLibrary();
+    }
+    const tabBtn = document.querySelector(`[data-library-tab="${tab}"]`);
+    tabBtn?.click?.();
+}
+
+function triggerHistoryImport() {
+    historyImportInput?.click?.();
+}
+
+function translateHistoryKey(key) {
+    const direct = t(key);
+    if (direct && direct !== key) return direct;
+    if (String(key || '').startsWith('history.')) {
+        const sidebarKey = `sidebar.${String(key).slice('history.'.length)}`;
+        const mapped = t(sidebarKey);
+        if (mapped && mapped !== sidebarKey) return mapped;
+    }
+    return key;
+}
+
+function renderEmptyWelcomeHero() {
+    if (!chatMessages) return;
+    if (hasSubstantiveChatMessages()) return;
+    chatMessages.innerHTML = '';
+    appendMessage({
+        role: 'assistant',
+        startup: {
+            title: t('chat.startup.welcomeTitle'),
+            body: t('chat.startup.welcomeBody'),
+            issues: [],
+            showRestoreButton: false
+        }
+    }, { skipScroll: true });
+}
+
+async function startNewChat() {
+    triggerHaptic('light');
+    isNewChatDraftMode = true;
+    lastRenderedHistorySessionId = '';
+    closeMobileSidebar();
+    if (savedLibraryController.isOpen()) {
+        closeSavedLibrary();
+    }
+    const prevSessionId = historyController?.getActiveSessionId?.();
+    if (messageInput && historyController && prevSessionId !== null && prevSessionId !== undefined && prevSessionId !== '') {
+        historyController.flushDraft(prevSessionId, messageInput.value).catch(() => {});
+    }
+    if (AppState.chat.isGenerating) {
+        // Detach local UI from background stream without killing server generation
+        relinquishLocalStreamOwnership('new-chat');
+        AppState.chat.isGenerating = false;
+        AppState.chat.abortController = null;
+        stopStreamingMessageAutoScroll();
+        updateSendButtonState();
+    }
+    clearChatSessionEventStreamRetry();
+    clearReconnectWatchdog();
+    stopChatSessionEventStream();
+    stopChatSessionPolling();
+    AppState.session.currentCache = null;
+    AppState.session.eventSeq = 0;
+    AppState.chat.passive.sessionLLMRunning = false;
+    syncGlobalLLMComposerUI(null);
+    resetChatViewState({ preserveAudio: true });
+    if (historyController) {
+        await historyController.createNewChat({ localOnly: true });
+        if (messageInput) {
+            messageInput.value = await historyController.getDraft(null).catch(() => '');
+            autoResizeInput();
+            updateInlineComposerActionVisibility();
+        }
+    }
+    renderEmptyWelcomeHero();
+    focusMessageInput({ preserveChatScroll: true });
+}
+
+async function copyUserMessage(btn) {
+    const bubble = btn?.closest('.message-inner')?.querySelector('.message-bubble');
+    if (!bubble) return;
+    const text = bubble.innerText || bubble.textContent || '';
+    try {
+        if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+        } else {
+            fallbackCopyTextToClipboard(text);
+        }
+        triggerHaptic('success');
+        showToast(t('clipboard.copied'));
+    } catch (_) {
+        showToast(t('clipboard.copyFailed'), true);
+    }
+}
+
+function editUserMessage(btn) {
+    const bubble = btn?.closest('.message-inner')?.querySelector('.message-bubble');
+    if (!bubble || !messageInput) return;
+    const text = (bubble.innerText || bubble.textContent || '').trim();
+    if (!text) return;
+    triggerHaptic('light');
+    messageInput.value = text;
+    autoResizeInput();
+    updateInlineComposerActionVisibility();
+    focusMessageInput({ preserveChatScroll: true });
+}
+
+async function regenerateAssistantTurn(btnOrEl) {
+    const msgEl = btnOrEl?.closest?.('.message.assistant') || btnOrEl;
+    if (!msgEl || !messageInput) return;
+    const turnId = String(msgEl.dataset?.turnId || '').trim();
+    const userMsgEl = turnId ? findTurnMessageElement(turnId, 'user') : null;
+    const userText = (userMsgEl?.querySelector('.message-bubble')?.innerText || '').trim();
+    if (!userText) return;
+    triggerHaptic('light');
+    messageInput.value = userText;
+    autoResizeInput();
+    updateInlineComposerActionVisibility();
+    await sendMessage();
+}
+
+function showUndoDeleteToast(undoInfo) {
+    if (!undoInfo || !historyController) return;
+    const existing = document.getElementById('history-undo-toast');
+    if (existing) existing.remove();
+
+    const toast = document.createElement('div');
+    toast.id = 'history-undo-toast';
+    toast.className = 'toast show';
+    toast.style.bottom = `${getToastBottomOffset()}px`;
+    toast.innerHTML = `<span>${escapeHtml(t('sidebar.deleted'))}</span>`;
+    const undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.className = 'toast-undo-btn';
+    undoBtn.textContent = t('sidebar.undo');
+    undoBtn.addEventListener('click', () => {
+        toast.remove();
+        historyController.undoDelete(undoInfo.session?.id);
+    });
+    toast.appendChild(undoBtn);
+    document.body.appendChild(toast);
+    window.setTimeout(() => {
+        toast.classList.remove('show');
+        window.setTimeout(() => toast.remove(), 300);
+    }, 9500);
+}
+
+function startInlineHistoryRename(rowEl, sessionId) {
+    if (!rowEl || !historyController) return;
+    const titleEl = rowEl.querySelector('.history-item-title');
+    if (!titleEl || rowEl.querySelector('.history-item-rename-input')) return;
+    const originalTitle = titleEl.textContent || '';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'history-item-rename-input';
+    input.value = originalTitle;
+    input.maxLength = 120;
+
+    let committed = false;
+    const commit = async (save) => {
+        if (committed) return;
+        committed = true;
+        const nextTitle = input.value.trim();
+        input.remove();
+        titleEl.hidden = false;
+        if (save && nextTitle && nextTitle !== originalTitle) {
+            await historyController.renameSession(sessionId, nextTitle);
+        }
+    };
+
+    input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            commit(true);
+        } else if (e.key === 'Escape') {
+            e.preventDefault();
+            commit(false);
+        }
+    });
+    input.addEventListener('blur', () => commit(true));
+
+    titleEl.hidden = true;
+    titleEl.parentElement?.insertBefore(input, titleEl);
+    input.focus();
+    input.select();
+}
+
+let modernSidebarInitialized = false;
+function initModernSidebarAndHistory() {
+    if (modernSidebarInitialized) return;
+    modernSidebarInitialized = true;
+
+    try {
+        if (localStorage.getItem(SIDEBAR_COLLAPSE_STORAGE_KEY) === '1' && !isMobileSidebarViewport()) {
+            document.body.classList.add('sidebar-collapsed');
+        }
+    } catch (_) {}
+
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && document.body.classList.contains('sidebar-mobile-open')) {
+            closeMobileSidebar();
+        }
+    });
+
+    if (!window.DKSTHistory?.createHistoryController) return;
+
+    const cache = window.DKSTHistoryCache?.createHistoryCache
+        ? window.DKSTHistoryCache.createHistoryCache()
+        : null;
+
+    historyController = window.DKSTHistory.createHistoryController({
+        deps: {
+            cache,
+            buildSessionFetchOptions,
+            getCurrentUser: () => AppState.session.currentUser,
+            broadcastChatHistoryChange: (payload) => sessionController.broadcastChatHistoryChange?.(payload),
+            showToast,
+            t: translateHistoryKey,
+            escapeHtml,
+            escapeAttr,
+            onUndoAvailable: (undoInfo) => showUndoDeleteToast(undoInfo),
+            onSelectSession: async ({ session, snapshot, fromCache }) => {
+                isNewChatDraftMode = false;
+                const targetSessionId = String(session?.id ?? historyController?.getActiveSessionId?.() ?? '');
+                const isSessionSwitch = !targetSessionId || targetSessionId !== lastRenderedHistorySessionId;
+                const wasNearBottomBeforeReload = isChatNearBottom();
+                closeMobileSidebar();
+                if (savedLibraryController.isOpen()) {
+                    closeSavedLibrary();
+                }
+                if (AppState.chat.isGenerating && !fromCache) {
+                    relinquishLocalStreamOwnership('switch-session');
+                    AppState.chat.isGenerating = false;
+                    AppState.chat.abortController = null;
+                    stopStreamingMessageAutoScroll();
+                    updateSendButtonState();
+                }
+                stopChatSessionEventStream();
+                stopChatSessionPolling();
+                resetChatViewState({ preserveAudio: true });
+
+                let hydrated = false;
+                if (snapshot) {
+                    const fakeSessionPayload = {
+                        ID: session?.id || '',
+                        Status: session?.status || 'idle',
+                        UIStateJSON: typeof snapshot === 'string' ? snapshot : JSON.stringify(snapshot)
+                    };
+                    applyCurrentChatSessionSnapshot(fakeSessionPayload);
+                    hydrated = hydrateChatSessionUISnapshot(fakeSessionPayload);
+                    if (!hydrated) {
+                        renderEmptyWelcomeHero();
+                    }
+                    AppState.session.eventSeq = Number(snapshot?.last_event_seq || 0);
+                } else if (!fromCache) {
+                    renderEmptyWelcomeHero();
+                }
+
+                if (hydrated && (isSessionSwitch || wasNearBottomBeforeReload)) {
+                    snapChatToBottomImmediate();
+                }
+                if (targetSessionId) {
+                    lastRenderedHistorySessionId = targetSessionId;
+                }
+
+                if (!fromCache && messageInput && session?.id) {
+                    const draft = await historyController.getDraft(session.id).catch(() => '');
+                    messageInput.value = draft || '';
+                    autoResizeInput();
+                    updateInlineComposerActionVisibility();
+                }
+
+                if (!fromCache) {
+                    startChatSessionEventStream();
+                    if (session?.status === 'running') {
+                        scheduleChatSessionPolling(900);
+                    }
+                }
+            },
+            onCreateNewChat: () => {
+                renderEmptyWelcomeHero();
+            },
+            onSessionDeleted: (_deletedId, { wasActive }) => {
+                if (!wasActive) return;
+                // Stay in place on delete: do not auto-select another conversation and do not close the sidebar.
+                isNewChatDraftMode = true;
+                lastRenderedHistorySessionId = '';
+                if (AppState.chat.isGenerating) {
+                    relinquishLocalStreamOwnership('delete-active-session');
+                    AppState.chat.isGenerating = false;
+                    AppState.chat.abortController = null;
+                    stopStreamingMessageAutoScroll();
+                    updateSendButtonState();
+                }
+                clearChatSessionEventStreamRetry();
+                clearReconnectWatchdog();
+                stopChatSessionEventStream();
+                stopChatSessionPolling();
+                AppState.session.currentCache = null;
+                AppState.session.eventSeq = 0;
+                AppState.chat.passive.sessionLLMRunning = false;
+                syncGlobalLLMComposerUI(null);
+                resetChatViewState({ preserveAudio: true });
+                renderEmptyWelcomeHero();
+            }
+        }
+    });
+
+    historyController.subscribe(() => {
+        if (sidebarHistoryList) {
+            historyController.renderHistoryGroups(sidebarHistoryList, { t: translateHistoryKey });
+        }
+    });
+
+    sidebarHistoryList?.addEventListener('click', (event) => {
+        const actionBtn = event.target.closest?.('[data-action]');
+        if (!actionBtn) return;
+        const action = actionBtn.dataset.action;
+        const sessionId = actionBtn.dataset.sessionId;
+        if (!sessionId) return;
+
+        if (action === 'select') {
+            const prevId = historyController.getActiveSessionId();
+            if (messageInput) {
+                historyController.flushDraft(prevId, messageInput.value).catch(() => {});
+            }
+            historyController.selectSession(sessionId);
+        } else if (action === 'pin') {
+            historyController.togglePin(sessionId);
+        } else if (action === 'rename') {
+            const row = actionBtn.closest('.history-item');
+            startInlineHistoryRename(row, sessionId);
+        } else if (action === 'delete') {
+            historyController.deleteSession(sessionId);
+        }
+    });
+
+    sidebarSearchInput?.addEventListener('input', (event) => {
+        const value = event.target.value || '';
+        if (sidebarSearchClear) sidebarSearchClear.hidden = !value;
+        historyController.search(value);
+    });
+
+    sidebarSearchClear?.addEventListener('click', () => {
+        if (!sidebarSearchInput) return;
+        sidebarSearchInput.value = '';
+        sidebarSearchClear.hidden = true;
+        historyController.search('');
+        sidebarSearchInput.focus();
+    });
+
+    historyImportInput?.addEventListener('change', async (event) => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (!file) return;
+        try {
+            await historyController.importSessions(file);
+            showToast(t('sidebar.import'));
+        } catch (_) {}
+    });
+
+    messageInput?.addEventListener('input', () => {
+        const activeId = historyController?.getActiveSessionId?.() ?? null;
+        historyController?.saveDraft?.(activeId, messageInput.value);
+    });
+}
+

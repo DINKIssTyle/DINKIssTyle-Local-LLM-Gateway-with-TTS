@@ -269,6 +269,18 @@
         return { protectedText, placeholders };
     }
 
+    function protectHtmlTags(text) {
+        const placeholders = [];
+        const protectedText = normalizeMarkdownOutsideCode(text, (segment) =>
+            segment.replace(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*?)?\s*\/?>/g, (value) => {
+                const token = `DKSTPROTECTEDHTML${placeholders.length}END`;
+                placeholders.push({ token, value });
+                return token;
+            })
+        );
+        return { protectedText, placeholders };
+    }
+
     function countTablePipes(line) {
         return (String(line).match(/\|/g) || []).length;
     }
@@ -402,6 +414,8 @@
         normalized = protectedLinks.protectedText;
         const protectedMath = protectMathSegments(normalized);
         normalized = protectedMath.protectedText;
+        const protectedHtml = protectHtmlTags(normalized);
+        normalized = protectedHtml.protectedText;
 
         normalized = normalized.replace(/[\u200B-\u200D\u2060\uFEFF]/g, '');
         normalized = normalized
@@ -444,7 +458,7 @@
 
             return result
                 .replace(/([.!?;:)\]。！？])([ \t]*(?:[-*+]\s|\d+\.\s))/g, '$1\n\n$2')
-                .replace(/([^\n])([ \t]*>)/g, '$1\n\n$2')
+                .replace(/([.!?;:)\]。！？])([ \t]+>[ \t]+)/g, '$1\n\n$2')
                 .replace(/([^\n])\n?([ \t]*[-*_]{3,}[ \t]*)(?=\n|$)/g, '$1\n\n$2')
                 .replace(/([^\n])([ \t]*\$\$)/g, '$1\n\n$2')
                 .replace(/([^\n])\n(#{1,6}\s)/g, '$1\n\n$2')
@@ -462,6 +476,7 @@
         );
 
         normalized = restoreProtectedSegments(normalized, protectedTables.placeholders);
+        normalized = restoreProtectedSegments(normalized, protectedHtml.placeholders);
         return restoreProtectedSegments(restoreProtectedMathSegments(normalized, protectedMath.placeholders), protectedLinks.placeholders);
     }
 
@@ -507,7 +522,7 @@
             'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'img', 'kbd', 'li', 'mark',
             'ol', 'p', 'pre', 'q', 'rp', 'rt', 'ruby', 's', 'samp', 'small', 'span',
             'strong', 'sub', 'summary', 'sup', 'table', 'tbody', 'td', 'th', 'thead',
-            'tr', 'ul',
+            'tr', 'u', 'ul',
             ...svgTags
         ]);
         const globalAllowedAttrs = new Set([

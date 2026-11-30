@@ -174,3 +174,28 @@ test('streaming server TTS pipelines next sentence fetch while previous sentence
         harness.cleanup();
     }
 });
+
+test('initStreamingTTS emits loading -> playing -> idle playbackStatus and voice label for floating TTS bar', async () => {
+    const resolvers = [];
+    const harness = createServerTTSTestHarness({
+        scheduleImpl: () => new Promise((resolve) => {
+            resolvers.push(resolve);
+        })
+    });
+    try {
+        harness.controller.initStreamingTTS();
+        assert.equal(harness.state.playbackStatus, 'loading');
+        assert.match(harness.state.activeVoiceLabel, /Supertonic/);
+
+        harness.controller.feedStreamingTTS('안녕하세요. ');
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(harness.state.playbackStatus, 'playing');
+        assert.equal(harness.state.activeTTSSessionLabel, '안녕하세요.');
+
+        harness.controller.stopAllAudio();
+        assert.equal(harness.state.playbackStatus, 'idle');
+        assert.equal(harness.state.isPlayingQueue, false);
+    } finally {
+        harness.cleanup();
+    }
+});

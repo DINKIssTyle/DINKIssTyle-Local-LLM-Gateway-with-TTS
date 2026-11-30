@@ -146,6 +146,8 @@ func handleSTTStatus(app *App) http.HandlerFunc {
 		case "", "whisper":
 		case "qwen3-asr":
 			status = getSTTModelStatusFor(qwenSTTModelID)
+		case "kws":
+			status = getKWSModelStatus()
 		default:
 			http.Error(w, "unknown local STT engine", http.StatusBadRequest)
 			return
@@ -293,16 +295,29 @@ func handleSTTAudio(app *App, preview bool) http.HandlerFunc {
 			return
 		}
 		uploadedBytes := len(audioBytes)
-		if preview && format == "pcm" {
+		if format == "adpcm" {
+			if len(audioBytes) > 0 {
+				decoded, decodeErr := decodeIMAADPCM(audioBytes)
+				if decodeErr != nil {
+					http.Error(w, "Invalid ADPCM audio: "+decodeErr.Error(), http.StatusBadRequest)
+					return
+				}
+				audioBytes = decoded
+			}
+			format = "pcm"
+		}
+		if format == "pcm" && (preview || metadata.AudioDelta) {
 			var assembleErr error
 			audioBytes, assembleErr = previewUploads.merge(r.Header.Get("X-User-ID"), metadata, audioBytes)
 			if assembleErr != nil {
 				http.Error(w, "audio snapshot required", http.StatusConflict)
 				return
 			}
-		} else if metadata.AudioDelta {
-			http.Error(w, "final audio requires full snapshot", 400)
-			return
+			if !preview {
+				previewUploads.remove(r.Header.Get("X-User-ID"), metadata)
+			}
+		} else if !preview && format == "pcm" && metadata.SessionID != "" && metadata.SegmentID != "" {
+			previewUploads.remove(r.Header.Get("X-User-ID"), metadata)
 		}
 		if len(audioBytes) == 0 || len(audioBytes) > 960128 || (format != "pcm" && format != "wav") {
 			http.Error(w, "Audio must be pcm/wav and no longer than 30 seconds", http.StatusBadRequest)
