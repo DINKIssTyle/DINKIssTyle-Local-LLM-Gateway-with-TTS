@@ -2112,6 +2112,29 @@ let micController = null;
 let historyController = null;
 let reasoningLiveTimer = null;
 let isNewChatDraftMode = false;
+let chatSessionViewEpoch = 0;
+
+function bumpChatSessionViewEpoch() {
+    chatSessionViewEpoch += 1;
+    return chatSessionViewEpoch;
+}
+
+function isSessionMatchingActiveView(sessionOrId) {
+    if (isInNewChatDraftMode()) return false;
+    const activeId = historyController?.getActiveSessionId?.();
+    const activeKey = (activeId !== null && activeId !== undefined && String(activeId).trim() !== '')
+        ? String(activeId).trim()
+        : '';
+    if (!activeKey) return true;
+    const candidateRaw = (sessionOrId && typeof sessionOrId === 'object')
+        ? (sessionOrId.ID ?? sessionOrId.id ?? sessionOrId.SessionID ?? sessionOrId.session_id)
+        : sessionOrId;
+    const candidateKey = (candidateRaw !== null && candidateRaw !== undefined && String(candidateRaw).trim() !== '')
+        ? String(candidateRaw).trim()
+        : '';
+    if (!candidateKey) return true;
+    return candidateKey === activeKey;
+}
 let lastRenderedHistorySessionId = '';
 
 function snapChatToBottomImmediate() {
@@ -2768,6 +2791,7 @@ function ensurePassiveSyncPlaceholder(turnId = '', sessionId = 'default', eventS
 
 function syncSnapshotUserMessages(session = AppState.session.currentCache) {
     if (AppState.session.isRestoring) return;
+    if (isInNewChatDraftMode() || !isSessionMatchingActiveView(session)) return;
     const sessionUISnapshot = getCurrentChatSessionUISnapshot(session);
     const snapshotTurns = getSessionSnapshotTurns(sessionUISnapshot);
     if (snapshotTurns.length === 0) return;
@@ -4094,10 +4118,17 @@ function startChatSessionEventStream() {
     if (AppState.session.eventStreamSource) return;
 
     const activeSessionId = historyController?.getActiveSessionId?.() ?? null;
+    const streamEpoch = chatSessionViewEpoch;
+    const isStaleStream = () => (
+        source !== AppState.session.eventStreamSource
+        || streamEpoch !== chatSessionViewEpoch
+        || isInNewChatDraftMode()
+    );
     const source = sessionController.openCurrentChatSessionEventStream({
         sessionId: activeSessionId,
         afterSeq: AppState.session.eventSeq,
         onOpen: () => {
+            if (isStaleStream()) return;
             AppState.session.eventStreamConnected = true;
             AppState.session.eventStreamLastErrorAt = 0;
             AppState.session.eventStreamLastActivityAt = Date.now();
@@ -4105,17 +4136,21 @@ function startChatSessionEventStream() {
             markChatSessionRealtimeHealthy();
         },
         onSession: (payload) => {
+            if (isStaleStream()) return;
             AppState.session.eventStreamConnected = true;
             AppState.session.eventStreamLastActivityAt = Date.now();
             markChatSessionRealtimeHealthy();
             if (payload?.has_session) {
+                if (!isSessionMatchingActiveView(payload.session)) return;
                 applyCurrentChatSessionSnapshot(payload.session || null);
             } else {
                 applyCurrentChatSessionSnapshot(null);
             }
         },
         onEvent: (entry) => {
+            if (isStaleStream()) return;
             if (!entry || typeof entry !== 'object') return;
+            if (!isSessionMatchingActiveView(entry.SessionID)) return;
             if (shouldDeferLiveChatSessionEvent(entry)) {
                 syncCurrentChatSessionFromServer().catch((error) => {
                     console.warn('Deferred live chat event sync failed:', error);
@@ -4130,11 +4165,13 @@ function startChatSessionEventStream() {
             AppState.session.eventSeq = Math.max(AppState.session.eventSeq, Number(entry.EventSeq || 0));
         },
         onHeartbeat: () => {
+            if (isStaleStream()) return;
             AppState.session.eventStreamConnected = true;
             AppState.session.eventStreamLastActivityAt = Date.now();
             markChatSessionRealtimeHealthy();
         },
         onError: (_event, payload) => {
+            if (isStaleStream()) return;
             const now = Date.now();
             const wasConnected = AppState.session.eventStreamConnected;
             AppState.session.eventStreamConnected = false;
@@ -4573,6 +4610,7 @@ function ensureServerReplayAssistant(turnId, sessionId, seq) {
 
 function applyCurrentChatSessionSnapshot(session) {
     if (isInNewChatDraftMode()) return;
+    if (session && !isSessionMatchingActiveView(session)) return;
     if (session && AppState.session.currentCache && AppState.session.currentCache.ID !== session.ID) {
         resetServerChatReplayState();
     }
@@ -4637,6 +4675,7 @@ function applyCurrentChatSessionSnapshot(session) {
 
 function applyCurrentChatSessionEvent(entry) {
     if (!entry?.EventType) return;
+    if (isInNewChatDraftMode() || !isSessionMatchingActiveView(entry.SessionID)) return;
     // Polling and SSE can deliver the same persisted event concurrently.
     const eventSeq = Number(entry.EventSeq || 0);
     if (eventSeq > 0 && eventSeq <= AppState.session.eventSeq) return;
@@ -5175,7 +5214,15 @@ async function syncCurrentChatSessionFromServerInternal() {
     if (!AppState.session.currentUser) return;
     if (isInNewChatDraftMode()) return;
 
+    const syncEpoch = chatSessionViewEpoch;
+    const isSyncStale = (candidateSession = null) => (
+        syncEpoch !== chatSessionViewEpoch
+        || isInNewChatDraftMode()
+        || (candidateSession && !isSessionMatchingActiveView(candidateSession))
+    );
+
     const session = await fetchCurrentChatSession();
+    if (isSyncStale(session)) return;
     applyCurrentChatSessionSnapshot(session);
     const hasLocalInFlightResponse = !!AppState.chat.activeLocalTurnId || !!AppState.chat.activeLocalAssistantId || !!AppState.chat.isGenerating;
     const hasServerOwnedSession = !!session && String(session?.Status || '').trim().length > 0;
@@ -5212,6 +5259,7 @@ async function syncCurrentChatSessionFromServerInternal() {
             let afterSeq = snapshotLastEventSeq;
             while (true) {
                 const page = await fetchCurrentChatSessionEvents(afterSeq, 200);
+                if (isSyncStale(page.session)) return;
                 if (page.session) {
                     latestSession = page.session;
                     applyCurrentChatSessionSnapshot(page.session);
@@ -5222,6 +5270,7 @@ async function syncCurrentChatSessionFromServerInternal() {
                 afterSeq = Number(pageItems[pageItems.length - 1].EventSeq || afterSeq);
                 if (pageItems.length < 200) break;
             }
+            if (isSyncStale(latestSession)) return;
             const latestUISnapshot = getCurrentChatSessionUISnapshot(latestSession);
             const latestSnapshotLastEventSeq = Number(latestUISnapshot.last_event_seq || snapshotLastEventSeq || 0);
             hydrateChatSessionUISnapshot(latestSession);
@@ -5246,6 +5295,7 @@ async function syncCurrentChatSessionFromServerInternal() {
     }
 
     const result = await fetchCurrentChatSessionEvents(AppState.session.eventSeq, 200);
+    if (isSyncStale(result.session)) return;
     if (result.session) {
         applyCurrentChatSessionSnapshot(result.session);
     }
@@ -5263,6 +5313,7 @@ async function syncCurrentChatSessionFromServerInternal() {
 
             while (allItems.length < result.totalCount) {
                 const page = await fetchCurrentChatSessionEvents(afterSeq, 200);
+                if (isSyncStale(page.session)) return;
                 const pageItems = Array.isArray(page.items) ? page.items : [];
                 if (pageItems.length === 0) break;
                 allItems = allItems.concat(pageItems);
@@ -5270,6 +5321,7 @@ async function syncCurrentChatSessionFromServerInternal() {
                 updateChatSessionRestoreProgress(allItems.length, result.totalCount);
             }
 
+            if (isSyncStale(result.session || session)) return;
             hydrateChatSessionEventsSnapshot(allItems, result.session || session);
             for (const entry of allItems) {
                 AppState.session.eventSeq = Math.max(AppState.session.eventSeq, Number(entry.EventSeq || 0));
@@ -7271,6 +7323,7 @@ async function streamResponse(payload, elementId, turnId = '', streamOptions = {
         isNewChatDraftMode = false;
         const prevId = historyController.getActiveSessionId();
         if (String(prevId || '') !== String(returnedSessionId)) {
+            bumpChatSessionViewEpoch();
             historyController.setActiveSessionId(returnedSessionId);
             historyController.loadSessions().catch(() => {});
         }
@@ -10039,6 +10092,7 @@ function renderEmptyWelcomeHero() {
 
 async function startNewChat() {
     triggerHaptic('light');
+    bumpChatSessionViewEpoch();
     isNewChatDraftMode = true;
     lastRenderedHistorySessionId = '';
     closeMobileSidebar();
@@ -10222,6 +10276,7 @@ function initModernSidebarAndHistory() {
             escapeAttr,
             onUndoAvailable: (undoInfo) => showUndoDeleteToast(undoInfo),
             onSelectSession: async ({ session, snapshot, fromCache }) => {
+                bumpChatSessionViewEpoch();
                 isNewChatDraftMode = false;
                 const targetSessionId = String(session?.id ?? historyController?.getActiveSessionId?.() ?? '');
                 const isSessionSwitch = !targetSessionId || targetSessionId !== lastRenderedHistorySessionId;
@@ -10285,6 +10340,7 @@ function initModernSidebarAndHistory() {
             onSessionDeleted: (_deletedId, { wasActive }) => {
                 if (!wasActive) return;
                 // Stay in place on delete: do not auto-select another conversation and do not close the sidebar.
+                bumpChatSessionViewEpoch();
                 isNewChatDraftMode = true;
                 lastRenderedHistorySessionId = '';
                 if (AppState.chat.isGenerating) {
