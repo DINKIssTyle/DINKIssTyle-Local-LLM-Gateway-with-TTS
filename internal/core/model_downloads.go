@@ -299,16 +299,55 @@ func (a *App) getManagedModelDownloadPlan(key string) (ManagedModelStatus, []Dow
 		}
 		return getSTTModelStatusFor(qwenSTTModelID), specs, installQwenSTTDependencies, nil
 
-	case "stt:" + kwsModelID:
-		dir := getWritableSTTAssetsDir(kwsModelID)
+	case "stt:" + kwsModelIDEn:
+		dir := getWritableSTTAssetsDir(kwsModelIDEn)
 		archivePath := filepath.Join(dir, "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2")
 		specs := []DownloadFileSpec{
 			{URL: kwsModelArchiveURL, DestPath: archivePath, Label: "sherpa-onnx-kws-en.tar.bz2"},
 		}
-		return getKWSModelStatus(), specs, func() error {
-			if err := extractKWSArchive(archivePath, dir); err != nil {
+		return getKWSModelStatusFor(kwsModelIDEn), specs, func() error {
+			if err := extractKWSArchiveFor(archivePath, dir, kwsRequiredFilesFor(kwsModelIDEn)); err != nil {
 				return err
 			}
+			if err := installKWSDependencies(); err != nil {
+				return err
+			}
+			if a.ctx != nil {
+				wruntime.EventsEmit(a.ctx, "assets-ready")
+			}
+			return nil
+		}, nil
+
+	case "stt:" + kwsModelIDZhEn:
+		dir := getWritableSTTAssetsDir(kwsModelIDZhEn)
+		archivePath := filepath.Join(dir, "sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2")
+		specs := []DownloadFileSpec{
+			{URL: kwsZhEnArchiveURL, DestPath: archivePath, Label: "sherpa-onnx-kws-zh-en.tar.bz2"},
+		}
+		return getKWSModelStatusFor(kwsModelIDZhEn), specs, func() error {
+			if err := extractKWSArchiveFor(archivePath, dir, kwsRequiredFilesFor(kwsModelIDZhEn)); err != nil {
+				return err
+			}
+			if err := installKWSDependencies(); err != nil {
+				return err
+			}
+			if a.ctx != nil {
+				wruntime.EventsEmit(a.ctx, "assets-ready")
+			}
+			return nil
+		}, nil
+
+	case "stt:" + kwsModelIDKo:
+		dir := getWritableSTTAssetsDir(kwsModelIDKo)
+		specs := []DownloadFileSpec{}
+		for _, name := range kwsRequiredFilesFor(kwsModelIDKo) {
+			specs = append(specs, DownloadFileSpec{
+				URL:      kwsKoModelBaseURL + "/" + name,
+				DestPath: filepath.Join(dir, name),
+				Label:    name,
+			})
+		}
+		return getKWSModelStatusFor(kwsModelIDKo), specs, func() error {
 			if err := installKWSDependencies(); err != nil {
 				return err
 			}

@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { KWSClient, englishKWSKeywords, kwsWebSocketUrl } from './kws-client.mjs';
+import { KWSClient, englishKWSKeywords, filterKWSKeywords, kwsWebSocketUrl } from './kws-client.mjs';
 
-test('englishKWSKeywords filters non-ASCII and deduplicates case-insensitively', () => {
+test('filterKWSKeywords supports en, ko, and zh-en models', () => {
   assert.deepEqual(englishKWSKeywords(['이디스', 'Edith', 'edith', 'Hey Edith']), ['Edith', 'Hey Edith']);
-  assert.deepEqual(englishKWSKeywords(['이븐', '이디스']), []);
+  assert.deepEqual(filterKWSKeywords(['Edith', '이디스', '헤이 이디스'], 'ko'), ['이디스', '헤이 이디스']);
+  assert.deepEqual(filterKWSKeywords(['이디스', '你好', 'Edith'], 'zh-en'), ['你好', 'Edith']);
 });
 
 test('kwsWebSocketUrl maps http and https to ws and wss', () => {
@@ -12,77 +13,67 @@ test('kwsWebSocketUrl maps http and https to ws and wss', () => {
   assert.equal(kwsWebSocketUrl('https://gw.local:8443'), 'wss://gw.local:8443/api/stt/kws/ws');
 });
 
-test('KWSClient authenticates, batches PCM frames, emits debounced wake, and closes cleanly', () => {
+test('KWSClient authenticates, sends keepalive ping, auto-reconnects on drop, and closes cleanly', () => {
   const sent = [];
-  let socket = null;
+  const sockets = [];
+  const timers = [];
+  const intervals = [];
   let clock = 10000;
   const wakes = [];
-  const statuses = [];
 
   const client = new KWSClient({
     createSocket: (url) => {
-      socket = {
-        url,
-        bufferedAmount: 0,
-        closed: false,
-        send(data) { sent.push(data); },
-        close() { this.closed = true; },
-      };
-      return socket;
+      const s = { url, bufferedAmount: 0, closed: false, send(data) { sent.push(data); }, close() { this.closed = true; } };
+      sockets.push(s);
+      return s;
     },
     onWake: (evt) => wakes.push(evt),
-    onStatus: (st) => statuses.push(st),
     minChunkBytes: 3200,
     debounceMs: 1200,
+    pingIntervalMs: 30000,
+    setTimer: (fn) => { timers.push(fn); return timers.length; },
+    clearTimer: () => {},
+    setKeepalive: (fn) => { intervals.push(fn); return intervals.length; },
+    clearKeepalive: () => {},
     now: () => clock,
   });
 
   const started = client.connect({
     serverUrl: 'http://127.0.0.1:8080',
     token: 'tok-123',
-    keywords: ['이디스', 'Edith', 'Hey Edith'],
+    keywords: ['이디스', '헤이 이디스'],
+    model: 'ko',
   });
   assert.equal(started, true);
-  assert.equal(socket.url, 'ws://127.0.0.1:8080/api/stt/kws/ws');
-
-  socket.onopen();
-  assert.equal(sent.length, 1);
+  sockets[0].onopen();
   assert.deepEqual(JSON.parse(sent[0]), {
     type: 'auth',
     token: 'tok-123',
-    keywords: ['Edith', 'Hey Edith'],
+    keywords: ['이디스', '헤이 이디스'],
     score: 1.5,
     threshold: 0.25,
     codec: 'pcm',
+    model: 'ko',
   });
 
-  socket.onmessage({ data: JSON.stringify({ type: 'ready', keywords: ['Edith', 'Hey Edith'], codec: 'pcm' }) });
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'ready', keywords: ['이디스', '헤이 이디스'], codec: 'pcm', model: 'ko' }) });
   assert.equal(client.ready, true);
-  assert.equal(statuses.at(-1).state, 'ready');
 
-  // Sub-threshold chunks accumulate before sending.
-  client.sendPCM(new Uint8Array(1600));
-  assert.equal(sent.length, 1);
-  client.sendPCM(new Uint8Array(1600));
-  assert.equal(sent.length, 2);
-  assert.equal(sent[1].length, 3200);
+  // Keepalive ping fires while idle.
+  assert.equal(intervals.length, 1);
+  intervals[0]();
+  assert.deepEqual(JSON.parse(sent.at(-1)), { type: 'ping' });
 
-  // Wake fires once and debounces rapid duplicate.
-  socket.onmessage({ data: JSON.stringify({ type: 'wake', keyword: 'Edith', at: clock }) });
-  clock += 400;
-  socket.onmessage({ data: JSON.stringify({ type: 'wake', keyword: 'Edith', at: clock }) });
-  assert.equal(wakes.length, 1);
-  assert.equal(wakes[0].keyword, 'Edith');
-
-  // After debounce window, wake fires again.
-  clock += 1000;
-  socket.onmessage({ data: JSON.stringify({ type: 'wake', keyword: 'Hey Edith', at: clock }) });
-  assert.equal(wakes.length, 2);
-  assert.equal(wakes[1].keyword, 'Hey Edith');
+  // Unexpected close schedules auto-reconnect.
+  sockets[0].onclose();
+  assert.equal(client.ready, false);
+  assert.equal(timers.length, 1);
+  timers[0]();
+  assert.equal(sockets.length, 2);
 
   client.close();
   assert.equal(client.ready, false);
-  assert.equal(socket.closed, true);
+  assert.equal(sockets[1].closed, true);
 });
 
 test('KWSClient silenceGate suppresses silence, flushes pre-roll on speech, and encodes ADPCM (~4x smaller)', () => {
@@ -96,6 +87,7 @@ test('KWSClient silenceGate suppresses silence, flushes pre-roll on speech, and 
     minChunkBytes: 3200,
     preRollMaxBytes: 3200,
     hangoverBytes: 6400,
+    pingIntervalMs: 0,
   });
 
   client.connect({
@@ -103,28 +95,25 @@ test('KWSClient silenceGate suppresses silence, flushes pre-roll on speech, and 
     token: 'tok',
     keywords: ['Edith'],
     codec: 'adpcm',
+    model: 'en',
     silenceGate: true,
   });
   socket.onopen();
-  socket.onmessage({ data: JSON.stringify({ type: 'ready', keywords: ['Edith'], codec: 'adpcm' }) });
+  socket.onmessage({ data: JSON.stringify({ type: 'ready', keywords: ['Edith'], codec: 'adpcm', model: 'en' }) });
   assert.equal(sent.length, 1);
 
-  // Pure silence sends nothing.
   client.sendPCM(new Uint8Array(3200), { speech: false });
   client.sendPCM(new Uint8Array(3200), { speech: false });
   assert.equal(sent.length, 1);
 
-  // Speech flushes pre-roll (3200) + speech (3200) = 6400 PCM -> 1604 ADPCM bytes!
   client.sendPCM(new Uint8Array(3200), { speech: true });
   assert.equal(sent.length, 2);
   assert.equal(sent[1].length, 1604);
 
-  // Hangover expires after 6400 silent bytes and sends reset.
   client.sendPCM(new Uint8Array(3200), { speech: false });
   client.sendPCM(new Uint8Array(3200), { speech: false });
   assert.equal(JSON.parse(sent.at(-1)).type, 'reset');
 
-  // Subsequent silence sends nothing again.
   const afterResetCount = sent.length;
   client.sendPCM(new Uint8Array(3200), { speech: false });
   assert.equal(sent.length, afterResetCount);

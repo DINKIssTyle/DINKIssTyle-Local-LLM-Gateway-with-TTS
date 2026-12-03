@@ -22,9 +22,15 @@ import (
 
 const (
 	kwsModelID         = "sherpa-onnx-kws-en"
+	kwsModelIDEn       = "sherpa-onnx-kws-en"
+	kwsModelIDZhEn     = "sherpa-onnx-kws-zh-en"
+	kwsModelIDKo       = "sherpa-onnx-kws-ko"
 	kwsModelArchiveURL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2"
+	kwsZhEnArchiveURL  = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2"
+	kwsKoModelBaseURL  = "https://huggingface.co/kairess/ko-kws-zipformer-tiny/resolve/main"
+	kwsKoModelHomepage = "https://huggingface.co/kairess/ko-kws-zipformer-tiny"
 	kwsModelHomepage   = "https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models"
-	kwsRuntimeVersion  = "sherpa-onnx-1.12"
+	kwsRuntimeVersion  = "sherpa-onnx-1.12-pypinyin"
 )
 
 func kwsRuntimeDir() string { return joinAppDataPath(assetsDirName, runtimeDirName, "kws") }
@@ -36,19 +42,63 @@ func kwsPythonPath() string {
 	return filepath.Join(kwsRuntimeDir(), "venv", "bin", "python")
 }
 
-func kwsRequiredFiles() []string {
-	return []string{
-		"encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-		"decoder-epoch-12-avg-2-chunk-16-left-64.onnx",
-		"joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-		"tokens.txt",
-		"bpe.model",
+func normalizeKWSModelID(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "ko", "korean", kwsModelIDKo:
+		return kwsModelIDKo
+	case "zh-en", "zh", "zh_en", "chinese", kwsModelIDZhEn:
+		return kwsModelIDZhEn
+	default:
+		return kwsModelIDEn
 	}
 }
 
-func isKWSModelInstalled() bool {
-	dir := getWritableSTTAssetsDir(kwsModelID)
-	for _, name := range kwsRequiredFiles() {
+func kwsModelLang(modelID string) string {
+	switch normalizeKWSModelID(modelID) {
+	case kwsModelIDKo:
+		return "ko"
+	case kwsModelIDZhEn:
+		return "zh-en"
+	default:
+		return "en"
+	}
+}
+
+func kwsRequiredFiles() []string { return kwsRequiredFilesFor(kwsModelIDEn) }
+
+func kwsRequiredFilesFor(modelID string) []string {
+	switch normalizeKWSModelID(modelID) {
+	case kwsModelIDKo:
+		return []string{
+			"encoder.int8.onnx",
+			"decoder.int8.onnx",
+			"joiner.int8.onnx",
+			"tokens.txt",
+			"bpe.model",
+		}
+	case kwsModelIDZhEn:
+		return []string{
+			"encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx",
+			"decoder-epoch-13-avg-2-chunk-16-left-64.onnx",
+			"joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx",
+			"tokens.txt",
+			"en.phone",
+		}
+	default:
+		return []string{
+			"encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+			"decoder-epoch-12-avg-2-chunk-16-left-64.onnx",
+			"joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+			"tokens.txt",
+			"bpe.model",
+		}
+	}
+}
+
+func isKWSModelInstalledFor(modelID string) bool {
+	modelID = normalizeKWSModelID(modelID)
+	dir := getWritableSTTAssetsDir(modelID)
+	for _, name := range kwsRequiredFilesFor(modelID) {
 		if !fileExists(filepath.Join(dir, name)) {
 			return false
 		}
@@ -56,9 +106,26 @@ func isKWSModelInstalled() bool {
 	return true
 }
 
-func getKWSModelStatus() ManagedModelStatus {
-	installDir := getWritableSTTAssetsDir(kwsModelID)
-	installed := isKWSModelInstalled()
+func getKWSModelStatus() ManagedModelStatus { return getKWSModelStatusFor(kwsModelIDEn) }
+
+func getKWSModelStatusFor(modelID string) ManagedModelStatus {
+	modelID = normalizeKWSModelID(modelID)
+	displayName := "Sherpa-ONNX KWS (English Wake Word)"
+	downloadURL := kwsModelHomepage
+	readyMsg := "English wake-word KWS model is installed and ready."
+	switch modelID {
+	case kwsModelIDKo:
+		displayName = "Sherpa-ONNX KWS (Korean Wake Word)"
+		downloadURL = kwsKoModelHomepage
+		readyMsg = "Korean wake-word KWS model is installed and ready."
+	case kwsModelIDZhEn:
+		displayName = "Sherpa-ONNX KWS (Chinese & English Wake Word)"
+		downloadURL = kwsModelHomepage
+		readyMsg = "Chinese & English wake-word KWS model is installed and ready."
+	}
+
+	installDir := getWritableSTTAssetsDir(modelID)
+	installed := isKWSModelInstalledFor(modelID)
 	runtimeReady := fileExists(kwsPythonPath()) && fileExists(filepath.Join(kwsRuntimeDir(), "installed"))
 
 	status := "missing"
@@ -66,7 +133,7 @@ func getKWSModelStatus() ManagedModelStatus {
 	active := false
 	if installed && runtimeReady {
 		status = "ready"
-		message = "English wake-word KWS model is installed and ready."
+		message = readyMsg
 		active = true
 	} else if installed {
 		status = "runtime-missing"
@@ -74,27 +141,31 @@ func getKWSModelStatus() ManagedModelStatus {
 	}
 
 	return ManagedModelStatus{
-		Key:         "stt:" + kwsModelID,
+		Key:         "stt:" + modelID,
 		Kind:        "stt",
-		DisplayName: "Sherpa-ONNX KWS (English Wake Word)",
+		DisplayName: displayName,
 		Provider:    "onnx",
-		ModelID:     kwsModelID,
+		ModelID:     modelID,
 		Installed:   installed,
 		Active:      active,
 		Status:      status,
 		Message:     message,
 		InstallDir:  installDir,
-		DownloadURL: kwsModelHomepage,
+		DownloadURL: downloadURL,
 		CanDownload: true,
 	}
 }
 
 func extractKWSArchive(archivePath, destDir string) error {
+	return extractKWSArchiveFor(archivePath, destDir, kwsRequiredFilesFor(kwsModelIDEn))
+}
+
+func extractKWSArchiveFor(archivePath, destDir string, required []string) error {
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return err
 	}
-	wanted := make(map[string]bool, len(kwsRequiredFiles()))
-	for _, name := range kwsRequiredFiles() {
+	wanted := make(map[string]bool, len(required))
+	for _, name := range required {
 		wanted[name] = true
 	}
 
@@ -164,7 +235,7 @@ func installKWSDependencies() error {
 	if !fileExists(kwsPythonPath()) {
 		steps = append(steps, []string{"venv", "--python", "3.12", filepath.Join(kwsRuntimeDir(), "venv")})
 	}
-	steps = append(steps, []string{"pip", "install", "--python", kwsPythonPath(), "sherpa-onnx>=1.10,<2", "sentencepiece>=0.2,<1", "numpy>=1.26,<3"})
+	steps = append(steps, []string{"pip", "install", "--python", kwsPythonPath(), "sherpa-onnx>=1.10,<2", "sentencepiece>=0.2,<1", "numpy>=1.26,<3", "pypinyin>=0.51,<1"})
 	for _, args := range steps {
 		cmd := exec.CommandContext(ctx, uv, args...)
 		var output limitedWorkerLog
@@ -195,10 +266,11 @@ type kwsWorkerReply struct {
 }
 
 type kwsWorkerProcess struct {
-	cmd    *exec.Cmd
-	input  io.WriteCloser
-	output *bufio.Reader
-	log    limitedWorkerLog
+	modelID string
+	cmd     *exec.Cmd
+	input   io.WriteCloser
+	output  *bufio.Reader
+	log     limitedWorkerLog
 }
 
 func (w *kwsWorkerProcess) read(timeout time.Duration) (kwsWorkerReply, error) {
@@ -240,12 +312,12 @@ func (w *kwsWorkerProcess) close() {
 	}
 }
 
-func startKWSWorker(python, model, root string) (*kwsWorkerProcess, error) {
+func startKWSWorker(python, modelDir, modelID, root string) (*kwsWorkerProcess, error) {
 	path := filepath.Join(root, "kws_worker.py")
 	if err := bundledata.MaterializeKWSWorker(path); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(python, "-u", path, "--model", model)
+	cmd := exec.Command(python, "-u", path, "--model", modelDir, "--lang", kwsModelLang(modelID))
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -254,7 +326,7 @@ func startKWSWorker(python, model, root string) (*kwsWorkerProcess, error) {
 	if err != nil {
 		return nil, err
 	}
-	worker := &kwsWorkerProcess{cmd: cmd, input: stdin, output: bufio.NewReader(stdout)}
+	worker := &kwsWorkerProcess{modelID: modelID, cmd: cmd, input: stdin, output: bufio.NewReader(stdout)}
 	cmd.Stderr = &worker.log
 	if err := cmd.Start(); err != nil {
 		return nil, err
@@ -272,59 +344,62 @@ func startKWSWorker(python, model, root string) (*kwsWorkerProcess, error) {
 
 // kwsBackend abstracts the KWS worker so unit tests can inject a mock backend.
 type kwsBackend interface {
-	Open(sessionID string, keywords []string, score, threshold float64) ([]string, error)
-	PushAudio(sessionID string, pcm []byte) (bool, string, error)
-	Reset(sessionID string) error
-	CloseSession(sessionID string) error
+	Open(modelID, sessionID string, keywords []string, score, threshold float64) ([]string, error)
+	PushAudio(modelID, sessionID string, pcm []byte) (bool, string, error)
+	Reset(modelID, sessionID string) error
+	CloseSession(modelID, sessionID string) error
 }
 
 var (
-	kwsLock           sync.Mutex
-	activeKWSWorker   *kwsWorkerProcess
+	kwsLock            sync.Mutex
+	activeKWSWorkers   = map[string]*kwsWorkerProcess{}
 	kwsBackendOverride kwsBackend
 )
 
 func closeKWSRuntime() {
 	kwsLock.Lock()
 	defer kwsLock.Unlock()
-	if activeKWSWorker != nil {
-		activeKWSWorker.close()
-		activeKWSWorker = nil
+	for id, worker := range activeKWSWorkers {
+		worker.close()
+		delete(activeKWSWorkers, id)
 	}
 }
 
-func sendKWSWorkerRequestLocked(req kwsWorkerRequest, timeout time.Duration) (kwsWorkerReply, error) {
-	if status := getKWSModelStatus(); !status.Active {
-		return kwsWorkerReply{}, fmt.Errorf("KWS: %s", status.Message)
+func sendKWSWorkerRequestLocked(modelID string, req kwsWorkerRequest, timeout time.Duration) (kwsWorkerReply, error) {
+	modelID = normalizeKWSModelID(modelID)
+	if status := getKWSModelStatusFor(modelID); !status.Active {
+		return kwsWorkerReply{}, fmt.Errorf("KWS (%s): %s", kwsModelLang(modelID), status.Message)
 	}
-	if activeKWSWorker == nil {
-		worker, err := startKWSWorker(kwsPythonPath(), getWritableSTTAssetsDir(kwsModelID), kwsRuntimeDir())
+	worker := activeKWSWorkers[modelID]
+	if worker == nil {
+		var err error
+		worker, err = startKWSWorker(kwsPythonPath(), getWritableSTTAssetsDir(modelID), modelID, kwsRuntimeDir())
 		if err != nil {
 			return kwsWorkerReply{}, err
 		}
-		activeKWSWorker = worker
+		activeKWSWorkers[modelID] = worker
 	}
-	if err := json.NewEncoder(activeKWSWorker.input).Encode(req); err != nil {
-		activeKWSWorker.close()
-		activeKWSWorker = nil
+	if err := json.NewEncoder(worker.input).Encode(req); err != nil {
+		worker.close()
+		delete(activeKWSWorkers, modelID)
 		return kwsWorkerReply{}, err
 	}
-	reply, err := activeKWSWorker.read(timeout)
+	reply, err := worker.read(timeout)
 	if err != nil && !strings.HasPrefix(err.Error(), "KWS: ") {
-		activeKWSWorker.close()
-		activeKWSWorker = nil
+		worker.close()
+		delete(activeKWSWorkers, modelID)
 	}
 	return reply, err
 }
 
 type localKWSBackend struct{}
 
-func (localKWSBackend) Open(sessionID string, keywords []string, score, threshold float64) ([]string, error) {
+func (localKWSBackend) Open(modelID, sessionID string, keywords []string, score, threshold float64) ([]string, error) {
 	release := kwsModelMemory.use()
 	defer release()
 	kwsLock.Lock()
 	defer kwsLock.Unlock()
-	reply, err := sendKWSWorkerRequestLocked(kwsWorkerRequest{
+	reply, err := sendKWSWorkerRequestLocked(modelID, kwsWorkerRequest{
 		Op: "open", SessionID: sessionID, Keywords: keywords, Score: score, Threshold: threshold,
 	}, 15*time.Second)
 	if err != nil {
@@ -333,12 +408,12 @@ func (localKWSBackend) Open(sessionID string, keywords []string, score, threshol
 	return reply.Keywords, nil
 }
 
-func (localKWSBackend) PushAudio(sessionID string, pcm []byte) (bool, string, error) {
+func (localKWSBackend) PushAudio(modelID, sessionID string, pcm []byte) (bool, string, error) {
 	release := kwsModelMemory.use()
 	defer release()
 	kwsLock.Lock()
 	defer kwsLock.Unlock()
-	reply, err := sendKWSWorkerRequestLocked(kwsWorkerRequest{
+	reply, err := sendKWSWorkerRequestLocked(modelID, kwsWorkerRequest{
 		Op: "audio", SessionID: sessionID, Audio: base64.StdEncoding.EncodeToString(pcm),
 	}, 10*time.Second)
 	if err != nil {
@@ -347,25 +422,27 @@ func (localKWSBackend) PushAudio(sessionID string, pcm []byte) (bool, string, er
 	return reply.Detected, reply.Keyword, nil
 }
 
-func (localKWSBackend) Reset(sessionID string) error {
+func (localKWSBackend) Reset(modelID, sessionID string) error {
 	release := kwsModelMemory.use()
 	defer release()
 	kwsLock.Lock()
 	defer kwsLock.Unlock()
-	if activeKWSWorker == nil {
+	modelID = normalizeKWSModelID(modelID)
+	if activeKWSWorkers[modelID] == nil {
 		return nil
 	}
-	_, err := sendKWSWorkerRequestLocked(kwsWorkerRequest{Op: "reset", SessionID: sessionID}, 5*time.Second)
+	_, err := sendKWSWorkerRequestLocked(modelID, kwsWorkerRequest{Op: "reset", SessionID: sessionID}, 5*time.Second)
 	return err
 }
 
-func (localKWSBackend) CloseSession(sessionID string) error {
+func (localKWSBackend) CloseSession(modelID, sessionID string) error {
 	kwsLock.Lock()
 	defer kwsLock.Unlock()
-	if activeKWSWorker == nil {
+	modelID = normalizeKWSModelID(modelID)
+	if activeKWSWorkers[modelID] == nil {
 		return nil
 	}
-	_, err := sendKWSWorkerRequestLocked(kwsWorkerRequest{Op: "close", SessionID: sessionID}, 5*time.Second)
+	_, err := sendKWSWorkerRequestLocked(modelID, kwsWorkerRequest{Op: "close", SessionID: sessionID}, 5*time.Second)
 	return err
 }
 

@@ -19,6 +19,7 @@ type kwsWSControlMessage struct {
 	Score     float64  `json:"score,omitempty"`
 	Threshold float64  `json:"threshold,omitempty"`
 	Codec     string   `json:"codec,omitempty"`
+	Model     string   `json:"model,omitempty"`
 }
 
 type kwsWSEvent struct {
@@ -28,6 +29,7 @@ type kwsWSEvent struct {
 	Keyword  string   `json:"keyword,omitempty"`
 	Keywords []string `json:"keywords,omitempty"`
 	Codec    string   `json:"codec,omitempty"`
+	Model    string   `json:"model,omitempty"`
 	At       int64    `json:"at,omitempty"`
 }
 
@@ -123,21 +125,22 @@ func handleSTTKeywordWSWithValidator(validateSession func(string) (*User, bool))
 
 		backend := currentKWSBackend()
 		sessionID := newKWSSessionID()
+		modelID := normalizeKWSModelID(initMsg.Model)
 		score, threshold := normalizeKWSConfig(initMsg.Score, initMsg.Threshold)
-		accepted, err := backend.Open(sessionID, initMsg.Keywords, score, threshold)
+		accepted, err := backend.Open(modelID, sessionID, initMsg.Keywords, score, threshold)
 		if err != nil {
 			_ = sendEvent(kwsWSEvent{Type: "error", Code: "unavailable", Message: err.Error()})
 			return
 		}
 		defer func() {
-			_ = backend.CloseSession(sessionID)
+			_ = backend.CloseSession(modelID, sessionID)
 		}()
 
 		codec := strings.ToLower(strings.TrimSpace(initMsg.Codec))
 		if codec != "adpcm" {
 			codec = "pcm"
 		}
-		if err := sendEvent(kwsWSEvent{Type: "ready", Keywords: accepted, Codec: codec}); err != nil {
+		if err := sendEvent(kwsWSEvent{Type: "ready", Keywords: accepted, Codec: codec, Model: kwsModelLang(modelID)}); err != nil {
 			return
 		}
 
@@ -162,7 +165,7 @@ func handleSTTKeywordWSWithValidator(validateSession func(string) (*User, bool))
 				if len(data) == 0 || len(data)%2 != 0 {
 					continue
 				}
-				detected, keyword, err := backend.PushAudio(sessionID, data)
+				detected, keyword, err := backend.PushAudio(modelID, sessionID, data)
 				if err != nil {
 					_ = sendEvent(kwsWSEvent{Type: "error", Code: "runtime_error", Message: err.Error()})
 					return
@@ -183,18 +186,18 @@ func handleSTTKeywordWSWithValidator(validateSession func(string) (*User, bool))
 						return
 					}
 				case "reset":
-					if err := backend.Reset(sessionID); err != nil {
+					if err := backend.Reset(modelID, sessionID); err != nil {
 						_ = sendEvent(kwsWSEvent{Type: "error", Code: "runtime_error", Message: err.Error()})
 						return
 					}
 				case "config":
 					s, th := normalizeKWSConfig(ctrl.Score, ctrl.Threshold)
-					accepted, err := backend.Open(sessionID, ctrl.Keywords, s, th)
+					accepted, err := backend.Open(modelID, sessionID, ctrl.Keywords, s, th)
 					if err != nil {
 						_ = sendEvent(kwsWSEvent{Type: "error", Code: "config_error", Message: err.Error()})
 						continue
 					}
-					if err := sendEvent(kwsWSEvent{Type: "ready", Keywords: accepted}); err != nil {
+					if err := sendEvent(kwsWSEvent{Type: "ready", Keywords: accepted, Codec: codec, Model: kwsModelLang(modelID)}); err != nil {
 						return
 					}
 				}

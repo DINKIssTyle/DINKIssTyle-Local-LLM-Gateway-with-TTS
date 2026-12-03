@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -86,6 +87,9 @@ func FastMemoryContextWithOptions(userID, input string, useVectors bool) AutoSea
 	}
 	relevant := candidates[:0]
 	for _, candidate := range candidates {
+		if IsSyntheticToolMemory(candidate.Snippet) {
+			continue
+		}
 		if matchesAutomaticMemorySubject(candidate.Title+" "+candidate.Snippet, subjects) {
 			relevant = append(relevant, candidate)
 		}
@@ -158,16 +162,40 @@ func FastMemoryContextWithOptions(userID, input string, useVectors bool) AutoSea
 	return debug
 }
 
+var skillTagPattern = regexp.MustCompile(`\$(?:[a-zA-Z0-9_-]+:)?[a-zA-Z0-9_-]+`)
+
+// StripSkillTags removes explicit "$namespace:skill" mentions before memory
+// subject extraction or raw interaction storage.
+func StripSkillTags(input string) string {
+	return strings.TrimSpace(skillTagPattern.ReplaceAllString(input, " "))
+}
+
+// IsSyntheticToolMemory reports whether text is an internal tool-loop wrapper
+// or parser-retry prompt that should never be stored or retrieved as a memory.
+func IsSyntheticToolMemory(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	return strings.Contains(trimmed, "[APP TOOL RESULT") ||
+		strings.Contains(trimmed, "Your previous tool call could not be parsed") ||
+		strings.Contains(trimmed, "Return only one valid tool-specific XML element")
+}
+
 // Automatic context must share a topic with this turn. FTS matches generic
 // words independently, and vector similarity alone can surface old conversations.
 func automaticMemorySubjects(input string) []string {
+	cleaned := StripSkillTags(input)
 	var subjects []string
 	seen := map[string]struct{}{}
-	for _, field := range splitSearchFields(input) {
+	for _, field := range splitSearchFields(cleaned) {
 		term := normalizeSearchField(field)
 		switch term {
 		case "", "이름", "이름은", "이름이", "이름을", "호칭", "변천사", "질문", "알려줘", "알려주세요", "기억", "뭐야", "뭐지", "뭐고", "어떻게",
-			"name", "names", "what", "when", "where", "your", "my", "the", "with", "please", "about", "tell", "history":
+			"다시", "찾아봐", "찾아줘", "검색", "검색해", "검색해줘", "검색해봐", "알아봐", "알아봐줘", "확인해", "확인해줘", "확인해봐",
+			"해줘", "해봐", "보여줘", "설명해줘", "정리해줘", "요약해줘", "계속", "더", "자세히", "또", "ㅇㅇ", "응", "네", "예",
+			"name", "names", "what", "when", "where", "your", "my", "the", "with", "please", "about", "tell", "history",
+			"search", "web", "find", "again", "retry", "check", "more", "details", "explain", "summary", "summarize", "yes", "ok", "okay":
 			continue
 		}
 		appendUniqueToken(&subjects, seen, term)

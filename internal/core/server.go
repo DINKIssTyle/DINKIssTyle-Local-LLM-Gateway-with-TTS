@@ -1039,23 +1039,26 @@ type chatSessionMessageSnapshot struct {
 	ReasoningDurationMS     int64  `json:"reasoning_duration_ms,omitempty"`
 	ReasoningAccumulatedMS  int64  `json:"reasoning_accumulated_ms,omitempty"`
 	ReasoningCurrentPhaseMS int64  `json:"reasoning_current_phase_ms,omitempty"`
+	ProcessingDurationMS    int64  `json:"processing_duration_ms,omitempty"`
 }
 
 type chatSessionReasoningSnapshot struct {
-	State          string `json:"state,omitempty"`
-	Content        string `json:"content,omitempty"`
-	DurationMS     int64  `json:"duration_ms,omitempty"`
-	AccumulatedMS  int64  `json:"accumulated_ms,omitempty"`
-	CurrentPhaseMS int64  `json:"current_phase_ms,omitempty"`
+	State                string `json:"state,omitempty"`
+	Content              string `json:"content,omitempty"`
+	DurationMS           int64  `json:"duration_ms,omitempty"`
+	AccumulatedMS        int64  `json:"accumulated_ms,omitempty"`
+	CurrentPhaseMS       int64  `json:"current_phase_ms,omitempty"`
+	ProcessingDurationMS int64  `json:"processing_duration_ms,omitempty"`
 }
 
 type chatSessionTurnSnapshot struct {
-	TurnID           string                       `json:"turn_id"`
-	Status           string                       `json:"status,omitempty"`
-	UserContent      string                       `json:"user_content,omitempty"`
-	AssistantContent string                       `json:"assistant_content,omitempty"`
-	Reasoning        chatSessionReasoningSnapshot `json:"reasoning,omitempty"`
-	Tool             *chatSessionToolCardSnapshot `json:"tool,omitempty"`
+	TurnID               string                       `json:"turn_id"`
+	Status               string                       `json:"status,omitempty"`
+	UserContent          string                       `json:"user_content,omitempty"`
+	AssistantContent     string                       `json:"assistant_content,omitempty"`
+	ProcessingDurationMS int64                        `json:"processing_duration_ms,omitempty"`
+	Reasoning            chatSessionReasoningSnapshot `json:"reasoning,omitempty"`
+	Tool                 *chatSessionToolCardSnapshot `json:"tool,omitempty"`
 }
 
 type chatSessionUISnapshot struct {
@@ -1150,14 +1153,16 @@ func hydrateLegacyChatSessionViews(snapshot *chatSessionUISnapshot) {
 	if len(snapshot.Turns) == 0 && (len(snapshot.Messages) > 0 || len(snapshot.ToolCards) > 0) {
 		for _, msg := range snapshot.Messages {
 			turn := chatSessionTurnSnapshot{
-				TurnID:           msg.TurnID,
-				UserContent:      msg.UserContent,
-				AssistantContent: msg.AssistantContent,
+				TurnID:               msg.TurnID,
+				UserContent:          msg.UserContent,
+				AssistantContent:     msg.AssistantContent,
+				ProcessingDurationMS: msg.ProcessingDurationMS,
 				Reasoning: chatSessionReasoningSnapshot{
-					Content:        msg.ReasoningContent,
-					DurationMS:     msg.ReasoningDurationMS,
-					AccumulatedMS:  msg.ReasoningAccumulatedMS,
-					CurrentPhaseMS: msg.ReasoningCurrentPhaseMS,
+					Content:              msg.ReasoningContent,
+					DurationMS:           msg.ReasoningDurationMS,
+					AccumulatedMS:        msg.ReasoningAccumulatedMS,
+					CurrentPhaseMS:       msg.ReasoningCurrentPhaseMS,
+					ProcessingDurationMS: msg.ProcessingDurationMS,
 				},
 			}
 			if tool, ok := snapshot.ToolCards[msg.TurnID]; ok {
@@ -1172,6 +1177,10 @@ func hydrateLegacyChatSessionViews(snapshot *chatSessionUISnapshot) {
 	}
 	if len(snapshot.Messages) == 0 && len(snapshot.Turns) > 0 {
 		for _, turn := range snapshot.Turns {
+			procMS := turn.ProcessingDurationMS
+			if procMS <= 0 {
+				procMS = turn.Reasoning.ProcessingDurationMS
+			}
 			snapshot.Messages = append(snapshot.Messages, chatSessionMessageSnapshot{
 				TurnID:                  turn.TurnID,
 				UserContent:             turn.UserContent,
@@ -1180,6 +1189,7 @@ func hydrateLegacyChatSessionViews(snapshot *chatSessionUISnapshot) {
 				ReasoningDurationMS:     turn.Reasoning.DurationMS,
 				ReasoningAccumulatedMS:  turn.Reasoning.AccumulatedMS,
 				ReasoningCurrentPhaseMS: turn.Reasoning.CurrentPhaseMS,
+				ProcessingDurationMS:    procMS,
 			})
 			if turn.Tool != nil {
 				snapshot.ToolCards[turn.TurnID] = *turn.Tool
@@ -2293,9 +2303,28 @@ func updateChatSessionMessageSnapshot(snapshot *chatSessionUISnapshot, turnID, r
 	}
 
 	switch eventType {
+	case "generation.first_token":
+		if phase, _ := payloadMap["phase"].(string); strings.EqualFold(strings.TrimSpace(phase), "answering") {
+			if procMS, ok := payloadInt64(payloadMap["processing_elapsed_ms"]); ok && procMS > 0 {
+				msg.ProcessingDurationMS = procMS
+			}
+			if reasonMS, ok := payloadInt64(payloadMap["reasoning_elapsed_ms"]); ok && reasonMS > 0 {
+				msg.ReasoningDurationMS = reasonMS
+				msg.ReasoningAccumulatedMS = reasonMS
+				msg.ReasoningCurrentPhaseMS = 0
+			}
+		}
 	case "reasoning.start":
 		msg.ReasoningCurrentPhaseMS = 0
+		if reasonMS, ok := payloadInt64(payloadMap["reasoning_elapsed_ms"]); ok && reasonMS > msg.ReasoningAccumulatedMS {
+			msg.ReasoningAccumulatedMS = reasonMS
+		}
 		msg.ReasoningDurationMS = msg.ReasoningAccumulatedMS
+		if procMS, ok := payloadInt64(payloadMap["processing_elapsed_ms"]); ok && procMS > 0 {
+			msg.ProcessingDurationMS = procMS
+		} else if totalMS, ok := payloadInt64(payloadMap["total_elapsed_ms"]); ok && totalMS > 0 {
+			msg.ProcessingDurationMS = totalMS
+		}
 	case "message.created":
 		if role == "user" {
 			if content, ok := payloadMap["content"].(string); ok {
@@ -2315,13 +2344,14 @@ func updateChatSessionMessageSnapshot(snapshot *chatSessionUISnapshot, turnID, r
 		if reasoningContent := extractReasoningContent(payloadMap); reasoningContent != "" {
 			msg.ReasoningContent = reasoningContent
 		}
-		if totalMS, ok := payloadInt64(payloadMap["total_elapsed_ms"]); ok && totalMS > 0 {
-			msg.ReasoningDurationMS = totalMS
-			msg.ReasoningAccumulatedMS = totalMS
-			msg.ReasoningCurrentPhaseMS = 0
-		} else if elapsedMS, ok := payloadInt64(payloadMap["elapsed_ms"]); ok && elapsedMS > 0 {
-			msg.ReasoningDurationMS = elapsedMS
-			msg.ReasoningAccumulatedMS = elapsedMS
+		if msg.ProcessingDurationMS == 0 {
+			if procMS, ok := payloadInt64(payloadMap["processing_elapsed_ms"]); ok && procMS > 0 {
+				msg.ProcessingDurationMS = procMS
+			}
+		}
+		if reasonMS, ok := payloadInt64(payloadMap["reasoning_elapsed_ms"]); ok && reasonMS > 0 {
+			msg.ReasoningDurationMS = reasonMS
+			msg.ReasoningAccumulatedMS = reasonMS
 			msg.ReasoningCurrentPhaseMS = 0
 		}
 	case "reasoning.delta":
@@ -2332,19 +2362,26 @@ func updateChatSessionMessageSnapshot(snapshot *chatSessionUISnapshot, turnID, r
 		} else if text, ok := payloadMap["text"].(string); ok && text != "" {
 			msg.ReasoningContent += text
 		}
-		if totalMS, ok := payloadInt64(payloadMap["total_elapsed_ms"]); ok && totalMS > 0 {
-			msg.ReasoningDurationMS = totalMS
-			if totalMS >= msg.ReasoningAccumulatedMS {
-				msg.ReasoningCurrentPhaseMS = totalMS - msg.ReasoningAccumulatedMS
+		if procMS, ok := payloadInt64(payloadMap["processing_elapsed_ms"]); ok && procMS > 0 {
+			msg.ProcessingDurationMS = procMS
+		} else if totalMS, ok := payloadInt64(payloadMap["total_elapsed_ms"]); ok && totalMS > 0 {
+			msg.ProcessingDurationMS = totalMS
+		}
+		if reasonMS, ok := payloadInt64(payloadMap["reasoning_elapsed_ms"]); ok && reasonMS > 0 {
+			msg.ReasoningDurationMS = reasonMS
+			if reasonMS >= msg.ReasoningAccumulatedMS {
+				msg.ReasoningCurrentPhaseMS = reasonMS - msg.ReasoningAccumulatedMS
 			}
-			AddDebugTrace("chat", "reasoning.snapshot", "Updated reasoning snapshot from total elapsed", map[string]interface{}{
-				"turn_id":                   turnID,
-				"event_type":                eventType,
-				"payload_elapsed_ms":        payloadMap["elapsed_ms"],
-				"payload_total_elapsed_ms":  payloadMap["total_elapsed_ms"],
-				"snapshot_duration_ms":      msg.ReasoningDurationMS,
-				"snapshot_accumulated_ms":   msg.ReasoningAccumulatedMS,
-				"snapshot_current_phase_ms": msg.ReasoningCurrentPhaseMS,
+			AddDebugTrace("chat", "reasoning.snapshot", "Updated reasoning snapshot from reasoning elapsed", map[string]interface{}{
+				"turn_id":                       turnID,
+				"event_type":                    eventType,
+				"payload_elapsed_ms":            payloadMap["elapsed_ms"],
+				"payload_reasoning_elapsed_ms":  payloadMap["reasoning_elapsed_ms"],
+				"payload_processing_elapsed_ms": payloadMap["processing_elapsed_ms"],
+				"snapshot_processing_ms":        msg.ProcessingDurationMS,
+				"snapshot_duration_ms":          msg.ReasoningDurationMS,
+				"snapshot_accumulated_ms":       msg.ReasoningAccumulatedMS,
+				"snapshot_current_phase_ms":     msg.ReasoningCurrentPhaseMS,
 			})
 			break
 		}
@@ -2354,28 +2391,36 @@ func updateChatSessionMessageSnapshot(snapshot *chatSessionUISnapshot, turnID, r
 			}
 			msg.ReasoningDurationMS = msg.ReasoningAccumulatedMS + msg.ReasoningCurrentPhaseMS
 			AddDebugTrace("chat", "reasoning.snapshot", "Updated reasoning snapshot from segment elapsed", map[string]interface{}{
-				"turn_id":                   turnID,
-				"event_type":                eventType,
-				"payload_elapsed_ms":        payloadMap["elapsed_ms"],
-				"payload_total_elapsed_ms":  payloadMap["total_elapsed_ms"],
-				"snapshot_duration_ms":      msg.ReasoningDurationMS,
-				"snapshot_accumulated_ms":   msg.ReasoningAccumulatedMS,
-				"snapshot_current_phase_ms": msg.ReasoningCurrentPhaseMS,
+				"turn_id":                       turnID,
+				"event_type":                    eventType,
+				"payload_elapsed_ms":            payloadMap["elapsed_ms"],
+				"payload_processing_elapsed_ms": payloadMap["processing_elapsed_ms"],
+				"snapshot_processing_ms":        msg.ProcessingDurationMS,
+				"snapshot_duration_ms":          msg.ReasoningDurationMS,
+				"snapshot_accumulated_ms":       msg.ReasoningAccumulatedMS,
+				"snapshot_current_phase_ms":     msg.ReasoningCurrentPhaseMS,
 			})
 		}
 	case "reasoning.end":
-		if totalMS, ok := payloadInt64(payloadMap["total_elapsed_ms"]); ok && totalMS > 0 {
-			msg.ReasoningDurationMS = totalMS
-			msg.ReasoningAccumulatedMS = totalMS
+		if procMS, ok := payloadInt64(payloadMap["processing_elapsed_ms"]); ok && procMS > 0 {
+			msg.ProcessingDurationMS = procMS
+		} else if totalMS, ok := payloadInt64(payloadMap["total_elapsed_ms"]); ok && totalMS > 0 {
+			msg.ProcessingDurationMS = totalMS
+		}
+		if reasonMS, ok := payloadInt64(payloadMap["reasoning_elapsed_ms"]); ok && reasonMS > 0 {
+			msg.ReasoningDurationMS = reasonMS
+			msg.ReasoningAccumulatedMS = reasonMS
 			msg.ReasoningCurrentPhaseMS = 0
-			AddDebugTrace("chat", "reasoning.snapshot", "Finalized reasoning snapshot from total elapsed", map[string]interface{}{
-				"turn_id":                   turnID,
-				"event_type":                eventType,
-				"payload_elapsed_ms":        payloadMap["elapsed_ms"],
-				"payload_total_elapsed_ms":  payloadMap["total_elapsed_ms"],
-				"snapshot_duration_ms":      msg.ReasoningDurationMS,
-				"snapshot_accumulated_ms":   msg.ReasoningAccumulatedMS,
-				"snapshot_current_phase_ms": msg.ReasoningCurrentPhaseMS,
+			AddDebugTrace("chat", "reasoning.snapshot", "Finalized reasoning snapshot from reasoning elapsed", map[string]interface{}{
+				"turn_id":                       turnID,
+				"event_type":                    eventType,
+				"payload_elapsed_ms":            payloadMap["elapsed_ms"],
+				"payload_reasoning_elapsed_ms":  payloadMap["reasoning_elapsed_ms"],
+				"payload_processing_elapsed_ms": payloadMap["processing_elapsed_ms"],
+				"snapshot_processing_ms":        msg.ProcessingDurationMS,
+				"snapshot_duration_ms":          msg.ReasoningDurationMS,
+				"snapshot_accumulated_ms":       msg.ReasoningAccumulatedMS,
+				"snapshot_current_phase_ms":     msg.ReasoningCurrentPhaseMS,
 			})
 			break
 		}
@@ -2388,13 +2433,14 @@ func updateChatSessionMessageSnapshot(snapshot *chatSessionUISnapshot, turnID, r
 		msg.ReasoningCurrentPhaseMS = 0
 		msg.ReasoningDurationMS = msg.ReasoningAccumulatedMS
 		AddDebugTrace("chat", "reasoning.snapshot", "Finalized reasoning snapshot from segment elapsed", map[string]interface{}{
-			"turn_id":                   turnID,
-			"event_type":                eventType,
-			"payload_elapsed_ms":        payloadMap["elapsed_ms"],
-			"payload_total_elapsed_ms":  payloadMap["total_elapsed_ms"],
-			"snapshot_duration_ms":      msg.ReasoningDurationMS,
-			"snapshot_accumulated_ms":   msg.ReasoningAccumulatedMS,
-			"snapshot_current_phase_ms": msg.ReasoningCurrentPhaseMS,
+			"turn_id":                       turnID,
+			"event_type":                    eventType,
+			"payload_elapsed_ms":            payloadMap["elapsed_ms"],
+			"payload_processing_elapsed_ms": payloadMap["processing_elapsed_ms"],
+			"snapshot_processing_ms":        msg.ProcessingDurationMS,
+			"snapshot_duration_ms":          msg.ReasoningDurationMS,
+			"snapshot_accumulated_ms":       msg.ReasoningAccumulatedMS,
+			"snapshot_current_phase_ms":     msg.ReasoningCurrentPhaseMS,
 		})
 	}
 }
@@ -6115,6 +6161,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 							ReasoningDurationMS:     msg.ReasoningDurationMS,
 							ReasoningAccumulatedMS:  msg.ReasoningAccumulatedMS,
 							ReasoningCurrentPhaseMS: msg.ReasoningCurrentPhaseMS,
+							ProcessingDurationMS:    msg.ProcessingDurationMS,
 						})
 					}
 					statefulSummaryText = summarizeChatSessionForReset(statefulSummaryText, chatSessionUISnapshot{
@@ -6411,19 +6458,73 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	discardStatefulResponseIDForTurn := false
 	generationFirstTokenEmitted := false
 	generationPhase := "queued"
+	processingDurationMs := int64(0)
+	turnAnswerStarted := false
+	requestStartedAtISO := requestStart.Format(time.RFC3339Nano)
 
-	emitCanonicalAssistantDelta := func(content string) {
-		if strings.TrimSpace(content) == "" {
+	currentReasoningElapsedMs := func() int64 {
+		if reasoningActive && !reasoningStartedAt.IsZero() {
+			return reasoningAccumulatedMs + time.Since(reasoningStartedAt).Milliseconds()
+		}
+		return reasoningAccumulatedMs
+	}
+
+	closeActiveReasoning := func() {
+		if !reasoningActive {
 			return
 		}
-		if !generationFirstTokenEmitted {
+		segmentMs := time.Since(reasoningStartedAt).Milliseconds()
+		totalReasoningMs := reasoningAccumulatedMs + segmentMs
+		nowElapsed := requestElapsedMs()
+		reasoningEndEvt := map[string]interface{}{
+			"type":                  "reasoning.end",
+			"elapsed_ms":            segmentMs,
+			"reasoning_elapsed_ms":  totalReasoningMs,
+			"processing_elapsed_ms": nowElapsed,
+			"total_elapsed_ms":      nowElapsed,
+			"request_started_at":    requestStartedAtISO,
+		}
+		appendChatEvent("assistant", "reasoning.end", reasoningEndEvt)
+		if reasoningEndBytes, err := json.Marshal(reasoningEndEvt); err == nil {
+			emitStreamChunk(fmt.Sprintf("data: %s", string(reasoningEndBytes)))
+		}
+		reasoningAccumulatedMs = totalReasoningMs
+		reasoningActive = false
+		reasoningStartedAt = time.Time{}
+	}
+
+	markAnswerOutputStarted := func() {
+		if reasoningActive {
+			closeActiveReasoning()
+		}
+		if !turnAnswerStarted {
+			turnAnswerStarted = true
 			generationFirstTokenEmitted = true
-			emitGenerationEvent("generation.first_token", map[string]interface{}{"phase": "answering"})
+			nowElapsed := requestElapsedMs()
+			processingDurationMs = nowElapsed
+			firstTokenEvt := map[string]interface{}{
+				"type":                  "generation.first_token",
+				"phase":                 "answering",
+				"processing_elapsed_ms": nowElapsed,
+				"reasoning_elapsed_ms":  reasoningAccumulatedMs,
+				"request_started_at":    requestStartedAtISO,
+			}
+			appendChatEvent("assistant", "generation.first_token", firstTokenEvt)
+			if firstTokenBytes, err := json.Marshal(firstTokenEvt); err == nil {
+				emitStreamChunk(fmt.Sprintf("data: %s", string(firstTokenBytes)))
+			}
 		}
 		if generationPhase != "answering" {
 			generationPhase = "answering"
 			emitGenerationEvent("generation.phase", map[string]interface{}{"phase": generationPhase})
 		}
+	}
+
+	emitCanonicalAssistantDelta := func(content string) {
+		if strings.TrimSpace(content) == "" {
+			return
+		}
+		markAnswerOutputStarted()
 		fullResponse += content
 		appendChatEvent("assistant", "message.delta", map[string]interface{}{
 			"type":         "message.delta",
@@ -6634,6 +6735,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	}
 	for turn := 0; !desktopHandled && turn < maxToolTurns; turn++ {
 		turnStart := time.Now()
+		turnAnswerStarted = false
 		toolExecutedThisTurn := false
 		nativeToolLoopDetected := false
 		nativeToolLoopMessage := ""
@@ -6928,6 +7030,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 							emitStreamChunk(line)
 							continue
 						}
+						markAnswerOutputStarted()
 						payload := map[string]interface{}{
 							"choices": []interface{}{
 								map[string]interface{}{
@@ -7049,28 +7152,8 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 										continue
 									}
 								}
-								if !generationFirstTokenEmitted {
-									generationFirstTokenEmitted = true
-									emitGenerationEvent("generation.first_token", map[string]interface{}{"phase": "answering"})
-								}
-								if generationPhase != "answering" {
-									generationPhase = "answering"
-									emitGenerationEvent("generation.phase", map[string]interface{}{"phase": generationPhase})
-								}
-								if reasoningActive {
-									totalReasoningMs := reasoningAccumulatedMs + time.Since(reasoningStartedAt).Milliseconds()
-									reasoningEndEvt := map[string]interface{}{
-										"type":             "reasoning.end",
-										"elapsed_ms":       time.Since(reasoningStartedAt).Milliseconds(),
-										"total_elapsed_ms": requestElapsedMs(),
-									}
-									appendChatEvent("assistant", "reasoning.end", reasoningEndEvt)
-									if reasoningEndBytes, err := json.Marshal(reasoningEndEvt); err == nil {
-										emitStreamChunk(fmt.Sprintf("data: %s", string(reasoningEndBytes)))
-									}
-									reasoningAccumulatedMs = totalReasoningMs
-									reasoningActive = false
-									reasoningStartedAt = time.Time{}
+								if content != "" {
+									markAnswerOutputStarted()
 								}
 								fullResponse += content
 
@@ -7110,12 +7193,21 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 								emitGenerationEvent("generation.phase", map[string]interface{}{"phase": generationPhase})
 								reasoningActive = true
 								reasoningStartedAt = time.Now()
+								nowElapsed := requestElapsedMs()
 								eventPayload["started_at"] = reasoningStartedAt.Format(time.RFC3339Nano)
-								eventPayload["total_elapsed_ms"] = requestElapsedMs()
+								eventPayload["request_started_at"] = requestStartedAtISO
+								eventPayload["reasoning_elapsed_ms"] = reasoningAccumulatedMs
+								eventPayload["processing_elapsed_ms"] = nowElapsed
+								eventPayload["total_elapsed_ms"] = nowElapsed
 							case "reasoning.delta":
 								if !generationFirstTokenEmitted {
 									generationFirstTokenEmitted = true
-									emitGenerationEvent("generation.first_token", map[string]interface{}{"phase": "thinking"})
+									emitGenerationEvent("generation.first_token", map[string]interface{}{
+										"phase":                 "thinking",
+										"processing_elapsed_ms": requestElapsedMs(),
+										"reasoning_elapsed_ms":  currentReasoningElapsedMs(),
+										"request_started_at":    requestStartedAtISO,
+									})
 								}
 								if generationPhase != "thinking" {
 									generationPhase = "thinking"
@@ -7125,8 +7217,13 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 									reasoningActive = true
 									reasoningStartedAt = time.Now()
 								}
-								eventPayload["elapsed_ms"] = time.Since(reasoningStartedAt).Milliseconds()
-								eventPayload["total_elapsed_ms"] = requestElapsedMs()
+								segmentMs := time.Since(reasoningStartedAt).Milliseconds()
+								nowElapsed := requestElapsedMs()
+								eventPayload["elapsed_ms"] = segmentMs
+								eventPayload["reasoning_elapsed_ms"] = reasoningAccumulatedMs + segmentMs
+								eventPayload["processing_elapsed_ms"] = nowElapsed
+								eventPayload["total_elapsed_ms"] = nowElapsed
+								eventPayload["request_started_at"] = requestStartedAtISO
 								reasoningDeltaText, _ := eventPayload["content"].(string)
 								if reasoningDeltaText == "" {
 									reasoningDeltaText, _ = eventPayload["reasoning_content"].(string)
@@ -7140,9 +7237,14 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 									reasoningActive = true
 									reasoningStartedAt = time.Now()
 								}
-								totalReasoningMs := reasoningAccumulatedMs + time.Since(reasoningStartedAt).Milliseconds()
-								eventPayload["elapsed_ms"] = time.Since(reasoningStartedAt).Milliseconds()
-								eventPayload["total_elapsed_ms"] = requestElapsedMs()
+								segmentMs := time.Since(reasoningStartedAt).Milliseconds()
+								totalReasoningMs := reasoningAccumulatedMs + segmentMs
+								nowElapsed := requestElapsedMs()
+								eventPayload["elapsed_ms"] = segmentMs
+								eventPayload["reasoning_elapsed_ms"] = totalReasoningMs
+								eventPayload["processing_elapsed_ms"] = nowElapsed
+								eventPayload["total_elapsed_ms"] = nowElapsed
+								eventPayload["request_started_at"] = requestStartedAtISO
 								reasoningAccumulatedMs = totalReasoningMs
 								reasoningActive = false
 								reasoningStartedAt = time.Time{}
@@ -7635,6 +7737,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 								})
 							} else {
 								// Flush buffer as regular content
+								markAnswerOutputStarted()
 								payload := map[string]interface{}{
 									"choices": []interface{}{
 										map[string]interface{}{
@@ -7665,20 +7768,44 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 								}
 								if reasoningText != "" {
 									if !reasoningActive {
+										generationPhase = "thinking"
+										emitGenerationEvent("generation.phase", map[string]interface{}{"phase": generationPhase})
 										reasoningActive = true
 										reasoningStartedAt = time.Now()
-										appendChatEvent("assistant", "reasoning.start", map[string]interface{}{
-											"type":             "reasoning.start",
-											"started_at":       reasoningStartedAt.Format(time.RFC3339Nano),
-											"total_elapsed_ms": requestElapsedMs(),
+										nowElapsed := requestElapsedMs()
+										reasoningStartEvt := map[string]interface{}{
+											"type":                  "reasoning.start",
+											"started_at":            reasoningStartedAt.Format(time.RFC3339Nano),
+											"request_started_at":    requestStartedAtISO,
+											"reasoning_elapsed_ms":  reasoningAccumulatedMs,
+											"processing_elapsed_ms": nowElapsed,
+											"total_elapsed_ms":      nowElapsed,
+										}
+										appendChatEvent("assistant", "reasoning.start", reasoningStartEvt)
+										if reasoningStartBytes, err := json.Marshal(reasoningStartEvt); err == nil {
+											emitStreamChunk(fmt.Sprintf("data: %s", string(reasoningStartBytes)))
+										}
+									}
+									if !generationFirstTokenEmitted {
+										generationFirstTokenEmitted = true
+										emitGenerationEvent("generation.first_token", map[string]interface{}{
+											"phase":                 "thinking",
+											"processing_elapsed_ms": requestElapsedMs(),
+											"reasoning_elapsed_ms":  currentReasoningElapsedMs(),
+											"request_started_at":    requestStartedAtISO,
 										})
 									}
 									reasoningResponse += reasoningText
+									segmentMs := time.Since(reasoningStartedAt).Milliseconds()
+									nowElapsed := requestElapsedMs()
 									appendChatEvent("assistant", "reasoning.delta", map[string]interface{}{
-										"type":             "reasoning.delta",
-										"content":          reasoningText,
-										"elapsed_ms":       time.Since(reasoningStartedAt).Milliseconds(),
-										"total_elapsed_ms": requestElapsedMs(),
+										"type":                  "reasoning.delta",
+										"content":               reasoningText,
+										"elapsed_ms":            segmentMs,
+										"reasoning_elapsed_ms":  reasoningAccumulatedMs + segmentMs,
+										"processing_elapsed_ms": nowElapsed,
+										"total_elapsed_ms":      nowElapsed,
+										"request_started_at":    requestStartedAtISO,
 									})
 								}
 								if c, ok := delta["content"].(string); ok {
@@ -7735,48 +7862,14 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 										}
 									}
 									if enableTools && toolPattern == nil && !isBuffering && len(fullResponse) < 50 && looksLikeJSONToolCallPrefix(c) {
-										if reasoningActive {
-											totalReasoningMs := reasoningAccumulatedMs + time.Since(reasoningStartedAt).Milliseconds()
-											reasoningEndEvt := map[string]interface{}{
-												"type":             "reasoning.end",
-												"elapsed_ms":       time.Since(reasoningStartedAt).Milliseconds(),
-												"total_elapsed_ms": requestElapsedMs(),
-											}
-											appendChatEvent("assistant", "reasoning.end", reasoningEndEvt)
-											if reasoningEndBytes, err := json.Marshal(reasoningEndEvt); err == nil {
-												emitStreamChunk(fmt.Sprintf("data: %s", string(reasoningEndBytes)))
-											}
-											reasoningAccumulatedMs = totalReasoningMs
-											reasoningActive = false
-											reasoningStartedAt = time.Time{}
-										}
+										closeActiveReasoning()
 										log.Printf("[handleChat] Detected JSON tool wrapper before assistant content emission. Switching to buffering mode.")
 										isBuffering = true
 										buffer = c
 										continue
 									}
-									if !generationFirstTokenEmitted {
-										generationFirstTokenEmitted = true
-										emitGenerationEvent("generation.first_token", map[string]interface{}{"phase": "answering"})
-									}
-									if generationPhase != "answering" {
-										generationPhase = "answering"
-										emitGenerationEvent("generation.phase", map[string]interface{}{"phase": generationPhase})
-									}
-									if reasoningActive {
-										totalReasoningMs := reasoningAccumulatedMs + time.Since(reasoningStartedAt).Milliseconds()
-										reasoningEndEvt := map[string]interface{}{
-											"type":             "reasoning.end",
-											"elapsed_ms":       time.Since(reasoningStartedAt).Milliseconds(),
-											"total_elapsed_ms": requestElapsedMs(),
-										}
-										appendChatEvent("assistant", "reasoning.end", reasoningEndEvt)
-										if reasoningEndBytes, err := json.Marshal(reasoningEndEvt); err == nil {
-											emitStreamChunk(fmt.Sprintf("data: %s", string(reasoningEndBytes)))
-										}
-										reasoningAccumulatedMs = totalReasoningMs
-										reasoningActive = false
-										reasoningStartedAt = time.Time{}
+									if c != "" {
+										markAnswerOutputStarted()
 									}
 									fullResponse += c
 									appendChatEvent("assistant", "message.delta", map[string]interface{}{
@@ -8107,21 +8200,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		}
 
 		log.Printf("[handleChat-DEBUG] turn %d processing complete. Total response len: %d", turn, len(fullResponse))
-		if reasoningActive {
-			totalReasoningMs := reasoningAccumulatedMs + time.Since(reasoningStartedAt).Milliseconds()
-			reasoningEndEvt := map[string]interface{}{
-				"type":             "reasoning.end",
-				"elapsed_ms":       time.Since(reasoningStartedAt).Milliseconds(),
-				"total_elapsed_ms": requestElapsedMs(),
-			}
-			appendChatEvent("assistant", "reasoning.end", reasoningEndEvt)
-			if reasoningEndBytes, err := json.Marshal(reasoningEndEvt); err == nil {
-				emitStreamChunk(fmt.Sprintf("data: %s", string(reasoningEndBytes)))
-			}
-			reasoningAccumulatedMs = totalReasoningMs
-			reasoningActive = false
-			reasoningStartedAt = time.Time{}
-		}
+		closeActiveReasoning()
 
 		// 🛡️ TOOL EXECUTION & LOOP LOGIC
 		if enableTools && toolExecutedThisTurn {
@@ -8596,9 +8675,14 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		}
 		break
 	}
+	finalTotalElapsedMs := requestElapsedMs()
+	finalProcessingElapsedMs := processingDurationMs
+	if finalProcessingElapsedMs <= 0 {
+		finalProcessingElapsedMs = finalTotalElapsedMs
+	}
 	emitGenerationEvent("generation.finished", map[string]interface{}{
 		"phase":      "finished",
-		"elapsed_ms": requestElapsedMs(),
+		"elapsed_ms": finalTotalElapsedMs,
 		"turn_id":    clientTurnID,
 	})
 	requestCompletePayload := map[string]interface{}{
@@ -8606,8 +8690,11 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		"response_chars":          len(fullResponse),
 		"response_id":             sessionLastResponseID,
 		"mode":                    llmMode,
-		"elapsed_ms":              requestElapsedMs(),
-		"total_elapsed_ms":        requestElapsedMs(),
+		"elapsed_ms":              finalTotalElapsedMs,
+		"total_elapsed_ms":        finalTotalElapsedMs,
+		"processing_elapsed_ms":   finalProcessingElapsedMs,
+		"reasoning_elapsed_ms":    reasoningAccumulatedMs,
+		"request_started_at":      requestStartedAtISO,
 		"turn_id":                 clientTurnID,
 		"final_assistant_content": fullResponse,
 		"final_assistant_chars":   len(fullResponse),
@@ -9028,17 +9115,43 @@ func InitTTS(assetsDir string, threads int) error {
 	return nil
 }
 
+func extractPersistableUserMessage(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.Contains(trimmed, "Your previous tool call could not be parsed") ||
+		strings.Contains(trimmed, "Return only one valid tool-specific XML element") {
+		return ""
+	}
+	if strings.Contains(trimmed, "[APP TOOL RESULT") {
+		const marker = "Original user request:"
+		idx := strings.Index(trimmed, marker)
+		if idx < 0 {
+			return ""
+		}
+		rest := strings.TrimSpace(trimmed[idx+len(marker):])
+		if cut := strings.Index(rest, "\n\nTool:"); cut >= 0 {
+			rest = strings.TrimSpace(rest[:cut])
+		}
+		trimmed = rest
+	}
+	return strings.TrimSpace(mcp.StripSkillTags(trimmed))
+}
+
 // logChatToHistory appends the latest chat turn to a log file for async processing.
 func logChatToHistory(userID string, messages []map[string]interface{}, assistantResponse string, modelID string) {
 	log.Printf("[AsyncMemory] logChatToHistory called for user: %s, model: %s, msgs: %d", userID, modelID, len(messages))
 
-	// 1. Find the last user message
+	// 1. Find the last real user message (unwrapping or skipping internal tool-loop prompts).
 	var lastUserMsg string
 	for i := len(messages) - 1; i >= 0; i-- {
 		if role, ok := messages[i]["role"].(string); ok && role == "user" {
 			if content, ok := messages[i]["content"].(string); ok {
-				lastUserMsg = content
-				break
+				if cleaned := extractPersistableUserMessage(content); cleaned != "" {
+					lastUserMsg = cleaned
+					break
+				}
 			}
 		}
 	}

@@ -166,7 +166,312 @@
 }
 
 /* ============================================================================
-   2. Thinking / Reasoning Collapsible Card
+   2. Boxless Unified Activity Disclosure & Nested Timeline
+   ============================================================================ */
+
+.assistant-activity-shell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  margin: 0 0 6px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+
+.assistant-activity-shell[hidden] {
+  display: none !important;
+}
+
+.activity-shell-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 4px 8px;
+  margin-left: -8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.assistant-activity-shell:not(.is-empty) .activity-shell-header:hover {
+  background: var(--surface-card-hover);
+  color: var(--ink-secondary);
+}
+
+.assistant-activity-shell.is-empty .activity-shell-header {
+  cursor: default;
+  padding-left: 0;
+  padding-right: 0;
+  margin-left: 0;
+  background: transparent;
+}
+
+.assistant-activity-shell.is-empty .activity-shell-header:hover {
+  background: transparent;
+  color: var(--ink-muted);
+}
+
+.activity-shell-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-shell-label.is-live {
+  color: transparent;
+  background-image: linear-gradient(
+    110deg,
+    var(--ink-muted) 0%,
+    var(--ink-muted) 35%,
+    var(--ink-primary) 50%,
+    var(--ink-muted) 65%,
+    var(--ink-muted) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: cardShimmer 2.4s ease-in-out infinite;
+}
+
+.activity-shell-chevron {
+  font-size: 17px;
+  line-height: 1;
+  color: var(--ink-subtle);
+  flex-shrink: 0;
+  transition:
+    transform var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.assistant-activity-shell:not(.collapsed) .activity-shell-chevron {
+  transform: rotate(180deg);
+}
+
+.assistant-activity-shell.is-empty .activity-shell-chevron {
+  display: none;
+}
+
+.activity-timeline {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0 6px 14px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+
+.assistant-activity-shell.collapsed .activity-timeline,
+.assistant-activity-shell.is-empty .activity-timeline {
+  display: none;
+}
+
+.activity-timeline .assistant-tools,
+.activity-timeline .assistant-reasoning {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.activity-timeline .assistant-tools:empty,
+.activity-timeline .assistant-reasoning:empty {
+  display: none;
+}
+
+/* Nested borderless reasoning & tool rows inside .activity-timeline */
+.activity-timeline .reasoning-status,
+.activity-timeline .tool-status-card,
+.activity-timeline .skill-status-card {
+  width: 100%;
+  border-radius: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.activity-timeline .reasoning-status:not(.collapsed),
+.activity-timeline .tool-status-card.is-running,
+.activity-timeline .tool-status-card.is-failure {
+  border-color: transparent;
+}
+
+.activity-timeline .reasoning-status .reasoning-header,
+.activity-timeline .tool-status-card .tool-strip-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  max-width: 100%;
+  margin: 0 0 0 -6px;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.activity-timeline .reasoning-status .reasoning-header:hover,
+.activity-timeline .tool-status-card:not(.skill-status-card) .tool-strip-header:hover {
+  background: var(--surface-card-hover);
+  color: var(--ink-secondary);
+}
+
+.activity-timeline .skill-status-card .skill-strip-header {
+  cursor: default;
+  margin-left: 0;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.activity-timeline .skill-status-card .skill-strip-header:hover {
+  background: transparent;
+  color: var(--ink-muted);
+}
+
+.activity-timeline .reasoning-chevron {
+  font-size: 15px;
+  line-height: 1;
+  color: var(--ink-subtle);
+  flex-shrink: 0;
+  transition: transform var(--duration-fast) ease;
+}
+
+.activity-timeline .reasoning-status .reasoning-title,
+.activity-timeline .tool-status-card .reasoning-title,
+.activity-timeline .tool-status-card .tool-header-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-timeline .tool-status-card .tool-header-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.activity-timeline .tool-status-card .tool-category-icon,
+.activity-timeline .tool-status-card .tool-header-separator,
+.activity-timeline .tool-status-card:not(.skill-status-card) .reasoning-title {
+  display: none;
+}
+
+.activity-timeline .tool-status-card .tool-header-name {
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+.activity-timeline .tool-status-card .tool-header-status {
+  margin-left: 0;
+  height: auto;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-subtle);
+  font-size: 12px;
+  font-weight: 400;
+  max-width: 34ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-timeline .tool-status-card .tool-header-status::before {
+  display: none;
+}
+
+.activity-timeline .tool-status-card.is-failure .tool-header-status {
+  color: var(--status-danger);
+}
+
+.activity-timeline .tool-status-card .tool-card-body {
+  padding: 4px 0 6px 12px;
+}
+
+.activity-timeline .tool-status-card .tool-card-query {
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-code);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.activity-timeline .tool-status-card .tool-card-history {
+  border-left: 2px solid var(--border-subtle);
+  padding-left: 10px;
+  gap: 6px;
+}
+
+.activity-timeline .reasoning-status .reasoning-title.is-live {
+  color: transparent;
+  background-image: linear-gradient(
+    110deg,
+    var(--ink-muted) 0%,
+    var(--ink-muted) 35%,
+    var(--ink-primary) 50%,
+    var(--ink-muted) 65%,
+    var(--ink-muted) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: cardShimmer 2.4s ease-in-out infinite;
+}
+
+.activity-timeline .reasoning-status:not(.collapsed) .reasoning-body {
+  margin: 4px 0 8px 4px;
+  padding: 4px 0 4px 12px;
+  border-left: 2px solid var(--border-strong);
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+  white-space: pre-wrap;
+}
+
+/* ============================================================================
+   3. Standalone Tool / Citation Cards (e.g. Sources Card outside timeline)
    ============================================================================ */
 
 .reasoning-status {
@@ -255,10 +560,6 @@
   color: var(--ink-secondary);
   white-space: pre-wrap;
 }
-
-/* ============================================================================
-   3. Tool Execution / Web Search / MCP Cards & Citation Cards
-   ============================================================================ */
 
 .tool-status-card {
   border-radius: var(--radius-lg);
@@ -379,7 +680,93 @@
   color: var(--ink-muted);
 }
 
-/* Sources / Citation Card Grid */
+/* Sources / Citation Card Grid (boxless Gemini/Antigravity disclosure) */
+.tool-status-card.sources-status-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  margin: 4px 0 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.sources-status-card .sources-strip-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  max-width: 100%;
+  margin: 0 0 0 -8px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.sources-status-card .sources-strip-header:hover {
+  background: var(--surface-card-hover);
+  color: var(--ink-secondary);
+}
+
+.sources-status-card .sources-strip-icon {
+  font-size: 15px;
+  line-height: 1;
+  color: var(--ink-subtle);
+  flex-shrink: 0;
+}
+
+.sources-status-card .sources-strip-label {
+  white-space: nowrap;
+}
+
+.sources-status-card .sources-strip-count {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--ink-subtle);
+  white-space: nowrap;
+}
+
+.sources-status-card .sources-strip-chevron {
+  font-size: 17px;
+  line-height: 1;
+  color: var(--ink-subtle);
+  flex-shrink: 0;
+  transition:
+    transform var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.sources-status-card:not(.collapsed) .sources-strip-chevron {
+  transform: rotate(180deg);
+}
+
+.sources-status-card.collapsed .sources-card-body {
+  display: none;
+}
+
+.sources-status-card:not(.collapsed) .sources-card-body {
+  width: 100%;
+  margin: 0;
+  padding: 4px 0 2px 14px;
+  box-sizing: border-box;
+}
+
 .sources-card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
@@ -963,6 +1350,7 @@ body.keyboard-open .tts-status-bar {
 @media (prefers-reduced-motion: reduce) {
   .welcome-hero,
   .error-recovery-card,
+  .activity-shell-label.is-live,
   .reasoning-status .reasoning-title.is-live,
   .card-status-badge.is-running::before,
   .tts-status-bar.is-playing .tts-eq span,

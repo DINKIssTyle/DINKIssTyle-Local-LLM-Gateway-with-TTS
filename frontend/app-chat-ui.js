@@ -65,6 +65,7 @@
             if (!msgEl) return {};
             return {
                 msgEl,
+                activityShell: msgEl.querySelector('.assistant-activity-shell'),
                 reasoningHost: msgEl.querySelector('.assistant-reasoning'),
                 toolsHost: msgEl.querySelector('.assistant-tools'),
                 sourcesHost: msgEl.querySelector('.assistant-sources'),

@@ -7,13 +7,14 @@ import kws_worker
 
 
 class TestKWSProtocol(unittest.TestCase):
-    def test_normalize_english_keyword(self):
-        self.assertEqual(kws_worker.normalize_english_keyword('Edith'), ('Edith', 'EDITH'))
-        self.assertEqual(kws_worker.normalize_english_keyword('Hey, Edith!'), ('Hey, Edith!', 'HEY EDITH'))
-        self.assertEqual(kws_worker.normalize_english_keyword('이디스'), ('', ''))
-        self.assertEqual(kws_worker.normalize_english_keyword(''), ('', ''))
+    def test_normalize_keyword_by_language(self):
+        self.assertEqual(kws_worker.normalize_keyword('Edith', 'en'), ('Edith', 'EDITH'))
+        self.assertEqual(kws_worker.normalize_keyword('이디스', 'en'), ('', ''))
+        self.assertEqual(kws_worker.normalize_keyword('이디스', 'ko'), ('이디스', '이디스'))
+        self.assertEqual(kws_worker.normalize_keyword('Edith', 'ko'), ('', ''))
+        self.assertEqual(kws_worker.normalize_keyword('你好 Edith', 'zh-en'), ('你好 Edith', '你好 Edith'))
 
-    def test_build_bpe_keywords_string_filters_non_english_and_deduplicates(self):
+    def test_build_bpe_keywords_string_en_and_ko(self):
         def fake_tokenize(phrases):
             return [p.split(' ') for p in phrases]
 
@@ -22,6 +23,7 @@ class TestKWSProtocol(unittest.TestCase):
             fake_tokenize,
             score=1.5,
             threshold=0.25,
+            lang='en',
         )
         self.assertEqual(accepted, ['Edith', 'Hey Edith'])
         self.assertEqual(
@@ -29,13 +31,18 @@ class TestKWSProtocol(unittest.TestCase):
             'EDITH :1.50 #0.25 @Edith/HEY EDITH :1.50 #0.25 @Hey_Edith',
         )
 
-    def test_build_bpe_keywords_string_empty_when_no_english(self):
-        kw_str, accepted = kws_worker.build_bpe_keywords_string(
-            ['이디스', '이븐'],
-            lambda phrases: phrases,
+        ko_str, ko_acc = kws_worker.build_bpe_keywords_string(
+            ['Edith', '이디스', '헤이 이디스'],
+            fake_tokenize,
+            score=1.5,
+            threshold=0.25,
+            lang='ko',
         )
-        self.assertEqual(kw_str, '')
-        self.assertEqual(accepted, [])
+        self.assertEqual(ko_acc, ['이디스', '헤이 이디스'])
+        self.assertEqual(
+            ko_str,
+            '이디스 :1.50 #0.25 @이디스/헤이 이디스 :1.50 #0.25 @헤이_이디스',
+        )
 
 
 if __name__ == '__main__':

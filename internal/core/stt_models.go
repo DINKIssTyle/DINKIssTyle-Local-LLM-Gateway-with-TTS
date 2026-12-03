@@ -146,8 +146,12 @@ func handleSTTStatus(app *App) http.HandlerFunc {
 		case "", "whisper":
 		case "qwen3-asr":
 			status = getSTTModelStatusFor(qwenSTTModelID)
-		case "kws":
-			status = getKWSModelStatus()
+		case "kws", "kws-en":
+			status = getKWSModelStatusFor(kwsModelIDEn)
+		case "kws-ko":
+			status = getKWSModelStatusFor(kwsModelIDKo)
+		case "kws-zh-en":
+			status = getKWSModelStatusFor(kwsModelIDZhEn)
 		default:
 			http.Error(w, "unknown local STT engine", http.StatusBadRequest)
 			return

@@ -87,6 +87,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     voiceMode: 'continuous',
     triggerWord: '이븐',
     useKws: true,
+    kwsModel: 'en',
     kwsSilenceGate: true,
     audioCodec: 'pcm',
     speechFilter: 'strict',
@@ -364,6 +365,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     chatOutput: document.getElementById('chat-output'),
     triggerWord: document.getElementById('trigger-word'),
     useKws: document.getElementById('use-kws'),
+    kwsModel: document.getElementById('kws-model'),
     kwsSilenceGate: document.getElementById('kws-silence-gate'),
     audioCodec: document.getElementById('audio-codec'),
     kwsStatus: document.getElementById('kws-status'),
@@ -418,6 +420,7 @@ import { LocalAgreement } from './local-agreement.mjs';
         serverUrl:config.serverUrl,
         token:config.authToken || config.apiKey || '',
         keywords:triggerLabels(),
+        model:['ko','zh-en'].includes(config.kwsModel)?config.kwsModel:'en',
         codec:config.audioCodec==='adpcm'?'adpcm':'pcm',
         silenceGate:config.kwsSilenceGate!==false,
       });
@@ -987,6 +990,8 @@ import { LocalAgreement } from './local-agreement.mjs';
     els.triggerWord.value = config.triggerWord;
     config.useKws = config.useKws !== false;
     if (els.useKws) els.useKws.checked = config.useKws;
+    config.kwsModel = ['ko', 'zh-en'].includes(config.kwsModel) ? config.kwsModel : 'en';
+    if (els.kwsModel) els.kwsModel.value = config.kwsModel;
     config.kwsSilenceGate = config.kwsSilenceGate !== false;
     if (els.kwsSilenceGate) els.kwsSilenceGate.checked = config.kwsSilenceGate;
     config.audioCodec = config.audioCodec === 'adpcm' ? 'adpcm' : 'pcm';
@@ -1163,6 +1168,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     config.voiceMode = 'continuous';
     config.triggerWord = els.triggerWord.value.trim();
     if (els.useKws) config.useKws = els.useKws.checked !== false;
+    if (els.kwsModel) config.kwsModel = ['ko', 'zh-en'].includes(els.kwsModel.value) ? els.kwsModel.value : 'en';
     if (els.kwsSilenceGate) config.kwsSilenceGate = els.kwsSilenceGate.checked !== false;
     if (els.audioCodec) config.audioCodec = els.audioCodec.value === 'adpcm' ? 'adpcm' : 'pcm';
     config.speechFilter = els.speechFilter.value === 'standard' ? 'standard' : 'strict';
@@ -2188,6 +2194,7 @@ import { LocalAgreement } from './local-agreement.mjs';
       if(!isRecording){
         if(micCloseUncertain || pendingMicCloses.size || micStopPromise){setVoiceHint('마이크 종료 상태를 확인한 뒤 MIC 버튼으로 다시 시작하세요');return;}
         await toggleVoiceRecording();
+        return;
       }
       if(generation!==tapChatGeneration || !isRecording || normalizeGlassesMode(config.glassesMode)!=='ai')return;
       // Archive pre-tap speech, but do not let it consume the armed question.
@@ -2320,6 +2327,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     config.voiceMode = 'continuous';
     config.triggerWord = els.triggerWord.value.trim();
     if (els.useKws) config.useKws = els.useKws.checked !== false;
+    if (els.kwsModel) config.kwsModel = ['ko', 'zh-en'].includes(els.kwsModel.value) ? els.kwsModel.value : 'en';
     if (els.kwsSilenceGate) config.kwsSilenceGate = els.kwsSilenceGate.checked !== false;
     if (els.audioCodec) config.audioCodec = els.audioCodec.value === 'adpcm' ? 'adpcm' : 'pcm';
     config.speechFilter = els.speechFilter.value === 'standard' ? 'standard' : 'strict';
@@ -3811,6 +3819,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     });
     els.aiForeignTranslation.addEventListener('change',()=>applyLiveSettings({aiForeignTranslation:els.aiForeignTranslation.checked===true}));
     els.useKws?.addEventListener('change',()=>{settingsEdited=true;config.useKws=els.useKws.checked!==false;syncKWSConnection();persistSettings().catch(console.warn);});
+    els.kwsModel?.addEventListener('change',()=>{settingsEdited=true;config.kwsModel=['ko','zh-en'].includes(els.kwsModel.value)?els.kwsModel.value:'en';syncKWSConnection();persistSettings().catch(console.warn);});
     els.kwsSilenceGate?.addEventListener('change',()=>{settingsEdited=true;config.kwsSilenceGate=els.kwsSilenceGate.checked!==false;syncKWSConnection();persistSettings().catch(console.warn);});
     els.audioCodec?.addEventListener('change',()=>{settingsEdited=true;config.audioCodec=els.audioCodec.value==='adpcm'?'adpcm':'pcm';syncKWSConnection();persistSettings().catch(console.warn);});
     els.hintWebSearch?.addEventListener('change',()=>{settingsEdited=true;config.hintWebSearch=els.hintWebSearch.checked;persistSettings().catch(console.warn);});

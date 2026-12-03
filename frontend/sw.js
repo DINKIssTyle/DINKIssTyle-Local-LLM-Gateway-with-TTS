@@ -59,7 +59,7 @@ const ASSETS = [
     '/vendor/fonts/noto-sans-kr-600.ttf',
     '/vendor/fonts/noto-sans-kr-700.ttf',
     '/vendor/fonts/jetbrains-mono-400-latin.woff2',
-    '/vendor/fonts/material-icons-round.woff2?v=5',
+    '/vendor/fonts/material-icons-round.woff2?v=6',
     '/vendor/fonts/KaTeX_Main-Regular.woff2',
     '/vendor/fonts/KaTeX_Main-Regular.woff',
     '/vendor/fonts/KaTeX_Main-Regular.ttf',

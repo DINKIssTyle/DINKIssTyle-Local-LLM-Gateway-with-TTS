@@ -617,6 +617,12 @@ async function throwIfReasoningRunawayRepetition(ctx) {
 }
 const SSEParser = window.DKSTStreamProtocol.SSEParser;
 
+function parseFiniteMs(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const num = Number(value);
+    return Number.isFinite(num) && num >= 0 ? num : null;
+}
+
 /**
  * StreamState: Maintains state for a single streaming response
  */
@@ -625,6 +631,8 @@ class StreamState {
         this.elementId = elementId;
         this.turnId = turnId;
         this.options = options;
+        this.requestStartedAt = Date.now();
+        this.processingFinalized = false;
 
         this.fullText = '';           
         this.reasoningBuffer = '';    
@@ -681,18 +689,23 @@ function handleChatEndEvent(json, ctx) {
     const payload = {
         result: json.result,
         elapsed_ms: json.elapsed_ms,
-        total_elapsed_ms: json.total_elapsed_ms
+        total_elapsed_ms: json.total_elapsed_ms,
+        processing_elapsed_ms: json.processing_elapsed_ms,
+        reasoning_elapsed_ms: json.reasoning_elapsed_ms
     };
 
     // Tool state extraction
     const toolState = extractToolStateFromPayload(payload);
     if (isMeaningfulToolState(toolState)) {
+        ctx.hadToolActivity = true;
         const card = ensureToolCard(ctx.elementId, toolState.toolName || 'Tool');
         if (card) card._history = Array.isArray(toolState.history) ? [...toolState.history] : [];
         setToolCardState(ctx.elementId, toolState.state || 'success', toolState.summary || '', toolState.args || null, toolState.toolName || '');
     }
 
-    // Reasoning extraction
+    // Reasoning extraction (do NOT overwrite already-finalized reasoning duration with null fallback)
+    const procMs = parseFiniteMs(payload.processing_elapsed_ms);
+    const reasonMs = parseFiniteMs(payload.reasoning_elapsed_ms);
     const reasoningText = extractReasoningContentFromPayload(payload);
     if (reasoningText) {
         const reasoningLoop = detectRunawayRepetition(reasoningText);
@@ -705,15 +718,30 @@ function handleChatEndEvent(json, ctx) {
             repetitionError.snippet = reasoningLoop.snippet;
             throw repetitionError;
         }
+        ctx.hadReasoning = true;
         AppState.session.replay.reasoningBuffers.set(ctx.elementId, reasoningText);
-        const duration = Number.isFinite(Number(payload.total_elapsed_ms || payload.elapsed_ms)) ? Number(payload.total_elapsed_ms || payload.elapsed_ms) : null;
-        showReasoningStatus(ctx.elementId, reasoningText, false, duration);
-        finalizeReasoningStatus(ctx.elementId, 'done', '', duration);
+        const existingCard = getAssistantMessageParts(ctx.elementId).reasoningHost?.querySelector('.reasoning-status');
+        const alreadyFinalized = existingCard?.dataset?.finalized === 'true';
+        if (!alreadyFinalized) {
+            showReasoningStatus(ctx.elementId, reasoningText, false, reasonMs);
+            finalizeReasoningStatus(ctx.elementId, 'done', reasoningText, reasonMs);
+        } else if (reasonMs !== null) {
+            finalizeReasoningStatus(ctx.elementId, 'done', reasoningText, reasonMs);
+        }
     }
 
     const finalText = extractFinalAssistantContentFromPayload(payload);
     if (finalText.trim()) {
         ctx.fullText = finalText;
+        ctx.hadAssistantContent = true;
+    }
+
+    if (!ctx.processingFinalized && (procMs !== null || ctx.hadAssistantContent)) {
+        ctx.processingFinalized = true;
+        finalizeActivityShell(ctx.elementId, {
+            durationMs: procMs !== null ? procMs : Math.max(0, Date.now() - ctx.requestStartedAt),
+            outcome: 'done'
+        });
     }
 }
 
@@ -779,8 +807,16 @@ function handleErrorEvent(json, ctx) {
 async function handleContentAddition(contentToAdd, speechToAdd, ctx) {
     hideProgressDock();
     ctx.fullText += contentToAdd;
-    if (stripHiddenAssistantProtocolText(ctx.fullText).trim()) {
+    const visibleAnswerText = stripHiddenAssistantProtocolText(ctx.fullText).trim();
+    if (visibleAnswerText) {
         ctx.hadAssistantContent = true;
+        if (!ctx.processingFinalized) {
+            ctx.processingFinalized = true;
+            finalizeActivityShell(ctx.elementId, {
+                durationMs: Math.max(0, Date.now() - ctx.requestStartedAt),
+                outcome: 'done'
+            });
+        }
     }
 
     // Loop detection
@@ -965,23 +1001,31 @@ async function handleStreamEvent(json, ctx) {
         const delta = json.choices[0].delta || {};
         const message = json.choices[0].message || {};
 
-        if (delta.reasoning_content) {
+        const reasoningDelta = delta.reasoning_content || delta.reasoning || '';
+        if (reasoningDelta) {
             ctx.hadReasoning = true;
             if (!ctx.currentlyReasoning) {
                 ctx.reasoningBuffer += '<think>';
                 ctx.currentlyReasoning = true;
                 ctx.reasoningSource = 'field';
+                if (ctx.processingFinalized) {
+                    ctx.processingFinalized = false;
+                    startActivityShell(elementId, { phase: 'thinking' });
+                } else {
+                    updateActivityShell(elementId, { phase: 'thinking' });
+                }
                 showReasoningStatus(elementId, '...');
             }
             if (ctx.reasoningSource !== 'sse') {
-                ctx.reasoningBuffer += delta.reasoning_content;
+                ctx.reasoningSource = 'field';
+                ctx.reasoningBuffer += reasoningDelta;
                 await throwIfReasoningRunawayRepetition(ctx);
                 showReasoningStatus(elementId, ctx.reasoningBuffer);
             }
         }
 
         const part = delta.content || message.content || '';
-        if (part && ctx.currentlyReasoning && !delta.reasoning_content) {
+        if (part && ctx.currentlyReasoning && !reasoningDelta) {
             ctx.reasoningBuffer += '</think>\n';
             ctx.currentlyReasoning = false;
             ctx.reasoningSource = null;
@@ -1006,12 +1050,34 @@ async function handleStreamEvent(json, ctx) {
         contentToAdd = json.content;
         if (!ctx.currentlyReasoning) speechToAdd = json.content;
     }
+    else if (eventType === 'generation.first_token') {
+        const procMs = parseFiniteMs(json.processing_elapsed_ms);
+        const reasonMs = parseFiniteMs(json.reasoning_elapsed_ms);
+        if (json.phase === 'answering') {
+            ctx.processingFinalized = true;
+            finalizeActivityShell(elementId, {
+                durationMs: procMs !== null ? procMs : Math.max(0, Date.now() - ctx.requestStartedAt),
+                outcome: 'done'
+            });
+            if (ctx.hadReasoning && reasonMs !== null) {
+                finalizeReasoningStatus(elementId, 'done', '', reasonMs);
+            }
+        } else if (procMs !== null) {
+            updateActivityShell(elementId, { elapsedMs: procMs });
+        }
+    }
     else if (eventType === 'reasoning.start') {
         ctx.hadReasoning = true;
         if (!ctx.currentlyReasoning) { ctx.reasoningBuffer += '<think>'; ctx.currentlyReasoning = true; }
-        ctx.reasoningSource = 'sse';
-        const startElapsed = Number.isFinite(Number(json.total_elapsed_ms || json.elapsed_ms)) ? Number(json.total_elapsed_ms || json.elapsed_ms) : null;
-        showReasoningStatus(elementId, '...', false, startElapsed);
+        const procMs = parseFiniteMs(json.processing_elapsed_ms ?? json.total_elapsed_ms);
+        const reasonMs = parseFiniteMs(json.reasoning_elapsed_ms ?? json.elapsed_ms);
+        if (ctx.processingFinalized) {
+            ctx.processingFinalized = false;
+            startActivityShell(elementId, { phase: 'thinking', elapsedMs: procMs });
+        } else {
+            updateActivityShell(elementId, { phase: 'thinking', elapsedMs: procMs });
+        }
+        showReasoningStatus(elementId, '...', false, reasonMs);
     }
     else if (eventType === 'reasoning.delta' && json.content) {
         ctx.hadReasoning = true;
@@ -1019,18 +1085,22 @@ async function handleStreamEvent(json, ctx) {
         await throwIfReasoningRunawayRepetition(ctx);
         ctx.currentlyReasoning = true;
         ctx.reasoningSource = 'sse';
-        const elapsedMs = Number.isFinite(Number(json.total_elapsed_ms || json.elapsed_ms)) ? Number(json.total_elapsed_ms || json.elapsed_ms) : null;
+        const procMs = parseFiniteMs(json.processing_elapsed_ms ?? json.total_elapsed_ms);
+        const reasonMs = parseFiniteMs(json.reasoning_elapsed_ms ?? json.elapsed_ms);
+        updateActivityShell(elementId, { phase: 'thinking', elapsedMs: procMs });
         AppState.session.replay.reasoningBuffers.set(elementId, ctx.reasoningBuffer);
-        showReasoningStatus(elementId, ctx.reasoningBuffer, false, elapsedMs);
+        showReasoningStatus(elementId, ctx.reasoningBuffer, false, reasonMs);
     }
     else if (eventType === 'reasoning.end') {
         ctx.hadReasoning = true;
         ctx.reasoningBuffer += '</think>\n';
         ctx.currentlyReasoning = false;
-        const elapsedMs = Number.isFinite(Number(json.total_elapsed_ms || json.elapsed_ms)) ? Number(json.total_elapsed_ms || json.elapsed_ms) : null;
+        const procMs = parseFiniteMs(json.processing_elapsed_ms ?? json.total_elapsed_ms);
+        const reasonMs = parseFiniteMs(json.reasoning_elapsed_ms ?? json.elapsed_ms);
+        updateActivityShell(elementId, { elapsedMs: procMs });
         ctx.reasoningSource = null;
         AppState.session.replay.reasoningBuffers.set(elementId, ctx.reasoningBuffer);
-        finalizeReasoningStatus(elementId, 'done', ctx.reasoningBuffer, elapsedMs);
+        finalizeReasoningStatus(elementId, 'done', ctx.reasoningBuffer, reasonMs);
     }
     else if (eventType === 'skill.applied') {
         renderAppliedSkills(elementId, json.skills);
@@ -1046,7 +1116,20 @@ async function handleStreamEvent(json, ctx) {
             arguments: json.arguments || null,
             reason: json.reason || ''
         });
+        const procMs = parseFiniteMs(json.processing_elapsed_ms ?? json.total_elapsed_ms);
         if (eventType === 'tool_call.start') {
+            if (ctx.fullText) {
+                ctx.fullText = '';
+                ctx.hadAssistantContent = false;
+                AppState.session.replay.messageBuffers.set(elementId, '');
+                updateMessageContent(elementId, '');
+            }
+            if (ctx.processingFinalized) {
+                ctx.processingFinalized = false;
+                startActivityShell(elementId, { phase: 'working', elapsedMs: procMs });
+            } else {
+                updateActivityShell(elementId, { phase: 'working', elapsedMs: procMs });
+            }
             ctx.lastToolCallHtml = json.tool || 'Tool';
             setToolCardState(elementId, 'running', '', null, json.tool || 'Tool');
             if (ctx.useStreamingTTS && ctx.speechBuffer.trim()) {
@@ -1055,9 +1138,11 @@ async function handleStreamEvent(json, ctx) {
                 ctx.speechResetForTool = true;
             }
         } else if (eventType === 'tool_call.name') {
+            updateActivityShell(elementId, { phase: 'working', elapsedMs: procMs });
             ctx.lastToolCallHtml = json.tool_name || json.tool || ctx.lastToolCallHtml || 'Tool';
             setToolCardState(elementId, 'running', '', null, ctx.lastToolCallHtml);
         } else if (eventType === 'tool_call.arguments') {
+            updateActivityShell(elementId, { phase: 'working', elapsedMs: procMs });
             setToolCardState(elementId, 'running', '', json.arguments, json.tool || 'Tool', json.recovered === true);
         } else if (eventType === 'tool_call.success') {
             if ((json.tool || ctx.lastToolCallHtml) === 'create_user_skill') {
@@ -1065,8 +1150,10 @@ async function handleStreamEvent(json, ctx) {
             }
             appendToolEvidenceHistory(elementId, json.evidence);
             setToolCardState(elementId, 'success', getWebEvidenceSummary(elementId) || t('tool.executionFinished'));
+            syncActivityShellExpandability(elementId);
         } else if (eventType === 'tool_call.failure') {
             setToolCardState(elementId, 'failure', json.reason || t('tool.unknownError'));
+            syncActivityShellExpandability(elementId);
         }
     }
     else if (eventType === 'chat.end') { handleChatEndEvent(json, ctx); }
@@ -1086,6 +1173,22 @@ async function handleStreamEvent(json, ctx) {
 function applyServerCompletion(payload, ctx) {
     ctx.serverCompleted = true;
     ctx.lastServerCompletion = payload;
+    const procMs = parseFiniteMs(payload.processing_elapsed_ms ?? payload.total_elapsed_ms);
+    const reasonMs = parseFiniteMs(payload.reasoning_elapsed_ms);
+    if (!ctx.processingFinalized) {
+        ctx.processingFinalized = true;
+        finalizeActivityShell(ctx.elementId, {
+            durationMs: procMs !== null ? procMs : Math.max(0, Date.now() - ctx.requestStartedAt),
+            outcome: 'done'
+        });
+    }
+    const existingReasoningCard = getAssistantMessageParts(ctx.elementId).reasoningHost?.querySelector('.reasoning-status');
+    if ((ctx.hadReasoning || existingReasoningCard) && !config.hideThink) {
+        const alreadyFinalized = existingReasoningCard?.dataset?.finalized === 'true';
+        if (!alreadyFinalized || reasonMs !== null) {
+            finalizeReasoningStatus(ctx.elementId, 'done', '', reasonMs);
+        }
+    }
     if (typeof payload.final_assistant_content !== 'string') return;
     // This snapshot is authoritative, including an intentionally empty answer.
     ctx.fullText = payload.final_assistant_content;
@@ -1137,6 +1240,19 @@ function finalizeStream(ctx, upstreamError = null) {
     }
 
     const historyContent = sanitizeAssistantRenderText(ctx.fullText).trim();
+    if (ctx.streamAborted && !historyContent && !ctx.hadReasoning && !ctx.hadToolActivity) {
+        const shell = getAssistantMessageParts(ctx.elementId).activityShell;
+        if (shell) {
+            shell.hidden = true;
+            shell.classList.remove('is-live');
+        }
+    } else if (!ctx.processingFinalized && !ctx.streamDetached && !ctx.streamRestartRequested) {
+        ctx.processingFinalized = true;
+        finalizeActivityShell(ctx.elementId, {
+            durationMs: Math.max(0, Date.now() - ctx.requestStartedAt),
+            outcome: ctx.finalizeError ? 'failed' : (ctx.streamAborted ? 'stopped' : 'done')
+        });
+    }
     const ownershipReserved = AppState.session.localStreamOwnershipReleased;
     const hasFinalizationFailure = !!ctx.finalizeError;
 
@@ -1298,11 +1414,13 @@ function normalizeSessionTurnSnapshot(turn = {}) {
         status: String(raw.status || '').trim(),
         user_content: String(raw.user_content || '').trim(),
         assistant_content: String(raw.assistant_content || ''),
+        processing_duration_ms: Number(raw.processing_duration_ms || reasoningRaw.processing_duration_ms || 0),
         task: raw.task && typeof raw.task === 'object' ? raw.task : null,
         reasoning: {
             state: String(reasoningRaw.state || '').trim(),
             content: String(reasoningRaw.content || raw.reasoning_content || ''),
             duration_ms: Number(reasoningRaw.duration_ms || raw.reasoning_duration_ms || 0),
+            processing_duration_ms: Number(reasoningRaw.processing_duration_ms || raw.processing_duration_ms || 0),
             accumulated_ms: Number(reasoningRaw.accumulated_ms || raw.reasoning_accumulated_ms || 0),
             current_phase_ms: Number(reasoningRaw.current_phase_ms || raw.reasoning_current_phase_ms || 0)
         },
@@ -1331,6 +1449,7 @@ function buildLegacySessionViewsFromTurns(turns = []) {
             turn_id: normalized.turn_id,
             user_content: normalized.user_content,
             assistant_content: normalized.assistant_content,
+            processing_duration_ms: normalized.processing_duration_ms,
             reasoning_content: normalized.reasoning.content,
             reasoning_duration_ms: normalized.reasoning.duration_ms,
             reasoning_accumulated_ms: normalized.reasoning.accumulated_ms,
@@ -1362,6 +1481,7 @@ function getSessionSnapshotTurns(sessionUISnapshot = {}) {
             turn_id: turnId,
             user_content: item?.user_content || '',
             assistant_content: item?.assistant_content || '',
+            processing_duration_ms: item?.processing_duration_ms || 0,
             reasoning_content: item?.reasoning_content || '',
             reasoning_duration_ms: item?.reasoning_duration_ms || 0,
             reasoning_accumulated_ms: item?.reasoning_accumulated_ms || 0,
@@ -4158,6 +4278,7 @@ function hydrateChatSessionUISnapshot(sessionSnapshot = null) {
         let assistantText = String(item?.assistant_content || '');
         let reasoningText = String(item?.reasoning?.content || '');
         let reasoningDuration = getSnapshotReasoningDuration(item);
+        const processingDuration = getSnapshotProcessingDuration(item);
         const snapshotToolState = item.tool || sessionUISnapshot.tool_cards?.[turnId] || null;
 
         // Fallback: If no reasoning_content is explicitly defined but <think> exists in the text
@@ -4208,7 +4329,10 @@ function hydrateChatSessionUISnapshot(sessionSnapshot = null) {
                 card.dataset.collapsed = 'true';
                 card.dataset.userExpanded = 'false';
                 card.classList.add('collapsed');
+                card.dataset.finalized = 'true';
                 card.dataset.durationMs = String(Math.max(0, reasoningDuration));
+                card.dataset.baseElapsedMs = String(Math.max(0, reasoningDuration));
+                card.dataset.baseSyncedAt = String(Date.now());
                 card.dataset.accumulatedDurationMs = String(Math.max(0, reasoningDuration));
                 if (titleEl) {
                     titleEl.classList.remove('is-live');
@@ -4231,6 +4355,9 @@ function hydrateChatSessionUISnapshot(sessionSnapshot = null) {
                 const historyEl = card.querySelector('.tool-card-history');
                 renderToolHistory(card, historyEl, snapshotToolState.state);
             }
+        }
+        if (processingDuration > 0 || reasoningText || isMeaningfulToolState(snapshotToolState) || item.skills.length > 0) {
+            finalizeActivityShell(assistantId, { durationMs: Math.max(0, processingDuration), outcome: 'done', force: true });
         }
         AppState.session.replay.messageBuffers.set(assistantId, assistantText);
         finalizeMessageContent(assistantId, assistantText);
@@ -4593,12 +4720,23 @@ function applyCurrentChatSessionEvent(entry) {
             if (isPassiveRunning) {
                 syncPassiveGenerationUI(AppState.session.currentCache, payload.phase || 'queued');
             }
+            if (!isLocalActiveTurn && AppState.session.replay.currentAssistantId) {
+                startActivityShell(AppState.session.replay.currentAssistantId, { phase: 'thinking' });
+            }
             break;
-        case 'generation.first_token':
+        case 'generation.first_token': {
             if (isPassiveRunning) {
                 syncPassiveGenerationUI(AppState.session.currentCache, payload.phase || 'answering');
             }
+            const firstTokenAssistantId = isLocalActiveTurn ? AppState.chat.activeLocalAssistantId : AppState.session.replay.currentAssistantId;
+            if (firstTokenAssistantId && payload.phase === 'answering') {
+                const procMs = parseFiniteMs(payload.processing_elapsed_ms);
+                if (procMs !== null) {
+                    finalizeActivityShell(firstTokenAssistantId, { durationMs: procMs, outcome: 'done' });
+                }
+            }
             break;
+        }
         case 'generation.phase':
             if (isPassiveRunning) {
                 syncPassiveGenerationUI(AppState.session.currentCache, payload.phase || '');
@@ -4705,20 +4843,23 @@ function applyCurrentChatSessionEvent(entry) {
             }
             {
                 const reasoningAssistantId = isLocalActiveTurn ? AppState.chat.activeLocalAssistantId : AppState.session.replay.currentAssistantId;
+                const procMs = parseFiniteMs(payload.processing_elapsed_ms ?? payload.total_elapsed_ms);
+                const reasonMs = parseFiniteMs(payload.reasoning_elapsed_ms ?? payload.elapsed_ms);
                 if (reasoningAssistantId) {
                     if (!AppState.session.replay.reasoningBuffers.has(reasoningAssistantId)) {
                         AppState.session.replay.reasoningBuffers.set(reasoningAssistantId, '');
                     }
+                    if (!isLocalActiveTurn) {
+                        startActivityShell(reasoningAssistantId, { phase: 'thinking', elapsedMs: procMs });
+                    } else if (procMs !== null) {
+                        updateActivityShell(reasoningAssistantId, { phase: 'thinking', elapsedMs: procMs });
+                    }
+                    if (payload.started_at) {
+                        setReasoningCardStartedAt(reasoningAssistantId, payload.started_at);
+                    }
+                    showReasoningStatus(reasoningAssistantId, '...', false, reasonMs);
                 }
             }
-            if (payload.started_at) {
-                setReasoningCardStartedAt(isLocalActiveTurn ? AppState.chat.activeLocalAssistantId : AppState.session.replay.currentAssistantId, payload.started_at);
-            }
-            if (isLocalActiveTurn) {
-                if (AppState.chat.activeLocalAssistantId) showReasoningStatus(AppState.chat.activeLocalAssistantId, '...');
-                break;
-            }
-            if (AppState.session.replay.currentAssistantId) showReasoningStatus(AppState.session.replay.currentAssistantId, '...');
             break;
         case 'reasoning.delta':
             if (!isLocalActiveTurn && !AppState.session.replay.currentAssistantId && (entryTurnId || AppState.session.replay.currentTurnId)) {
@@ -4729,53 +4870,27 @@ function applyCurrentChatSessionEvent(entry) {
             {
                 const reasoningAssistantId = isLocalActiveTurn ? AppState.chat.activeLocalAssistantId : AppState.session.replay.currentAssistantId;
                 const reasoningText = payload.content || payload.reasoning_content || payload.text || payload.delta?.content || '';
-                const elapsedMs = Number.isFinite(Number(payload.total_elapsed_ms))
-                    ? Number(payload.total_elapsed_ms)
-                    : (Number.isFinite(Number(payload.elapsed_ms)) ? Number(payload.elapsed_ms) : null);
+                const procMs = parseFiniteMs(payload.processing_elapsed_ms ?? payload.total_elapsed_ms);
+                const reasonMs = parseFiniteMs(payload.reasoning_elapsed_ms ?? payload.elapsed_ms);
                 if (reasoningAssistantId) {
                     const prevReasoning = AppState.session.replay.reasoningBuffers.get(reasoningAssistantId) || '';
                     const nextReasoning = appendStreamDelta(prevReasoning, reasoningText);
                     AppState.session.replay.reasoningBuffers.set(reasoningAssistantId, nextReasoning);
-                    if (isLocalActiveTurn) {
-                        showReasoningStatus(reasoningAssistantId, nextReasoning || '...', false, elapsedMs);
-                        break;
-                    }
-                    showReasoningStatus(reasoningAssistantId, nextReasoning || '...', false, elapsedMs);
-                    break;
-                }
-                if (isLocalActiveTurn) {
-                    if (AppState.chat.activeLocalAssistantId) showReasoningStatus(AppState.chat.activeLocalAssistantId, reasoningText || '...', false, elapsedMs);
-                    break;
-                }
-                if (AppState.session.replay.currentAssistantId) showReasoningStatus(AppState.session.replay.currentAssistantId, reasoningText || '...', false, elapsedMs);
-                break;
-            }
-        case 'reasoning.end':
-            if (isLocalActiveTurn) {
-                if (AppState.chat.activeLocalAssistantId) {
-                    const reasoningEndDuration = Number.isFinite(Number(payload.total_elapsed_ms || payload.elapsed_ms))
-                        ? Number(payload.total_elapsed_ms || payload.elapsed_ms) : null;
-                    finalizeReasoningStatus(
-                        AppState.chat.activeLocalAssistantId,
-                        'done',
-                        '',
-                        reasoningEndDuration
-                    );
+                    updateActivityShell(reasoningAssistantId, { phase: 'thinking', elapsedMs: procMs });
+                    showReasoningStatus(reasoningAssistantId, nextReasoning || '...', false, reasonMs);
                 }
                 break;
             }
-            if (AppState.session.replay.currentAssistantId) {
-                const duration = Number.isFinite(Number(payload.total_elapsed_ms || payload.elapsed_ms))
-                    ? Number(payload.total_elapsed_ms || payload.elapsed_ms)
-                    : null;
-                finalizeReasoningStatus(
-                    AppState.session.replay.currentAssistantId,
-                    'done',
-                    '',
-                    duration
-                );
+        case 'reasoning.end': {
+            const reasoningAssistantId = isLocalActiveTurn ? AppState.chat.activeLocalAssistantId : AppState.session.replay.currentAssistantId;
+            if (reasoningAssistantId) {
+                const procMs = parseFiniteMs(payload.processing_elapsed_ms ?? payload.total_elapsed_ms);
+                const reasonMs = parseFiniteMs(payload.reasoning_elapsed_ms ?? payload.elapsed_ms);
+                updateActivityShell(reasoningAssistantId, { elapsedMs: procMs });
+                finalizeReasoningStatus(reasoningAssistantId, 'done', '', reasonMs);
             }
             break;
+        }
         case 'skill.applied': {
             let skillAssistantId = '';
             if (isLocalActiveTurn) {
@@ -4797,10 +4912,22 @@ function applyCurrentChatSessionEvent(entry) {
                 AppState.session.replay.currentAssistantId = ensureServerReplayAssistant(nextTurnId, sessionId, entry.EventSeq);
             }
             if (isLocalActiveTurn) {
-                if (AppState.chat.activeLocalAssistantId) setToolCardState(AppState.chat.activeLocalAssistantId, 'running', '', null, payload.tool || '');
+                if (AppState.chat.activeLocalAssistantId) {
+                    if (AppState.session.replay.messageBuffers.get(AppState.chat.activeLocalAssistantId)) {
+                        AppState.session.replay.messageBuffers.set(AppState.chat.activeLocalAssistantId, '');
+                        updateMessageContent(AppState.chat.activeLocalAssistantId, '');
+                    }
+                    setToolCardState(AppState.chat.activeLocalAssistantId, 'running', '', null, payload.tool || '');
+                }
                 break;
             }
-            if (AppState.session.replay.currentAssistantId) setToolCardState(AppState.session.replay.currentAssistantId, 'running', '', null, payload.tool || '');
+            if (AppState.session.replay.currentAssistantId) {
+                if (AppState.session.replay.messageBuffers.get(AppState.session.replay.currentAssistantId)) {
+                    AppState.session.replay.messageBuffers.set(AppState.session.replay.currentAssistantId, '');
+                    updateMessageContent(AppState.session.replay.currentAssistantId, '');
+                }
+                setToolCardState(AppState.session.replay.currentAssistantId, 'running', '', null, payload.tool || '');
+            }
             break;
         case 'tool_call.arguments':
             if (!isLocalActiveTurn && !AppState.session.replay.currentAssistantId && (entryTurnId || AppState.session.replay.currentTurnId)) {
@@ -4873,41 +5000,44 @@ function applyCurrentChatSessionEvent(entry) {
             clearComposerBackgroundTask('passive-server-chat');
             syncGlobalLLMComposerUI();
             if (isLocalActiveTurn) {
-                if (AppState.chat.activeLocalAssistantId) {
+                const localId = AppState.chat.activeLocalAssistantId;
+                const procMs = parseFiniteMs(payload.processing_elapsed_ms ?? payload.total_elapsed_ms);
+                const reasonMs = parseFiniteMs(payload.reasoning_elapsed_ms);
+                if (localId) {
                     const payloadToolState = extractToolStateFromPayload(payload);
                     if (isMeaningfulToolState(payloadToolState)) {
-                        const card = ensureToolCard(AppState.chat.activeLocalAssistantId, payloadToolState.toolName || 'Tool');
+                        const card = ensureToolCard(localId, payloadToolState.toolName || 'Tool');
                         if (card) {
                             card._history = Array.isArray(payloadToolState.history) ? [...payloadToolState.history] : [];
                         }
-                        setToolCardState(AppState.chat.activeLocalAssistantId, payloadToolState.state || 'success', payloadToolState.summary || '', payloadToolState.args || null, payloadToolState.toolName || '');
+                        setToolCardState(localId, payloadToolState.state || 'success', payloadToolState.summary || '', payloadToolState.args || null, payloadToolState.toolName || '');
                     }
                     const payloadReasoningText = extractReasoningContentFromPayload(payload);
-                    if (payloadReasoningText && !AppState.session.replay.reasoningBuffers.get(AppState.chat.activeLocalAssistantId)) {
-                        AppState.session.replay.reasoningBuffers.set(AppState.chat.activeLocalAssistantId, payloadReasoningText);
-                        showReasoningStatus(AppState.chat.activeLocalAssistantId, payloadReasoningText, false, Number(payload.total_elapsed_ms || payload.elapsed_ms || 0) || null);
+                    if (payloadReasoningText && !AppState.session.replay.reasoningBuffers.get(localId)) {
+                        AppState.session.replay.reasoningBuffers.set(localId, payloadReasoningText);
+                        showReasoningStatus(localId, payloadReasoningText, false, reasonMs);
                     }
-                }
-                const duration = Number.isFinite(Number(payload.total_elapsed_ms || payload.elapsed_ms))
-                    ? Number(payload.total_elapsed_ms || payload.elapsed_ms)
-                    : null;
-                if (AppState.chat.activeLocalAssistantId && !AppState.session.replay.reasoningBuffers.has(AppState.chat.activeLocalAssistantId) && duration !== null) {
-                    finalizeReasoningStatus(AppState.chat.activeLocalAssistantId, 'done', '', duration);
-                } else if (AppState.chat.activeLocalAssistantId && AppState.session.replay.reasoningBuffers.has(AppState.chat.activeLocalAssistantId)) {
-                    finalizeReasoningStatus(AppState.chat.activeLocalAssistantId, 'done', '', duration);
-                }
-                if (AppState.chat.activeLocalAssistantId) {
+                    const existingReasoningCard = getAssistantMessageParts(localId).reasoningHost?.querySelector('.reasoning-status');
+                    if (AppState.session.replay.reasoningBuffers.has(localId) || existingReasoningCard) {
+                        const alreadyFinalized = existingReasoningCard?.dataset?.finalized === 'true';
+                        if (!alreadyFinalized || reasonMs !== null) {
+                            finalizeReasoningStatus(localId, 'done', '', reasonMs);
+                        }
+                    }
+                    if (procMs !== null || getAssistantMessageParts(localId).activityShell?.classList.contains('is-live')) {
+                        finalizeActivityShell(localId, { durationMs: procMs, outcome: 'done' });
+                    }
                     const payloadFinalText = extractFinalAssistantContentFromPayload(payload);
-                    const finalText = payloadFinalText || (AppState.session.replay.messageBuffers.get(AppState.chat.activeLocalAssistantId) || '');
+                    const finalText = payloadFinalText || (AppState.session.replay.messageBuffers.get(localId) || '');
                     if (payloadFinalText) {
-                        AppState.session.replay.messageBuffers.set(AppState.chat.activeLocalAssistantId, payloadFinalText);
+                        AppState.session.replay.messageBuffers.set(localId, payloadFinalText);
                     }
                     const followLatest = !!payloadFinalText && getStreamingScrollMode() !== 'label-top';
                     const wasNearBottom = followLatest && isChatNearBottom();
-                    finalizeMessageContent(AppState.chat.activeLocalAssistantId, finalText);
+                    finalizeMessageContent(localId, finalText);
                     if (followLatest) scrollToBottom(wasNearBottom);
-                    finalizeAssistantStatusCards(AppState.chat.activeLocalAssistantId, 'done');
-                    setAssistantActionBarReady(AppState.chat.activeLocalAssistantId);
+                    finalizeAssistantStatusCards(localId, 'done');
+                    setAssistantActionBarReady(localId);
                     if (finalText) {
                         upsertChatMessageState({
                             role: 'assistant',
@@ -4931,33 +5061,41 @@ function applyCurrentChatSessionEvent(entry) {
                 AppState.session.replay.currentAssistantId = ensureServerReplayAssistant(resolvedTurnId, sessionId, entry.EventSeq);
             }
             if (AppState.session.replay.currentAssistantId) {
+                const replayId = AppState.session.replay.currentAssistantId;
+                const procMs = parseFiniteMs(payload.processing_elapsed_ms ?? payload.total_elapsed_ms);
+                const reasonMs = parseFiniteMs(payload.reasoning_elapsed_ms);
                 const payloadToolState = extractToolStateFromPayload(payload);
                 if (isMeaningfulToolState(payloadToolState)) {
-                    const card = ensureToolCard(AppState.session.replay.currentAssistantId, payloadToolState.toolName || 'Tool');
+                    const card = ensureToolCard(replayId, payloadToolState.toolName || 'Tool');
                     if (card) {
                         card._history = Array.isArray(payloadToolState.history) ? [...payloadToolState.history] : [];
                     }
-                    setToolCardState(AppState.session.replay.currentAssistantId, payloadToolState.state || 'success', payloadToolState.summary || '', payloadToolState.args || null, payloadToolState.toolName || '');
+                    setToolCardState(replayId, payloadToolState.state || 'success', payloadToolState.summary || '', payloadToolState.args || null, payloadToolState.toolName || '');
                 }
                 const payloadReasoningText = extractReasoningContentFromPayload(payload);
-                if (payloadReasoningText && !AppState.session.replay.reasoningBuffers.get(AppState.session.replay.currentAssistantId)) {
-                    AppState.session.replay.reasoningBuffers.set(AppState.session.replay.currentAssistantId, payloadReasoningText);
-                    showReasoningStatus(AppState.session.replay.currentAssistantId, payloadReasoningText, false, Number(payload.total_elapsed_ms || payload.elapsed_ms || 0) || null);
+                if (payloadReasoningText && !AppState.session.replay.reasoningBuffers.get(replayId)) {
+                    AppState.session.replay.reasoningBuffers.set(replayId, payloadReasoningText);
+                    showReasoningStatus(replayId, payloadReasoningText, false, reasonMs);
                 }
-                if (!AppState.session.replay.reasoningBuffers.has(AppState.session.replay.currentAssistantId) && Number.isFinite(Number(payload.total_elapsed_ms || payload.elapsed_ms))) {
-                    finalizeReasoningStatus(AppState.session.replay.currentAssistantId, 'done', '', Number(payload.total_elapsed_ms || payload.elapsed_ms));
-                } else if (AppState.session.replay.reasoningBuffers.has(AppState.session.replay.currentAssistantId)) {
-                    finalizeReasoningStatus(AppState.session.replay.currentAssistantId, 'done', '', Number(payload.total_elapsed_ms || payload.elapsed_ms || 0) || null);
+                const existingReasoningCard = getAssistantMessageParts(replayId).reasoningHost?.querySelector('.reasoning-status');
+                if (AppState.session.replay.reasoningBuffers.has(replayId) || existingReasoningCard) {
+                    const alreadyFinalized = existingReasoningCard?.dataset?.finalized === 'true';
+                    if (!alreadyFinalized || reasonMs !== null) {
+                        finalizeReasoningStatus(replayId, 'done', '', reasonMs);
+                    }
+                }
+                if (procMs !== null || getAssistantMessageParts(replayId).activityShell?.classList.contains('is-live')) {
+                    finalizeActivityShell(replayId, { durationMs: procMs, outcome: 'done' });
                 }
                 const payloadFinalText = extractFinalAssistantContentFromPayload(payload);
-                const finalText = payloadFinalText || (AppState.session.replay.messageBuffers.get(AppState.session.replay.currentAssistantId) || '');
+                const finalText = payloadFinalText || (AppState.session.replay.messageBuffers.get(replayId) || '');
                 const wasNearBottom = !!payloadFinalText && getStreamingScrollMode() !== 'label-top' && isChatNearBottom();
                 if (payloadFinalText) {
-                    AppState.session.replay.messageBuffers.set(AppState.session.replay.currentAssistantId, payloadFinalText);
+                    AppState.session.replay.messageBuffers.set(replayId, payloadFinalText);
                 }
-                finalizeMessageContent(AppState.session.replay.currentAssistantId, finalText);
-                finalizeAssistantStatusCards(AppState.session.replay.currentAssistantId, 'done');
-                setAssistantActionBarReady(AppState.session.replay.currentAssistantId);
+                finalizeMessageContent(replayId, finalText);
+                finalizeAssistantStatusCards(replayId, 'done');
+                setAssistantActionBarReady(replayId);
                 if (finalText) {
                     upsertChatMessageState({
                         role: 'assistant',
@@ -4965,7 +5103,7 @@ function applyCurrentChatSessionEvent(entry) {
                         turnId: AppState.session.replay.currentTurnId || entryTurnId
                     });
                 }
-                cleanupAssistantMessagesForTurn(AppState.session.replay.currentTurnId || entryTurnId, AppState.session.replay.currentAssistantId);
+                cleanupAssistantMessagesForTurn(AppState.session.replay.currentTurnId || entryTurnId, replayId);
                 if (getStreamingScrollMode() !== 'label-top') {
                     holdAutoScrollAtBottom(900);
                     scrollToBottom(wasNearBottom || isChatNearBottom());
@@ -5174,6 +5312,7 @@ function hydrateChatSessionEventsSnapshot(items, sessionSnapshot = null) {
     const reasoningTextById = new Map();
     const reasoningStartedAtById = new Map();
     const reasoningDurationById = new Map();
+    const processingDurationById = new Map();
     const appliedSkillsById = new Map();
     const toolStateById = new Map();
     const assistantOrder = [];
@@ -5250,12 +5389,52 @@ function hydrateChatSessionEventsSnapshot(items, sessionSnapshot = null) {
                 }
                 break;
             }
+            case 'generation.first_token': {
+                if (!currentAssistantId && currentTurnId) {
+                    currentAssistantId = ensureAssistantId(currentTurnId, entry.EventSeq);
+                }
+                if (currentAssistantId && payload.phase === 'answering') {
+                    const procMs = parseFiniteMs(payload.processing_elapsed_ms);
+                    if (procMs !== null) {
+                        processingDurationById.set(currentAssistantId, procMs);
+                    }
+                    const reasonMs = parseFiniteMs(payload.reasoning_elapsed_ms);
+                    if (reasonMs !== null && reasonMs > 0) {
+                        reasoningDurationById.set(currentAssistantId, reasonMs);
+                    }
+                }
+                break;
+            }
             case 'reasoning.end': {
                 if (!currentAssistantId && currentTurnId) {
                     currentAssistantId = ensureAssistantId(currentTurnId, entry.EventSeq);
                 }
-                if (currentAssistantId && Number.isFinite(Number(payload.total_elapsed_ms || payload.elapsed_ms))) {
-                    reasoningDurationById.set(currentAssistantId, Number(payload.total_elapsed_ms || payload.elapsed_ms));
+                if (currentAssistantId) {
+                    const reasonMs = parseFiniteMs(payload.reasoning_elapsed_ms ?? payload.elapsed_ms);
+                    if (reasonMs !== null) {
+                        reasoningDurationById.set(currentAssistantId, reasonMs);
+                    }
+                    const procMs = parseFiniteMs(payload.processing_elapsed_ms ?? payload.total_elapsed_ms);
+                    if (procMs !== null && !processingDurationById.has(currentAssistantId)) {
+                        processingDurationById.set(currentAssistantId, procMs);
+                    }
+                }
+                break;
+            }
+            case 'chat.end':
+            case 'request.complete': {
+                if (!currentAssistantId && currentTurnId) {
+                    currentAssistantId = ensureAssistantId(currentTurnId, entry.EventSeq);
+                }
+                if (currentAssistantId) {
+                    const procMs = parseFiniteMs(payload.processing_elapsed_ms ?? payload.total_elapsed_ms);
+                    if (procMs !== null && !processingDurationById.has(currentAssistantId)) {
+                        processingDurationById.set(currentAssistantId, procMs);
+                    }
+                    const reasonMs = parseFiniteMs(payload.reasoning_elapsed_ms);
+                    if (reasonMs !== null && reasonMs > 0 && !reasoningDurationById.has(currentAssistantId)) {
+                        reasoningDurationById.set(currentAssistantId, reasonMs);
+                    }
                 }
                 break;
             }
@@ -5387,6 +5566,13 @@ function hydrateChatSessionEventsSnapshot(items, sessionSnapshot = null) {
                 const historyEl = card.querySelector('.tool-card-history');
                 renderToolHistory(card, historyEl, mergedToolState.state);
             }
+        }
+
+        const processingDuration = processingDurationById.get(assistantId)
+            || reasoningDurationById.get(assistantId)
+            || 0;
+        if (processingDuration > 0 || reasoningText || isMeaningfulToolState(mergedToolState) || appliedSkills.length > 0) {
+            finalizeActivityShell(assistantId, { durationMs: Math.max(0, processingDuration), outcome: 'done', force: true });
         }
 
         AppState.session.replay.messageBuffers.set(assistantId, assistantText);
@@ -7131,6 +7317,7 @@ async function processStream(response, elementId, turnId = '', streamOptions = {
     const reader = response.body.getReader();
     const parser = new SSEParser({ parseErrorMessage: t('status.unexpectedStop') });
     const ctx = new StreamState(elementId, turnId, streamOptions);
+    startActivityShell(elementId, { startedAt: ctx.requestStartedAt, phase: 'thinking', reset: true });
     let streamError = null;
 
     try {
@@ -7309,8 +7496,16 @@ function createMessageElement(msg) {
             <div class="message-inner">
                 <div class="message-label">Assistant</div>
                 <div class="assistant-sections">
-                    <div class="assistant-reasoning"></div>
-                    <div class="assistant-tools"></div>
+                    <section class="assistant-activity-shell collapsed is-empty" hidden data-collapsed="true" data-user-expanded="false">
+                        <button type="button" class="activity-shell-header" onclick="toggleActivityShell(this)" aria-expanded="false" aria-disabled="true" tabindex="-1">
+                            <span class="activity-shell-label"></span>
+                            <span class="activity-shell-chevron material-icons-round" aria-hidden="true">expand_more</span>
+                        </button>
+                        <div class="activity-timeline">
+                            <div class="assistant-tools"></div>
+                            <div class="assistant-reasoning"></div>
+                        </div>
+                    </section>
                     <section class="assistant-response-card" ${textContent.trim() ? '' : 'hidden'}>
                         <div class="message-bubble plain-assistant-bubble">
                             ${msg.image ? `<div class="message-media-card"><img src="${escapeAttr(msg.image)}" class="message-image" alt="Attachment"></div>` : ''}
@@ -7394,21 +7589,37 @@ function dismissStartupCards() {
     });
 }
 
-function formatThoughtDuration(durationMs = 0) {
-    const totalSeconds = Math.max(0, Math.round(durationMs / 1000));
+function formatDurationText(durationMs = 0, { live = false } = {}) {
+    const ms = Math.max(0, Number(durationMs) || 0);
+    if (!live && ms < 9950) {
+        const secs = (ms / 1000).toFixed(1).replace(/\.0$/, '');
+        return t('activity.durationSeconds').replace('{seconds}', secs);
+    }
+    const totalSeconds = live ? Math.floor(ms / 1000) : Math.round(ms / 1000);
     if (totalSeconds < 60) {
-        return t('status.thoughtForSeconds')
-            .replace('{seconds}', String(totalSeconds));
+        return t('activity.durationSeconds').replace('{seconds}', String(totalSeconds));
     }
     const minutes = Math.floor(totalSeconds / 60);
     const seconds = totalSeconds % 60;
     if (seconds === 0) {
-        return t('status.thoughtForMinutes')
-            .replace('{minutes}', String(minutes));
+        return t('activity.durationMinutes').replace('{minutes}', String(minutes));
     }
-    return t('status.thoughtForMinutesSeconds')
+    return t('activity.durationMinutesSeconds')
         .replace('{minutes}', String(minutes))
         .replace('{seconds}', String(seconds));
+}
+
+function formatWorkedDuration(durationMs = 0) {
+    return t('activity.workedFor').replace('{duration}', formatDurationText(durationMs));
+}
+
+function formatThoughtDuration(durationMs = 0, options = {}) {
+    return t('activity.thoughtFor').replace('{duration}', formatDurationText(durationMs, options));
+}
+
+function formatLiveActivityLabel(phase = 'thinking', durationMs = 0) {
+    const prefix = phase === 'working' ? t('activity.working') : t('activity.thinking');
+    return `${prefix} ${formatDurationText(durationMs, { live: true })}`;
 }
 
 function getSnapshotReasoningDuration(item) {
@@ -7417,6 +7628,14 @@ function getSnapshotReasoningDuration(item) {
     const accumulated = Number(reasoning?.accumulated_ms || item?.reasoning_accumulated_ms || 0);
     const currentPhase = Number(reasoning?.current_phase_ms || item?.reasoning_current_phase_ms || 0);
     return Math.max(0, total, accumulated + currentPhase);
+}
+
+function getSnapshotProcessingDuration(item) {
+    const direct = Number(item?.processing_duration_ms || item?.reasoning?.processing_duration_ms || 0);
+    if (Number.isFinite(direct) && direct > 0) {
+        return direct;
+    }
+    return getSnapshotReasoningDuration(item);
 }
 
 function ensureAssistantMessageElement(id, turnId = '') {
@@ -7468,11 +7687,13 @@ function isAssistantMessageVisiblyEmpty(msgEl) {
     const streamStatePending = String(msgEl._streamRenderState?.pendingText || '').trim();
     const reasoningText = String(msgEl.querySelector('.assistant-reasoning')?.textContent || '').trim();
     const hasToolCards = msgEl.querySelectorAll('.assistant-tools .tool-status-card, .assistant-tools .desktop-task-card').length > 0;
+    const activityShell = msgEl.querySelector('.assistant-activity-shell');
+    const hasVisibleActivity = !!(activityShell && !activityShell.hidden && String(activityShell.querySelector('.activity-shell-label')?.textContent || '').trim());
     const hasImage = !!msgEl.querySelector('.message-image');
     const responseCard = msgEl.querySelector('.assistant-response-card');
     const hasVisibleResponse = (!responseCard?.hidden && (!!markdownSource || !!markdownText || !!committedSource || !!pendingSource || !!streamStateCommitted || !!streamStatePending)) || hasImage;
     const hasVisibleReasoning = !!reasoningText;
-    return !hasVisibleResponse && !hasVisibleReasoning && !hasToolCards;
+    return !hasVisibleResponse && !hasVisibleReasoning && !hasToolCards && !hasVisibleActivity;
 }
 
 function syncAssistantMessageShellState(msgEl) {
@@ -7697,6 +7918,219 @@ function finalizeToolCard(card, outcome = 'done', detail = '') {
     renderToolHistory(card, historyEl, outcome === 'failed' ? 'failure' : 'success');
 }
 
+function getAnchoredElapsedMs(el) {
+    if (!el) return 0;
+    const base = Math.max(0, Number(el.dataset.baseElapsedMs || 0));
+    const syncedAt = Number(el.dataset.baseSyncedAt || Date.now());
+    return base + Math.max(0, Date.now() - syncedAt);
+}
+
+function anchorElapsedMs(el, elapsedMs, syncedAt = Date.now()) {
+    if (!el) return;
+    el.dataset.baseElapsedMs = String(Math.max(0, Number(elapsedMs) || 0));
+    el.dataset.baseSyncedAt = String(Number.isFinite(Number(syncedAt)) ? Number(syncedAt) : Date.now());
+}
+
+function ensureActivityLiveTimer() {
+    if (reasoningLiveTimer) return;
+    reasoningLiveTimer = window.setInterval(() => {
+        const liveShells = document.querySelectorAll('.assistant-activity-shell.is-live');
+        const liveReasoningTitles = document.querySelectorAll('.reasoning-status .reasoning-title.is-live');
+        if (!liveShells.length && !liveReasoningTitles.length) {
+            window.clearInterval(reasoningLiveTimer);
+            reasoningLiveTimer = null;
+            return;
+        }
+        liveShells.forEach((shell) => {
+            const labelEl = shell.querySelector('.activity-shell-label');
+            if (!labelEl) return;
+            const phase = shell.dataset.activityPhase || 'thinking';
+            labelEl.textContent = formatLiveActivityLabel(phase, getAnchoredElapsedMs(shell));
+        });
+        liveReasoningTitles.forEach((el) => {
+            const hostCard = el.closest('.reasoning-status');
+            if (!hostCard) return;
+            el.textContent = formatThoughtDuration(getAnchoredElapsedMs(hostCard), { live: true });
+        });
+    }, 200);
+}
+
+function ensureActivityShell(elementId) {
+    const { msgEl, activityShell } = getAssistantMessageParts(elementId);
+    if (!msgEl) return null;
+    if (activityShell) return activityShell;
+
+    const sections = msgEl.querySelector('.assistant-sections');
+    if (!sections) return null;
+
+    const shell = document.createElement('section');
+    shell.className = 'assistant-activity-shell collapsed is-empty';
+    shell.hidden = true;
+    shell.dataset.collapsed = 'true';
+    shell.dataset.userExpanded = 'false';
+    shell.innerHTML = `
+        <button type="button" class="activity-shell-header" onclick="toggleActivityShell(this)" aria-expanded="false" aria-disabled="true" tabindex="-1">
+            <span class="activity-shell-label"></span>
+            <span class="activity-shell-chevron material-icons-round" aria-hidden="true">expand_more</span>
+        </button>
+        <div class="activity-timeline">
+            <div class="assistant-tools"></div>
+            <div class="assistant-reasoning"></div>
+        </div>`;
+
+    const existingTools = msgEl.querySelector('.assistant-tools');
+    const existingReasoning = msgEl.querySelector('.assistant-reasoning');
+    const timeline = shell.querySelector('.activity-timeline');
+    if (existingTools && timeline) {
+        timeline.querySelector('.assistant-tools')?.replaceWith(existingTools);
+    }
+    if (existingReasoning && timeline) {
+        timeline.querySelector('.assistant-reasoning')?.replaceWith(existingReasoning);
+    }
+    sections.prepend(shell);
+    return shell;
+}
+
+function syncActivityShellExpandability(elementId) {
+    const { activityShell, toolsHost, reasoningHost } = getAssistantMessageParts(elementId);
+    if (!activityShell) return;
+
+    const hasTools = !!(toolsHost && toolsHost.querySelector('.tool-status-card, .desktop-task-card'));
+    const reasoningCard = reasoningHost?.querySelector('.reasoning-status');
+    const hasVisibleReasoning = !!(reasoningCard && !reasoningCard.hidden && !config.hideThink);
+    const hasDetails = hasTools || hasVisibleReasoning;
+
+    activityShell.classList.toggle('is-empty', !hasDetails);
+    const headerBtn = activityShell.querySelector('.activity-shell-header');
+    if (!hasDetails) {
+        activityShell.dataset.collapsed = 'true';
+        activityShell.classList.add('collapsed');
+        if (headerBtn) {
+            headerBtn.setAttribute('aria-expanded', 'false');
+            headerBtn.setAttribute('aria-disabled', 'true');
+            headerBtn.setAttribute('tabindex', '-1');
+        }
+    } else if (headerBtn) {
+        headerBtn.removeAttribute('aria-disabled');
+        headerBtn.removeAttribute('tabindex');
+        headerBtn.setAttribute('aria-expanded', activityShell.dataset.collapsed === 'false' ? 'true' : 'false');
+    }
+}
+
+function toggleActivityShell(btn) {
+    const shell = btn?.closest('.assistant-activity-shell');
+    if (!shell || shell.classList.contains('is-empty')) return;
+    const nextCollapsed = shell.dataset.collapsed !== 'true';
+    shell.dataset.collapsed = nextCollapsed ? 'true' : 'false';
+    shell.classList.toggle('collapsed', nextCollapsed);
+    shell.dataset.userExpanded = nextCollapsed ? 'false' : 'true';
+    btn.setAttribute('aria-expanded', nextCollapsed ? 'false' : 'true');
+}
+
+function startActivityShell(elementId, options = {}) {
+    const shell = ensureActivityShell(elementId);
+    if (!shell) return null;
+
+    const phase = options.phase || shell.dataset.activityPhase || 'thinking';
+    shell.hidden = false;
+    shell.classList.add('is-live');
+    shell.classList.remove('is-completed', 'is-failed');
+    shell.dataset.finalized = 'false';
+    shell.dataset.activityPhase = phase;
+
+    if (options.elapsedMs !== undefined && options.elapsedMs !== null && Number.isFinite(Number(options.elapsedMs))) {
+        anchorElapsedMs(shell, Math.max(0, Number(options.elapsedMs)));
+    } else if (!shell.dataset.baseSyncedAt || options.reset) {
+        anchorElapsedMs(shell, 0, options.startedAt || Date.now());
+    }
+
+    const keepExpanded = shell.dataset.userExpanded === 'true';
+    shell.dataset.collapsed = keepExpanded ? 'false' : 'true';
+    shell.classList.toggle('collapsed', !keepExpanded);
+
+    const labelEl = shell.querySelector('.activity-shell-label');
+    if (labelEl) {
+        labelEl.classList.add('is-live');
+        labelEl.textContent = formatLiveActivityLabel(phase, getAnchoredElapsedMs(shell));
+    }
+
+    syncActivityShellExpandability(elementId);
+    ensureActivityLiveTimer();
+    syncAssistantMessageShellState(shell.closest('.message.assistant'));
+    return shell;
+}
+
+function updateActivityShell(elementId, options = {}) {
+    const shell = ensureActivityShell(elementId);
+    if (!shell) return null;
+
+    if (options.phase) {
+        shell.dataset.activityPhase = options.phase;
+    }
+    if (options.elapsedMs !== undefined && options.elapsedMs !== null && Number.isFinite(Number(options.elapsedMs))) {
+        anchorElapsedMs(shell, Math.max(0, Number(options.elapsedMs)));
+    }
+    if (shell.classList.contains('is-live')) {
+        const labelEl = shell.querySelector('.activity-shell-label');
+        if (labelEl) {
+            labelEl.textContent = formatLiveActivityLabel(
+                shell.dataset.activityPhase || 'thinking',
+                getAnchoredElapsedMs(shell)
+            );
+        }
+    }
+    syncActivityShellExpandability(elementId);
+    return shell;
+}
+
+function finalizeActivityShell(elementId, options = {}) {
+    const shell = ensureActivityShell(elementId);
+    if (!shell) return null;
+
+    const outcome = options.outcome || 'done';
+    const force = options.force === true;
+    if (shell.dataset.finalized === 'true' && !force) {
+        syncActivityShellExpandability(elementId);
+        return shell;
+    }
+
+    let finalMs = 0;
+    if (options.durationMs !== undefined && options.durationMs !== null && Number.isFinite(Number(options.durationMs))) {
+        finalMs = Math.max(0, Number(options.durationMs));
+    } else if (shell.dataset.durationMs && Number.isFinite(Number(shell.dataset.durationMs)) && Number(shell.dataset.durationMs) > 0) {
+        finalMs = Number(shell.dataset.durationMs);
+    } else {
+        finalMs = getAnchoredElapsedMs(shell);
+    }
+
+    shell.hidden = false;
+    shell.classList.remove('is-live', 'is-completed', 'is-failed');
+    shell.classList.add(outcome === 'failed' ? 'is-failed' : 'is-completed');
+    shell.dataset.finalized = 'true';
+    shell.dataset.durationMs = String(finalMs);
+    anchorElapsedMs(shell, finalMs);
+
+    const keepExpanded = shell.dataset.userExpanded === 'true';
+    shell.dataset.collapsed = keepExpanded ? 'false' : 'true';
+    shell.classList.toggle('collapsed', !keepExpanded);
+
+    const labelEl = shell.querySelector('.activity-shell-label');
+    if (labelEl) {
+        labelEl.classList.remove('is-live');
+        if (outcome === 'failed') {
+            labelEl.textContent = t('status.failed');
+        } else if (outcome === 'stopped') {
+            labelEl.textContent = t('status.stopped');
+        } else {
+            labelEl.textContent = formatWorkedDuration(finalMs);
+        }
+    }
+
+    syncActivityShellExpandability(elementId);
+    syncAssistantMessageShellState(shell.closest('.message.assistant'));
+    return shell;
+}
+
 function ensureReasoningCard(elementId) {
     const { reasoningHost } = getAssistantMessageParts(elementId);
     if (!reasoningHost) return null;
@@ -7707,13 +8141,14 @@ function ensureReasoningCard(elementId) {
         card.className = 'reasoning-status';
         card.dataset.collapsed = 'true';
         card.dataset.startedAt = String(Date.now());
+        card.dataset.baseElapsedMs = '0';
+        card.dataset.baseSyncedAt = String(Date.now());
         card.dataset.accumulatedDurationMs = '0';
+        card.dataset.finalized = 'false';
         card.innerHTML = `
             <button type="button" class="reasoning-header" onclick="toggleReasoningCard(this)">
-                <span class="reasoning-chevron material-icons-round">play_arrow</span>
-                <span class="material-icons-round reasoning-icon" aria-hidden="true">neurology</span>
-                <span class="reasoning-title is-live">${escapeHtml(t('status.thinking'))}</span>
-                <span class="section-meta card-status-badge is-running">${escapeHtml(t('status.live'))}</span>
+                <span class="reasoning-title is-live">${escapeHtml(formatThoughtDuration(0))}</span>
+                <span class="reasoning-chevron material-icons-round" aria-hidden="true">chevron_right</span>
             </button>
             <div class="reasoning-body"></div>`;
         reasoningHost.appendChild(card);
@@ -7724,6 +8159,7 @@ function ensureReasoningCard(elementId) {
 }
 
 function setReasoningCardStartedAt(elementId, startedAtValue) {
+    if (config.hideThink) return;
     const card = ensureReasoningCard(elementId);
     if (!card || !startedAtValue) return;
     const timestamp = new Date(startedAtValue).getTime();
@@ -7763,7 +8199,6 @@ function ensureToolCard(elementId, toolName = 'Tool') {
     const toolIcon = window.DKSTCards?.getToolIconName?.(toolName) || 'extension';
     card.innerHTML = `
         <button type="button" class="reasoning-header tool-strip-header" onclick="toggleReasoningCard(this)">
-            <span class="reasoning-chevron material-icons-round">play_arrow</span>
             <span class="material-icons-round tool-category-icon" aria-hidden="true">${escapeHtml(toolIcon)}</span>
             <span class="tool-header-group is-live">
                 <span class="reasoning-title">Tool</span>
@@ -7771,6 +8206,7 @@ function ensureToolCard(elementId, toolName = 'Tool') {
                 <span class="tool-header-name">${escapeHtml(formatToolDisplayName(toolName))}</span>
                 <span class="tool-header-status card-status-badge is-running">${escapeHtml(t('status.running'))}</span>
             </span>
+            <span class="reasoning-chevron material-icons-round" aria-hidden="true">chevron_right</span>
         </button>
         <div class="tool-card-body">
             <div class="tool-card-query" hidden></div>
@@ -7778,6 +8214,7 @@ function ensureToolCard(elementId, toolName = 'Tool') {
         </div>`;
     toolsHost.appendChild(card);
     msgEl.dataset.activeToolCard = card.id;
+    syncActivityShellExpandability(elementId);
     checkAndTriggerLabelPin(); // Transition to assistant view when tool starts
     return card;
 }
@@ -7812,6 +8249,7 @@ function renderAppliedSkills(elementId, skills) {
         toolsHost.appendChild(card);
     });
 
+    syncActivityShellExpandability(elementId);
     syncAssistantMessageShellState(msgEl);
     checkAndTriggerLabelPin();
 }
@@ -8200,12 +8638,10 @@ function renderAssistantSourcesCard(targetElOrId, sources, options = {}) {
 
     card.innerHTML = `
         <button type="button" class="reasoning-header tool-strip-header sources-strip-header" onclick="toggleReasoningCard(this)">
-            <span class="reasoning-chevron material-icons-round">play_arrow</span>
-            <span class="material-icons-round tool-category-icon" aria-hidden="true">public</span>
-            <span class="tool-header-group">
-                <span class="reasoning-title">${escapeHtml(label)}</span>
-                <span class="tool-header-status card-status-badge is-neutral">${escapeHtml(countText)}</span>
-            </span>
+            <span class="material-icons-round sources-strip-icon" aria-hidden="true">public</span>
+            <span class="sources-strip-label">${escapeHtml(label)}</span>
+            <span class="sources-strip-count">${escapeHtml(countText)}</span>
+            <span class="sources-strip-chevron material-icons-round" aria-hidden="true">expand_more</span>
         </button>
         <div class="tool-card-body sources-card-body"></div>`;
 
@@ -8418,16 +8854,17 @@ function showReasoningStatus(elementId, text, isFinal = false, elapsedOverrideMs
     const bodyEl = card.querySelector('.reasoning-body');
     if (!bodyEl) return;
 
-    const startedAt = Number(card.dataset.startedAt || Date.now());
-    const accumulatedMs = Math.max(0, Number(card.dataset.accumulatedDurationMs || 0));
-    // When server provides total_elapsed_ms (non-null), use it directly as the absolute total.
-    // When null, compute locally: accumulated previous phases + current segment duration.
-    const durationMs = (elapsedOverrideMs !== null && elapsedOverrideMs !== undefined && Number.isFinite(Number(elapsedOverrideMs)))
-        ? Math.max(0, Number(elapsedOverrideMs))
-        : accumulatedMs + Math.max(0, Date.now() - startedAt);
+    const parsedOverride = parseFiniteMs(elapsedOverrideMs);
+    if (parsedOverride !== null) {
+        anchorElapsedMs(card, parsedOverride);
+    } else if (!card.dataset.baseSyncedAt || card.dataset.finalized === 'true') {
+        const baseAcc = Math.max(0, Number(card.dataset.accumulatedDurationMs || card.dataset.durationMs || 0));
+        anchorElapsedMs(card, baseAcc, Date.now());
+    }
+    const durationMs = getAnchoredElapsedMs(card);
 
     if (isFinal) {
-        finalizeReasoningStatus(elementId, 'done', '', durationMs);
+        finalizeReasoningStatus(elementId, 'done', '', parsedOverride !== null ? parsedOverride : durationMs);
         return;
     }
 
@@ -8453,6 +8890,7 @@ function showReasoningStatus(elementId, text, isFinal = false, elapsedOverrideMs
         card.dataset.collapsed = 'true';
         card.classList.add('collapsed');
     }
+    card.dataset.finalized = 'false';
     card.classList.remove('completed', 'failed');
     if (metaEl) {
         metaEl.textContent = t('status.live');
@@ -8461,27 +8899,12 @@ function showReasoningStatus(elementId, text, isFinal = false, elapsedOverrideMs
     }
     if (titleEl) {
         titleEl.classList.add('is-live');
-        titleEl.textContent = formatThoughtDuration(durationMs);
+        titleEl.textContent = formatThoughtDuration(durationMs, { live: true });
         if (text && text.trim()) checkAndTriggerLabelPin();
     }
-    if (!reasoningLiveTimer) {
-        reasoningLiveTimer = window.setInterval(() => {
-            const liveTitles = document.querySelectorAll('.reasoning-status .reasoning-title.is-live');
-            if (!liveTitles.length) {
-                window.clearInterval(reasoningLiveTimer);
-                reasoningLiveTimer = null;
-                return;
-            }
-            liveTitles.forEach((el) => {
-                const hostCard = el.closest('.reasoning-status');
-                if (!hostCard) return;
-                const sAt = Number(hostCard.dataset.startedAt || Date.now());
-                const acc = Math.max(0, Number(hostCard.dataset.accumulatedDurationMs || 0));
-                el.textContent = formatThoughtDuration(acc + Math.max(0, Date.now() - sAt));
-            });
-        }, 1000);
-    }
+    ensureActivityLiveTimer();
     bodyEl.textContent = cleanText;
+    syncActivityShellExpandability(elementId);
     syncAssistantMessageShellState(card.closest('.message.assistant'));
 
     // Refresh send button during active reasoning
@@ -8497,13 +8920,15 @@ function finalizeReasoningStatus(elementId, outcome = 'done', detail = '', durat
     const metaEl = card.querySelector('.section-meta');
     const titleEl = card.querySelector('.reasoning-title');
     const bodyEl = card.querySelector('.reasoning-body');
-    const startedAt = Number(card.dataset.startedAt || Date.now());
-    const accumulatedMs = Math.max(0, Number(card.dataset.accumulatedDurationMs || 0));
-    // When server provides total_elapsed_ms (non-null), use it directly as the absolute total.
-    // When null, compute locally: accumulated previous phases + current segment duration.
-    const durationMs = (durationOverrideMs !== null && durationOverrideMs !== undefined && Number.isFinite(Number(durationOverrideMs)))
-        ? Math.max(0, Number(durationOverrideMs))
-        : accumulatedMs + Math.max(0, Date.now() - startedAt);
+    const parsedOverride = parseFiniteMs(durationOverrideMs);
+    let durationMs;
+    if (parsedOverride !== null) {
+        durationMs = parsedOverride;
+    } else if (card.dataset.finalized === 'true' && Number.isFinite(Number(card.dataset.durationMs))) {
+        durationMs = Math.max(0, Number(card.dataset.durationMs));
+    } else {
+        durationMs = getAnchoredElapsedMs(card);
+    }
     const shouldKeepExpanded = card.dataset.userExpanded === 'true';
 
     card.classList.remove('completed', 'failed');
@@ -8515,8 +8940,10 @@ function finalizeReasoningStatus(elementId, outcome = 'done', detail = '', durat
         card.dataset.collapsed = 'true';
         card.classList.add('collapsed');
     }
+    card.dataset.finalized = 'true';
     card.dataset.durationMs = String(durationMs);
     card.dataset.accumulatedDurationMs = String(durationMs);
+    anchorElapsedMs(card, durationMs);
     card.dataset.startedAt = String(Date.now());
 
     if (metaEl) {
@@ -8543,6 +8970,7 @@ function finalizeReasoningStatus(elementId, outcome = 'done', detail = '', durat
             bodyEl.textContent = cleanText;
         }
     }
+    syncActivityShellExpandability(elementId);
     syncAssistantMessageShellState(card.closest('.message.assistant'));
 
     // Refresh send button when reasoning ends
@@ -8559,7 +8987,8 @@ function finalizeAssistantStatusCards(elementId, outcome = 'done', detail = '') 
         });
     }
 
-    const reasoningCard = getAssistantMessageParts(elementId).reasoningHost?.querySelector('.reasoning-status');
+    const parts = getAssistantMessageParts(elementId);
+    const reasoningCard = parts.reasoningHost?.querySelector('.reasoning-status');
     if (reasoningCard && reasoningCard.querySelector('.reasoning-title')?.classList.contains('is-live')) {
         const storedDuration = Number(reasoningCard.dataset.durationMs || reasoningCard.dataset.accumulatedDurationMs || 0);
         finalizeReasoningStatus(
@@ -8568,6 +8997,12 @@ function finalizeAssistantStatusCards(elementId, outcome = 'done', detail = '') 
             detail,
             Number.isFinite(storedDuration) && storedDuration > 0 ? storedDuration : null
         );
+    }
+
+    if (parts.activityShell && parts.activityShell.classList.contains('is-live')) {
+        finalizeActivityShell(elementId, { outcome });
+    } else if (parts.activityShell) {
+        syncActivityShellExpandability(elementId);
     }
 
     // Comprehensive refresh on finalization

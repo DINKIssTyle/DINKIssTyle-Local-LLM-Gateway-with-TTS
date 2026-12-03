@@ -6,7 +6,7 @@
     <title>
       DKST AI Gateway for Even Realities G2
     </title>
-    <link rel="stylesheet" href="style.css?v=2.24.58">
+    <link rel="stylesheet" href="style.css?v=2.24.60">
   </head>
   <body>
     <div class="plugin-container">
@@ -21,7 +21,7 @@
               DKST Gateway
             </div>
             <div style="font-size: 11px; color: var(--text-secondary);">
-              Even Realities G2 · <span id="plugin-build-version">2.24.58</span>
+              Even Realities G2 · <span id="plugin-build-version">2.24.60</span>
             </div>
           </div>
         </div>
@@ -396,10 +396,29 @@
           <div class="form-group">
             <label class="setting-toggle">
               <input type="checkbox" id="use-kws" checked>
-              <span>고속 영문 호출어 감지 (Sherpa-ONNX KWS)</span>
+              <span>고속 호출어 감지 (Sherpa-ONNX KWS)</span>
             </label>
             <p class="setting-help" id="kws-status">
-              서버 Asset Manager에서 Sherpa-ONNX KWS 모델을 설치하고 영문 호출어(예: Edith, Hey Edith)를 등록하면 발화 종료를 기다리지 않고 즉시 반응합니다. STT 언어 자동 감지에는 영향을 주지 않습니다.
+              서버 Asset Manager에서 선택한 언어의 Sherpa-ONNX KWS 모델을 설치하면 발화 종료를 기다리지 않고 즉시 반응합니다. STT 언어 자동 감지에는 영향을 주지 않습니다.
+            </p>
+          </div>
+          <div class="form-group">
+            <label for="kws-model">
+              KWS 호출어 모델
+            </label>
+            <select id="kws-model">
+              <option value="ko">
+                한국어 (ko-kws-zipformer · 이디스 등)
+              </option>
+              <option value="en" selected>
+                영어 (gigaspeech · Hey Jarvis 등)
+              </option>
+              <option value="zh-en">
+                영어·중국어 (zh-en-3M)
+              </option>
+            </select>
+            <p class="setting-help">
+              한국어 호출어("이디스" 등)는 한국어 모델을, 영어/중국어 호출어는 해당 모델을 선택하고 서버 Asset Manager에서 다운로드하세요.
             </p>
           </div>
           <div class="form-group">
@@ -974,7 +993,7 @@
         </button>
       </div>
     </div>
-    <script src="bundle.js?v=2.24.58">
+    <script src="bundle.js?v=2.24.60">
     </script>
   </body>
 </html>

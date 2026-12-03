@@ -45,14 +45,16 @@ type SessionMessageSnapshot struct {
 	ReasoningDurationMS     int64  `json:"reasoning_duration_ms,omitempty"`
 	ReasoningAccumulatedMS  int64  `json:"reasoning_accumulated_ms,omitempty"`
 	ReasoningCurrentPhaseMS int64  `json:"reasoning_current_phase_ms,omitempty"`
+	ProcessingDurationMS    int64  `json:"processing_duration_ms,omitempty"`
 }
 
 type SessionReasoningSnapshot struct {
-	State          string `json:"state,omitempty"`
-	Content        string `json:"content,omitempty"`
-	DurationMS     int64  `json:"duration_ms,omitempty"`
-	AccumulatedMS  int64  `json:"accumulated_ms,omitempty"`
-	CurrentPhaseMS int64  `json:"current_phase_ms,omitempty"`
+	State                string `json:"state,omitempty"`
+	Content              string `json:"content,omitempty"`
+	DurationMS           int64  `json:"duration_ms,omitempty"`
+	AccumulatedMS        int64  `json:"accumulated_ms,omitempty"`
+	CurrentPhaseMS       int64  `json:"current_phase_ms,omitempty"`
+	ProcessingDurationMS int64  `json:"processing_duration_ms,omitempty"`
 }
 
 type SessionSkillSnapshot struct {
@@ -62,19 +64,20 @@ type SessionSkillSnapshot struct {
 }
 
 type SessionTurnSnapshot struct {
-	Task             *DesktopTask             `json:"task,omitempty"`
-	TurnID           string                   `json:"turn_id"`
-	Status           string                   `json:"status,omitempty"`
-	ModelID          string                   `json:"model_id,omitempty"`
-	UserContent      string                   `json:"user_content,omitempty"`
-	AssistantContent string                   `json:"assistant_content,omitempty"`
-	Attachments      []SessionAttachmentRef   `json:"attachments,omitempty"`
-	Error            string                   `json:"error,omitempty"`
-	CreatedAt        string                   `json:"created_at,omitempty"`
-	UpdatedAt        string                   `json:"updated_at,omitempty"`
-	Reasoning        SessionReasoningSnapshot `json:"reasoning,omitempty"`
-	Skills           []SessionSkillSnapshot   `json:"skills,omitempty"`
-	Tool             *SessionToolCardSnapshot `json:"tool,omitempty"`
+	Task                 *DesktopTask             `json:"task,omitempty"`
+	TurnID               string                   `json:"turn_id"`
+	Status               string                   `json:"status,omitempty"`
+	ModelID              string                   `json:"model_id,omitempty"`
+	UserContent          string                   `json:"user_content,omitempty"`
+	AssistantContent     string                   `json:"assistant_content,omitempty"`
+	Attachments          []SessionAttachmentRef   `json:"attachments,omitempty"`
+	Error                string                   `json:"error,omitempty"`
+	CreatedAt            string                   `json:"created_at,omitempty"`
+	UpdatedAt            string                   `json:"updated_at,omitempty"`
+	ProcessingDurationMS int64                    `json:"processing_duration_ms,omitempty"`
+	Reasoning            SessionReasoningSnapshot `json:"reasoning,omitempty"`
+	Skills               []SessionSkillSnapshot   `json:"skills,omitempty"`
+	Tool                 *SessionToolCardSnapshot `json:"tool,omitempty"`
 }
 
 type SessionUISnapshot struct {
@@ -298,7 +301,7 @@ func (t *SessionTracker) AppendEvent(state SessionPersistState, role, eventType 
 
 func shouldUpdateSessionMessageSnapshot(eventType string) bool {
 	switch strings.TrimSpace(eventType) {
-	case "message.created", "message.delta", "reasoning.start", "reasoning.delta", "reasoning.end", "chat.end", "request.complete", "request.cancelled", "session.cleared":
+	case "message.created", "message.delta", "generation.first_token", "reasoning.start", "reasoning.delta", "reasoning.end", "chat.end", "request.complete", "request.cancelled", "session.cleared":
 		return true
 	default:
 		return false
@@ -339,7 +342,7 @@ func shouldUpdateSessionTurnSnapshot(eventType string) bool {
 		return true
 	}
 	switch strings.TrimSpace(eventType) {
-	case "message.created", "message.delta", "reasoning.start", "reasoning.delta", "reasoning.end", "skill.applied", "tool_call.start", "tool_call.arguments", "tool_call.success", "tool_call.failure", "chat.end", "request.complete", "request.cancelled", "request.failed", "session.cleared":
+	case "message.created", "message.delta", "generation.first_token", "reasoning.start", "reasoning.delta", "reasoning.end", "skill.applied", "tool_call.start", "tool_call.arguments", "tool_call.success", "tool_call.failure", "chat.end", "request.complete", "request.cancelled", "request.failed", "session.cleared":
 		return true
 	default:
 		return false
@@ -881,9 +884,28 @@ func updateMessageSnapshot(snapshot *SessionUISnapshot, turnID, role, eventType 
 	}
 
 	switch eventType {
+	case "generation.first_token":
+		if phase, _ := payloadMap["phase"].(string); strings.EqualFold(strings.TrimSpace(phase), "answering") {
+			if procMS, ok := payloadInt64(payloadMap["processing_elapsed_ms"]); ok && procMS > 0 {
+				msg.ProcessingDurationMS = procMS
+			}
+			if reasonMS, ok := payloadInt64(payloadMap["reasoning_elapsed_ms"]); ok && reasonMS > 0 {
+				msg.ReasoningDurationMS = reasonMS
+				msg.ReasoningAccumulatedMS = reasonMS
+				msg.ReasoningCurrentPhaseMS = 0
+			}
+		}
 	case "reasoning.start":
 		msg.ReasoningCurrentPhaseMS = 0
+		if reasonMS, ok := payloadInt64(payloadMap["reasoning_elapsed_ms"]); ok && reasonMS > msg.ReasoningAccumulatedMS {
+			msg.ReasoningAccumulatedMS = reasonMS
+		}
 		msg.ReasoningDurationMS = msg.ReasoningAccumulatedMS
+		if procMS, ok := payloadInt64(payloadMap["processing_elapsed_ms"]); ok && procMS > 0 {
+			msg.ProcessingDurationMS = procMS
+		} else if totalMS, ok := payloadInt64(payloadMap["total_elapsed_ms"]); ok && totalMS > 0 {
+			msg.ProcessingDurationMS = totalMS
+		}
 	case "message.created":
 		if role == "user" {
 			if content, ok := payloadMap["content"].(string); ok {
@@ -903,13 +925,14 @@ func updateMessageSnapshot(snapshot *SessionUISnapshot, turnID, role, eventType 
 		if reasoningContent := extractReasoningContent(payloadMap); reasoningContent != "" {
 			msg.ReasoningContent = reasoningContent
 		}
-		if totalMS, ok := payloadInt64(payloadMap["total_elapsed_ms"]); ok && totalMS > 0 {
-			msg.ReasoningDurationMS = totalMS
-			msg.ReasoningAccumulatedMS = totalMS
-			msg.ReasoningCurrentPhaseMS = 0
-		} else if elapsedMS, ok := payloadInt64(payloadMap["elapsed_ms"]); ok && elapsedMS > 0 {
-			msg.ReasoningDurationMS = elapsedMS
-			msg.ReasoningAccumulatedMS = elapsedMS
+		if msg.ProcessingDurationMS == 0 {
+			if procMS, ok := payloadInt64(payloadMap["processing_elapsed_ms"]); ok && procMS > 0 {
+				msg.ProcessingDurationMS = procMS
+			}
+		}
+		if reasonMS, ok := payloadInt64(payloadMap["reasoning_elapsed_ms"]); ok && reasonMS > 0 {
+			msg.ReasoningDurationMS = reasonMS
+			msg.ReasoningAccumulatedMS = reasonMS
 			msg.ReasoningCurrentPhaseMS = 0
 		}
 	case "reasoning.delta":
@@ -920,27 +943,37 @@ func updateMessageSnapshot(snapshot *SessionUISnapshot, turnID, role, eventType 
 		} else if text, ok := payloadMap["text"].(string); ok && text != "" {
 			msg.ReasoningContent += text
 		}
-		if totalMS, ok := payloadInt64(payloadMap["total_elapsed_ms"]); ok {
-			msg.ReasoningDurationMS = totalMS
-			if totalMS >= msg.ReasoningAccumulatedMS {
-				msg.ReasoningCurrentPhaseMS = totalMS - msg.ReasoningAccumulatedMS
+		if procMS, ok := payloadInt64(payloadMap["processing_elapsed_ms"]); ok && procMS > 0 {
+			msg.ProcessingDurationMS = procMS
+		} else if totalMS, ok := payloadInt64(payloadMap["total_elapsed_ms"]); ok && totalMS > 0 {
+			msg.ProcessingDurationMS = totalMS
+		}
+		if reasonMS, ok := payloadInt64(payloadMap["reasoning_elapsed_ms"]); ok && reasonMS > 0 {
+			msg.ReasoningDurationMS = reasonMS
+			if reasonMS >= msg.ReasoningAccumulatedMS {
+				msg.ReasoningCurrentPhaseMS = reasonMS - msg.ReasoningAccumulatedMS
 			}
 			break
 		}
-		if elapsedMS, ok := payloadInt64(payloadMap["elapsed_ms"]); ok {
+		if elapsedMS, ok := payloadInt64(payloadMap["elapsed_ms"]); ok && elapsedMS > 0 {
 			if elapsedMS > msg.ReasoningCurrentPhaseMS {
 				msg.ReasoningCurrentPhaseMS = elapsedMS
 			}
 			msg.ReasoningDurationMS = msg.ReasoningAccumulatedMS + msg.ReasoningCurrentPhaseMS
 		}
 	case "reasoning.end":
-		if totalMS, ok := payloadInt64(payloadMap["total_elapsed_ms"]); ok {
-			msg.ReasoningDurationMS = totalMS
-			msg.ReasoningAccumulatedMS = totalMS
+		if procMS, ok := payloadInt64(payloadMap["processing_elapsed_ms"]); ok && procMS > 0 {
+			msg.ProcessingDurationMS = procMS
+		} else if totalMS, ok := payloadInt64(payloadMap["total_elapsed_ms"]); ok && totalMS > 0 {
+			msg.ProcessingDurationMS = totalMS
+		}
+		if reasonMS, ok := payloadInt64(payloadMap["reasoning_elapsed_ms"]); ok && reasonMS > 0 {
+			msg.ReasoningDurationMS = reasonMS
+			msg.ReasoningAccumulatedMS = reasonMS
 			msg.ReasoningCurrentPhaseMS = 0
 			break
 		}
-		if elapsedMS, ok := payloadInt64(payloadMap["elapsed_ms"]); ok {
+		if elapsedMS, ok := payloadInt64(payloadMap["elapsed_ms"]); ok && elapsedMS > 0 {
 			if elapsedMS > msg.ReasoningCurrentPhaseMS {
 				msg.ReasoningCurrentPhaseMS = elapsedMS
 			}
@@ -985,11 +1018,15 @@ func updateTurnSnapshot(snapshot *SessionUISnapshot, turnID, role, eventType str
 	msg := ensureMessageSnapshot(snapshot, turnID)
 	turn.UserContent = msg.UserContent
 	turn.AssistantContent = msg.AssistantContent
+	turn.ProcessingDurationMS = msg.ProcessingDurationMS
+	prevReasoningState := turn.Reasoning.State
 	turn.Reasoning = SessionReasoningSnapshot{
-		Content:        msg.ReasoningContent,
-		DurationMS:     msg.ReasoningDurationMS,
-		AccumulatedMS:  msg.ReasoningAccumulatedMS,
-		CurrentPhaseMS: msg.ReasoningCurrentPhaseMS,
+		State:                prevReasoningState,
+		Content:              msg.ReasoningContent,
+		DurationMS:           msg.ReasoningDurationMS,
+		AccumulatedMS:        msg.ReasoningAccumulatedMS,
+		CurrentPhaseMS:       msg.ReasoningCurrentPhaseMS,
+		ProcessingDurationMS: msg.ProcessingDurationMS,
 	}
 
 	if tool, ok := snapshot.ToolCards[turnID]; ok {
@@ -1047,6 +1084,10 @@ func updateTurnSnapshot(snapshot *SessionUISnapshot, turnID, role, eventType str
 		turn.Status = "streaming"
 	case "tool_call.failure":
 		turn.Status = "streaming"
+	case "generation.first_token":
+		if strings.TrimSpace(turn.Status) == "" {
+			turn.Status = "streaming"
+		}
 	case "message.delta":
 		turn.Status = "streaming"
 	case "chat.end", "request.complete":
@@ -1070,6 +1111,7 @@ func updateTurnSnapshot(snapshot *SessionUISnapshot, turnID, role, eventType str
 		turn.AssistantContent = ""
 		turn.Attachments = nil
 		turn.Error = ""
+		turn.ProcessingDurationMS = 0
 		turn.Reasoning = SessionReasoningSnapshot{}
 		turn.Skills = nil
 		turn.Tool = nil
@@ -1096,14 +1138,16 @@ func hydrateLegacySnapshotViews(snapshot *SessionUISnapshot) {
 	if len(snapshot.Turns) == 0 && (len(snapshot.Messages) > 0 || len(snapshot.ToolCards) > 0) {
 		for _, msg := range snapshot.Messages {
 			turn := SessionTurnSnapshot{
-				TurnID:           msg.TurnID,
-				UserContent:      msg.UserContent,
-				AssistantContent: msg.AssistantContent,
+				TurnID:               msg.TurnID,
+				UserContent:          msg.UserContent,
+				AssistantContent:     msg.AssistantContent,
+				ProcessingDurationMS: msg.ProcessingDurationMS,
 				Reasoning: SessionReasoningSnapshot{
-					Content:        msg.ReasoningContent,
-					DurationMS:     msg.ReasoningDurationMS,
-					AccumulatedMS:  msg.ReasoningAccumulatedMS,
-					CurrentPhaseMS: msg.ReasoningCurrentPhaseMS,
+					Content:              msg.ReasoningContent,
+					DurationMS:           msg.ReasoningDurationMS,
+					AccumulatedMS:        msg.ReasoningAccumulatedMS,
+					CurrentPhaseMS:       msg.ReasoningCurrentPhaseMS,
+					ProcessingDurationMS: msg.ProcessingDurationMS,
 				},
 			}
 			if tool, ok := snapshot.ToolCards[msg.TurnID]; ok {
@@ -1118,6 +1162,10 @@ func hydrateLegacySnapshotViews(snapshot *SessionUISnapshot) {
 	}
 	if len(snapshot.Messages) == 0 && len(snapshot.Turns) > 0 {
 		for _, turn := range snapshot.Turns {
+			procMS := turn.ProcessingDurationMS
+			if procMS <= 0 {
+				procMS = turn.Reasoning.ProcessingDurationMS
+			}
 			snapshot.Messages = append(snapshot.Messages, SessionMessageSnapshot{
 				TurnID:                  turn.TurnID,
 				UserContent:             turn.UserContent,
@@ -1126,6 +1174,7 @@ func hydrateLegacySnapshotViews(snapshot *SessionUISnapshot) {
 				ReasoningDurationMS:     turn.Reasoning.DurationMS,
 				ReasoningAccumulatedMS:  turn.Reasoning.AccumulatedMS,
 				ReasoningCurrentPhaseMS: turn.Reasoning.CurrentPhaseMS,
+				ProcessingDurationMS:    procMS,
 			})
 			if turn.Tool != nil {
 				snapshot.ToolCards[turn.TurnID] = *turn.Tool

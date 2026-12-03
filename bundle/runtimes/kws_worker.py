@@ -1,6 +1,7 @@
 """Offline Sherpa-ONNX Keyword Spotting (KWS) worker. JSON lines on stdin/stdout."""
 import argparse
 import base64
+import glob
 import json
 import math
 import os
@@ -37,12 +38,25 @@ def send(value):
     )
 
 
-def normalize_english_keyword(raw):
-    """Return (display_label, normalized_upper_phrase) for ASCII English wake words."""
+def normalize_keyword(raw, lang='en'):
+    """Return (display_label, normalized_phrase) for the target KWS model language."""
     label = re.sub(r'[/\r\n:@#]+', ' ', str(raw or '')).strip()
     if not label:
         return '', ''
-    # Keep ASCII letters, apostrophes, and spaces for English GigaSpeech BPE models.
+    mode = str(lang or 'en').strip().lower()
+    if mode == 'ko':
+        cleaned = re.sub(r'[^가-힣A-Za-z0-9\s]+', ' ', label)
+        cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+        if not cleaned or not re.search(r'[가-힣]', cleaned):
+            return '', ''
+        return label, cleaned
+    if mode == 'zh-en':
+        cleaned = re.sub(r"[^\u4e00-\u9fffA-Za-z'\s]+", ' ', label)
+        cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+        if not cleaned:
+            return '', ''
+        return label, cleaned
+    # Default: English GigaSpeech BPE model.
     cleaned = re.sub(r"[^A-Za-z'\s]+", ' ', label)
     cleaned = re.sub(r'\s+', ' ', cleaned).strip().upper()
     if not cleaned:
@@ -50,16 +64,23 @@ def normalize_english_keyword(raw):
     return label, cleaned
 
 
-def build_bpe_keywords_string(raw_keywords, tokenize_fn, score=1.5, threshold=0.25):
+def normalize_english_keyword(raw):
+    return normalize_keyword(raw, 'en')
+
+
+def build_bpe_keywords_string(raw_keywords, tokenize_fn, score=1.5, threshold=0.25, lang='en'):
     """Convert raw keyword list into sherpa-onnx create_stream(keywords) string."""
     labels = []
     phrases = []
     seen = set()
     for item in raw_keywords or []:
-        label, phrase = normalize_english_keyword(item)
-        if not phrase or phrase in seen:
+        label, phrase = normalize_keyword(item, lang)
+        if not phrase:
             continue
-        seen.add(phrase)
+        dedup_key = phrase.lower()
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
         labels.append(label)
         phrases.append(phrase)
     if not phrases:
@@ -88,44 +109,63 @@ def decode_pcm16(audio_b64):
 
 
 def resolve_model_files(model_dir):
-    def pick(*names):
-        for name in names:
-            path = os.path.join(model_dir, name)
-            if os.path.isfile(path):
-                return path
-        raise FileNotFoundError(f'Missing KWS model file in {model_dir}: {names[0]}')
+    def pick_glob(*patterns):
+        for pat in patterns:
+            matches = sorted(glob.glob(os.path.join(model_dir, pat)))
+            for path in matches:
+                if os.path.isfile(path):
+                    return path
+        raise FileNotFoundError(f'Missing KWS model file in {model_dir}: {patterns[0]}')
+
+    def pick_optional(name):
+        path = os.path.join(model_dir, name)
+        return path if os.path.isfile(path) else ''
 
     return {
-        'encoder': pick(
-            'encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx',
-            'encoder-epoch-12-avg-2-chunk-16-left-64.onnx',
-        ),
-        'decoder': pick(
-            'decoder-epoch-12-avg-2-chunk-16-left-64.onnx',
-            'decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx',
-        ),
-        'joiner': pick(
-            'joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx',
-            'joiner-epoch-12-avg-2-chunk-16-left-64.onnx',
-        ),
-        'tokens': pick('tokens.txt'),
-        'bpe_model': pick('bpe.model'),
+        'encoder': pick_glob('encoder*.int8.onnx', 'encoder*.onnx'),
+        'decoder': pick_glob('decoder*.onnx', 'decoder*.int8.onnx'),
+        'joiner': pick_glob('joiner*.int8.onnx', 'joiner*.onnx'),
+        'tokens': pick_glob('tokens.txt'),
+        'bpe_model': pick_optional('bpe.model'),
+        'en_phone': pick_optional('en.phone'),
     }
+
+
+def load_en_phone_lexicon(path):
+    lex = {}
+    if not path or not os.path.isfile(path):
+        return lex
+    with open(path, 'r', encoding='utf-8') as f:
+        for line in f:
+            parts = line.strip().split()
+            if len(parts) >= 2:
+                lex.setdefault(parts[0].upper(), parts[1:])
+    return lex
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--model', required=True)
+    parser.add_argument('--lang', choices=['en', 'ko', 'zh-en'], default='en')
     args = parser.parse_args()
 
-    import sentencepiece as spm
     import sherpa_onnx
 
     files = resolve_model_files(args.model)
-    sp = spm.SentencePieceProcessor()
-    sp.load(files['bpe_model'])
-    # KeywordSpotter requires a valid keywords_file path even when per-stream
-    # keywords are passed dynamically via create_stream(keywords=...).
+    sp = None
+    if files['bpe_model']:
+        import sentencepiece as spm
+        sp = spm.SentencePieceProcessor()
+        sp.load(files['bpe_model'])
+
+    valid_tokens = set()
+    with open(files['tokens'], 'r', encoding='utf-8') as tf:
+        for line in tf:
+            parts = line.strip().split()
+            if parts:
+                valid_tokens.add(parts[0])
+    en_lex = load_en_phone_lexicon(files['en_phone'])
+
     default_kw_file = os.path.join(args.model, '.empty_keywords.txt')
     if not os.path.isfile(default_kw_file):
         try:
@@ -147,11 +187,34 @@ def main():
         keywords_threshold=0.25,
     )
 
-    def tokenize_bpe(phrases):
-        return [sp.encode_as_pieces(phrase) for phrase in phrases]
+    def tokenize_phrases(phrases):
+        if sp is not None and args.lang in ('en', 'ko'):
+            out = []
+            for phrase in phrases:
+                pieces = [p for p in sp.encode_as_pieces(phrase) if p in valid_tokens]
+                out.append(pieces)
+            return out
+        # Chinese + English phoneme/pinyin model (zh-en-3M)
+        out = []
+        for phrase in phrases:
+            tokens = []
+            for part in re.findall(r"[\u4e00-\u9fff]+|[A-Za-z']+", phrase):
+                if re.match(r'^[\u4e00-\u9fff]+$', part):
+                    res = sherpa_onnx.text2token(
+                        texts=[part],
+                        tokens=files['tokens'],
+                        tokens_type='ppinyin',
+                    )
+                    if res and res[0]:
+                        tokens.extend([t for t in res[0] if t in valid_tokens])
+                else:
+                    phones = en_lex.get(part.upper(), [])
+                    tokens.extend([t for t in phones if t in valid_tokens])
+            out.append(tokens)
+        return out
 
     sessions = {}
-    send({'ready': True})
+    send({'ready': True, 'lang': args.lang})
 
     for line in sys.stdin:
         line = line.strip()
@@ -170,15 +233,16 @@ def main():
                 threshold = float(request.get('threshold') or 0.25)
                 kw_string, accepted = build_bpe_keywords_string(
                     request.get('keywords') or [],
-                    tokenize_bpe,
+                    tokenize_phrases,
                     score=score,
                     threshold=threshold,
+                    lang=args.lang,
                 )
                 if not kw_string:
-                    send({
-                        'ok': False,
-                        'error': 'KWS requires at least one English wake word (e.g. Edith, Hey Edith)',
-                    })
+                    hint = '한글 호출어(예: 이디스)' if args.lang == 'ko' else (
+                        '중국어 또는 영문 호출어' if args.lang == 'zh-en' else '영문 호출어(예: Hey Jarvis)'
+                    )
+                    send({'ok': False, 'error': f'KWS({args.lang})에는 {hint}가 필요합니다'})
                     continue
                 stream = kws.create_stream(keywords=kw_string)
                 label_map = {label.replace(' ', '_'): label for label in accepted}
