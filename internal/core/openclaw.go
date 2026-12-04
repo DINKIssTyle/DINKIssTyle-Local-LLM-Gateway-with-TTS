@@ -6,12 +6,14 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"dinkisstyle-chat/internal/chatharness"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -451,4 +453,96 @@ func handleOpenAIModels(app *App, authMgr *AuthManager) http.HandlerFunc {
 			"data":   data,
 		})
 	}
+}
+
+// injectOpenClawHistoryMessages prepends completed prior turns (and any compacted
+// stateful summary) from the account's server-side chat session into an external
+// OpenClaw request when the account's context strategy is history/stateful.
+func injectOpenClawHistoryMessages(reqMap map[string]any, snapshot chatharness.SessionUISnapshot, summaryText, currentTurnID string, maxTurns, maxChars int) int {
+	if reqMap == nil {
+		return 0
+	}
+	rawMessages, ok := reqMap["messages"].([]any)
+	if !ok || len(rawMessages) == 0 {
+		return 0
+	}
+	if maxTurns <= 0 {
+		maxTurns = 8
+	}
+	if maxChars <= 0 {
+		maxChars = 24000
+	}
+
+	incoming := extractRecentPriorTurns(reqMap, chatharness.SessionUISnapshot{}, maxTurns*2)
+	selected := make([]recentContextTurn, 0, maxTurns)
+	usedChars := 0
+	for i := len(snapshot.Turns) - 1; i >= 0 && len(selected) < maxTurns; i-- {
+		turn := snapshot.Turns[i]
+		if (currentTurnID != "" && turn.TurnID == currentTurnID) ||
+			(turn.Status != "" && turn.Status != "completed") ||
+			strings.TrimSpace(turn.UserContent) == "" ||
+			strings.TrimSpace(turn.AssistantContent) == "" {
+			continue
+		}
+		user := strings.TrimSpace(turn.UserContent)
+		answer := strings.TrimSpace(followupThinkingStrip.ReplaceAllString(turn.AssistantContent, ""))
+		if user == "" || answer == "" {
+			continue
+		}
+		alreadySent := false
+		for _, sent := range incoming {
+			if (sent.User == user && sent.Assistant == answer) ||
+				(sent.User == compactText(user, 800) && sent.Assistant == compactText(answer, 1200)) {
+				alreadySent = true
+				break
+			}
+		}
+		if alreadySent {
+			continue
+		}
+		turnChars := len([]rune(user)) + len([]rune(answer))
+		if len(selected) > 0 && usedChars+turnChars > maxChars {
+			break
+		}
+		selected = append(selected, recentContextTurn{User: user, Assistant: answer})
+		usedChars += turnChars
+	}
+
+	summaryText = strings.TrimSpace(summaryText)
+	if len(selected) == 0 && summaryText == "" {
+		return 0
+	}
+	slices.Reverse(selected)
+
+	// Keep leading system messages first, then summary + history turns, then incoming messages.
+	splitIdx := 0
+	for splitIdx < len(rawMessages) {
+		msg, ok := rawMessages[splitIdx].(map[string]any)
+		if !ok {
+			break
+		}
+		role, _ := msg["role"].(string)
+		if !strings.EqualFold(strings.TrimSpace(role), "system") {
+			break
+		}
+		splitIdx++
+	}
+
+	rebuilt := make([]any, 0, len(rawMessages)+len(selected)*2+1)
+	rebuilt = append(rebuilt, rawMessages[:splitIdx]...)
+	if summaryText != "" {
+		rebuilt = append(rebuilt, map[string]any{
+			"role":    "system",
+			"content": "Earlier conversation summary:\n" + summaryText,
+		})
+	}
+	for _, turn := range selected {
+		rebuilt = append(rebuilt,
+			map[string]any{"role": "user", "content": turn.User},
+			map[string]any{"role": "assistant", "content": turn.Assistant},
+		)
+	}
+	rebuilt = append(rebuilt, rawMessages[splitIdx:]...)
+	reqMap["messages"] = rebuilt
+	return len(selected)
 }

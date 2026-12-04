@@ -552,3 +552,167 @@ func TestOpenClawV1ModelsEndpointAndHTTPCompatibility(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenClawAssemblesContextByAccountStrategyAndMemory(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		llmMode         string
+		contextStrategy string
+		enableMemory    bool
+		expectHistory   bool
+		expectMemory    bool
+	}{
+		{name: "history_with_memory", llmMode: "standard", contextStrategy: "history", enableMemory: true, expectHistory: true, expectMemory: true},
+		{name: "stateful_with_memory", llmMode: "stateful", contextStrategy: "stateful", enableMemory: true, expectHistory: true, expectMemory: true},
+		{name: "none_disables_context", llmMode: "standard", contextStrategy: "none", enableMemory: true, expectHistory: false, expectMemory: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := mcp.InitDB(filepath.Join(t.TempDir(), "openclaw_ctx.db")); err != nil {
+				t.Fatal(err)
+			}
+			defer mcp.CloseDB()
+
+			if _, err := mcp.InsertMemory("alice", "사용자가 가장 좋아하는 커피는 에티오피아 예가체프 핸드드립이다."); err != nil {
+				t.Fatal(err)
+			}
+			priorSnap := chatharness.EncodeUISnapshot(chatharness.SessionUISnapshot{
+				Turns: []chatharness.SessionTurnSnapshot{
+					{
+						TurnID:           "turn-prior-1",
+						Status:           "completed",
+						UserContent:      "어제 예약한 부산 호텔 체크인 시간이 몇 시였지?",
+						AssistantContent: "어제 예약한 부산 호텔 체크인 시간은 오후 3시입니다.",
+					},
+				},
+			})
+			if _, err := mcp.UpsertChatSession(mcp.ChatSessionEntry{
+				UserID:      "alice",
+				SessionKey:  "default",
+				Status:      "idle",
+				UIStateJSON: priorSnap,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			var capturedBody string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				raw, _ := json.Marshal(body)
+				capturedBody = string(raw)
+				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"확인했습니다\"}}]}\n\ndata: [DONE]\n\n")
+			}))
+			defer upstream.Close()
+
+			mode := tc.llmMode
+			strategy := tc.contextStrategy
+			memory := tc.enableMemory
+			am := &AuthManager{users: map[string]*User{
+				"alice": {
+					ID: "alice",
+					Settings: UserSettings{
+						LLMMode:         &mode,
+						ContextStrategy: &strategy,
+						EnableMemory:    &memory,
+						OpenClaw: OpenClawSettings{
+							Enabled:   true,
+							Model:     "qwen-test",
+							TokenHash: hashToken("dkst_oc_ctx"),
+						},
+					},
+				},
+			}}
+			app := &App{llmEndpoint: upstream.URL, llmMode: tc.llmMode}
+
+			req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"openclaw","messages":[{"role":"user","content":"거기 체크인 시간이랑 내가 좋아하는 커피 알려줘"}]}`))
+			req.Header.Set("Authorization", "Bearer dkst_oc_ctx")
+			out := httptest.NewRecorder()
+			AuthMiddleware(am, func(w http.ResponseWriter, r *http.Request) { handleChat(w, r, app, am) }).ServeHTTP(out, req)
+			if out.Code != 200 {
+				t.Fatalf("status=%d body=%s", out.Code, out.Body.String())
+			}
+
+			hasHistory := strings.Contains(capturedBody, "부산 호텔 체크인 시간은 오후 3시")
+			if hasHistory != tc.expectHistory {
+				t.Fatalf("history presence=%v want=%v payload=%s", hasHistory, tc.expectHistory, capturedBody)
+			}
+			hasMemory := strings.Contains(capturedBody, "에티오피아 예가체프")
+			if hasMemory != tc.expectMemory {
+				t.Fatalf("memory presence=%v want=%v payload=%s", hasMemory, tc.expectMemory, capturedBody)
+			}
+		})
+	}
+}
+
+func TestOpenClawGemma4RetrievalInjectsRoleHistoryAndSkipsStaleRecencyActiveTurn(t *testing.T) {
+	if err := mcp.InitDB(filepath.Join(t.TempDir(), "openclaw_gemma4.db")); err != nil {
+		t.Fatal(err)
+	}
+	defer mcp.CloseDB()
+
+	snap := chatharness.EncodeUISnapshot(chatharness.SessionUISnapshot{
+		Turns: []chatharness.SessionTurnSnapshot{
+			{TurnID: "turn-old", Status: "completed", UserContent: "내가 뭐라고 했지?", AssistantContent: "방금 사용자님께서 \"내가 뭐라고 했지?\"라고 질문하셨습니다."},
+			{TurnID: "turn-1", Status: "completed", UserContent: "날씨 어때?", AssistantContent: "맑습니다."},
+			{TurnID: "turn-2", Status: "completed", UserContent: "점심 추천해줘", AssistantContent: "비빔밥 추천합니다."},
+			{TurnID: "turn-3", Status: "completed", UserContent: "저녁은?", AssistantContent: "삼겹살 어떨까요?"},
+			{TurnID: "turn-4", Status: "completed", UserContent: "너는 누구지?", AssistantContent: "저는 사용자님의 AI 비서이며, 저의 이름은 이디스입니다."},
+		},
+	})
+	if _, err := mcp.UpsertChatSession(mcp.ChatSessionEntry{
+		UserID:      "alice",
+		SessionKey:  "default",
+		Status:      "idle",
+		UIStateJSON: snap,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var captured map[string]any
+	var capturedRaw string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&captured)
+		raw, _ := json.Marshal(captured)
+		capturedRaw = string(raw)
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"이디스라고 대답했습니다\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+
+	strategy := "retrieval"
+	memory := false
+	am := &AuthManager{users: map[string]*User{
+		"alice": {
+			ID: "alice",
+			Settings: UserSettings{
+				ContextStrategy: &strategy,
+				EnableMemory:    &memory,
+				OpenClaw: OpenClawSettings{
+					Enabled:   true,
+					Model:     "gemma-4-e2b-it-oq4e-mtp",
+					TokenHash: hashToken("dkst_oc_gemma"),
+				},
+			},
+		},
+	}}
+	app := &App{llmEndpoint: upstream.URL, llmMode: "stateful"}
+
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"openclaw","messages":[{"role":"user","content":"그래 방금전에 뭐라고 대답했어?"}]}`))
+	req.Header.Set("Authorization", "Bearer dkst_oc_gemma")
+	out := httptest.NewRecorder()
+	AuthMiddleware(am, func(w http.ResponseWriter, r *http.Request) { handleChat(w, r, app, am) }).ServeHTTP(out, req)
+	if out.Code != 200 {
+		t.Fatalf("status=%d body=%s", out.Code, out.Body.String())
+	}
+
+	msgs, _ := captured["messages"].([]any)
+	// Must include system + prior user/assistant role pairs + current user message (far more than 2 messages).
+	if len(msgs) < 4 {
+		t.Fatalf("expected role history messages for Gemma 4 OpenClaw, got %d messages: %s", len(msgs), capturedRaw)
+	}
+	if !strings.Contains(capturedRaw, "저의 이름은 이디스입니다.") {
+		t.Fatalf("missing immediately preceding turn in role history: %s", capturedRaw)
+	}
+	if strings.Contains(capturedRaw, "turn-old") {
+		t.Fatalf("stale older turn leaked into ACTIVE CONTEXT for immediate recency question: %s", capturedRaw)
+	}
+}

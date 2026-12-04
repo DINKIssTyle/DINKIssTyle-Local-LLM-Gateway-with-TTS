@@ -109,7 +109,7 @@ func PrepareRequest(input RequestInput) (PreparedRequest, error) {
 	removedProviderTools := removeProviderToolControls(reqMap)
 
 	useNativeTools := input.EnableTools && strings.TrimSpace(strings.ToLower(input.LLMMode)) != "stateful"
-	includeRetrievalMemory := contextStrategy == "retrieval"
+	includeRetrievalMemory := contextStrategy == "retrieval" || (contextStrategy != "none" && input.RetrievalInjected)
 	compactTaskInstructions := ""
 	if !glassesProfile {
 		compactTaskInstructions = promptkit.BuildCompactTaskInstructions(prepared.InitialUserInputText)

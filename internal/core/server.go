@@ -5627,7 +5627,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 						messages[len(messages)-1] = map[string]any{"role": "user", "content": glassesTurn.Question}
 					}
 				}
-			} else if gemmaFromNative && !glassesChat && contextStrategy != "none" && statefulResetReason == "" && userID != "" {
+			} else if (gemmaFromNative || aliasApplied) && !glassesChat && contextStrategy != "none" && statefulResetReason == "" && userID != "" {
 				if hasResolvedChatSession {
 					fallback = chatharness.ParseUISnapshot(resolvedChatSession.UIStateJSON).Turns
 				} else if session, err := mcp.GetCurrentChatSession(userID); err == nil {
@@ -5635,6 +5635,16 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				}
 			}
 			gemmaHasRoleHistory = chatharness.PrepareGemma4History(routedBody, fallback)
+		}
+		if aliasApplied && contextStrategy == "history" && !gemmaHasRoleHistory && hasResolvedChatSession {
+			injectOpenClawHistoryMessages(
+				routedBody,
+				chatharness.ParseUISnapshot(resolvedChatSession.UIStateJSON),
+				resolvedChatSession.SummaryText,
+				clientTurnID,
+				serverStatefulTurnLimitValue,
+				serverStatefulCharBudgetValue,
+			)
 		}
 		body, _ = json.Marshal(routedBody)
 	}
@@ -5762,6 +5772,10 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			})
 		}
 	}
+	if aliasApplied && contextStrategy == "history" && profileAnswer == "" && enableMemory && strings.TrimSpace(userID) != "" && chatCtx.Err() == nil && !turnGate.SkipMemorySearch {
+		autoContextDebug = mcp.FastMemoryContextWithOptions(userID, initialUserInputText, useMemoryVectors)
+		autoContext = autoContextDebug.Context
+	}
 	if contextStrategy == "retrieval" {
 		if profileAnswer == "" && enableMemory && strings.TrimSpace(userID) != "" && chatCtx.Err() == nil {
 			if !turnGate.SkipMemorySearch {
@@ -5812,6 +5826,10 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		if strings.TrimSpace(userProfileFacts) != "" {
 			log.Printf("[handleChat] Loaded %d chars of user profile facts for %s", len(userProfileFacts), userID)
 		}
+	}
+	if aliasApplied && contextStrategy == "history" && profileAnswer == "" && enableMemory && strings.TrimSpace(userID) != "" && chatCtx.Err() == nil && !turnGate.SkipMemorySearch {
+		autoContextDebug = mcp.FastMemoryContextWithOptions(userID, initialUserInputText, useMemoryVectors)
+		autoContext = autoContextDebug.Context
 	}
 	if contextStrategy == "retrieval" {
 		AddDebugTrace("chat", "context.retrieval", "Collected retrieval context for prompt injection", map[string]interface{}{

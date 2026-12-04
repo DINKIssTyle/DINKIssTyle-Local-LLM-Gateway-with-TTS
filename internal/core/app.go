@@ -67,8 +67,10 @@ type App struct {
 	modelCacheMux  sync.RWMutex
 	modelCacheTime time.Time
 
-	baseListener    net.Listener // Primary TCP listener for hybrid HTTP/HTTPS
-	secondaryServer *http.Server // Secondary HTTP server for backward compatibility
+	baseListener       net.Listener // Primary TCP listener for hybrid HTTP/HTTPS
+	secondaryListener  net.Listener // Secondary TCP listener for hybrid HTTP/HTTPS
+	secondaryServer    *http.Server // Secondary HTTP server for backward compatibility
+	secondaryTLSServer *http.Server // Secondary HTTPS server sharing the web certificate
 }
 
 // AppConfig holds the persistent application configuration
@@ -1177,18 +1179,60 @@ func (a *App) StartServer(port string) error {
 		}
 	}()
 
-	// Also start a secondary HTTP port for absolute compatibility if requested (legacy behavior)
-	go func() {
-		log.Printf("[SERVER] Starting Secondary HTTP Server on :%s", httpPort)
-		// We use a separate server instance for this to avoid port collisions
+	// Also start the secondary port with hybrid HTTP/HTTPS sharing the web certificate.
+	secondaryListener, secErr := net.Listen("tcp", ":"+httpPort)
+	if secErr != nil {
+		log.Printf("[SERVER] Failed to start secondary listener on :%s: %v", httpPort, secErr)
+	} else {
+		a.secondaryListener = secondaryListener
+		secTLSChan := make(chan net.Conn)
+		secHTTPChan := make(chan net.Conn)
 		a.secondaryServer = &http.Server{
 			Addr:    ":" + httpPort,
 			Handler: redirectHandler,
 		}
-		if err := a.secondaryServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Printf("[SERVER] Secondary HTTP error: %v", err)
+		a.secondaryTLSServer = &http.Server{
+			Addr:    ":" + httpPort,
+			Handler: loggingMux,
 		}
-	}()
+
+		go func() {
+			for {
+				conn, err := secondaryListener.Accept()
+				if err != nil {
+					if a.isRunning {
+						log.Printf("[HYBRID-SECONDARY] Accept error: %v", err)
+					}
+					return
+				}
+				go a.sniffProtocol(conn, secTLSChan, secHTTPChan)
+			}
+		}()
+
+		go func() {
+			log.Printf("[SERVER] Starting Secondary HTTPS Server on :%s (Hybrid)", httpPort)
+			secTLSListener := &chanListener{
+				addr:  secondaryListener.Addr(),
+				conns: secTLSChan,
+				done:  make(chan struct{}),
+			}
+			if err := a.secondaryTLSServer.ServeTLS(secTLSListener, certFile, keyFile); err != nil && err != http.ErrServerClosed {
+				log.Printf("[SERVER] Secondary HTTPS error: %v", err)
+			}
+		}()
+
+		go func() {
+			log.Printf("[SERVER] Starting Secondary HTTP Server on :%s (Hybrid)", httpPort)
+			secHTTPListener := &chanListener{
+				addr:  secondaryListener.Addr(),
+				conns: secHTTPChan,
+				done:  make(chan struct{}),
+			}
+			if err := a.secondaryServer.Serve(secHTTPListener); err != nil && err != http.ErrServerClosed {
+				log.Printf("[SERVER] Secondary HTTP error: %v", err)
+			}
+		}()
+	}
 
 	a.isRunning = true
 	UpdateTrayServerState(true)
@@ -1260,6 +1304,17 @@ func (a *App) StopServer() error {
 		if err := a.httpServer.Shutdown(ctx); err != nil {
 			log.Printf("[SERVER] HTTP Shutdown error: %v", err)
 			a.httpServer.Close()
+		}
+	}
+
+	if a.secondaryListener != nil {
+		a.secondaryListener.Close()
+	}
+
+	if a.secondaryTLSServer != nil {
+		if err := a.secondaryTLSServer.Shutdown(ctx); err != nil {
+			log.Printf("[SERVER] Secondary HTTPS Shutdown error: %v", err)
+			a.secondaryTLSServer.Close()
 		}
 	}
 
