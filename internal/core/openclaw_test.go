@@ -437,3 +437,118 @@ func TestOpenClawRetrievalKeepsTurnsWithoutWebHeaders(t *testing.T) {
 		t.Fatal("invalid turn tracking", calls, turns)
 	}
 }
+
+func TestOpenClawRoutedStatefulConnectionUsesOpenAIFormatAndFiltersWebEvents(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%v", stream), func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/chat/completions" {
+					t.Errorf("expected OpenAI /v1/chat/completions, got %s", r.URL.Path)
+				}
+				fmt.Fprint(w, "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK_STATEFUL\"}}]}\n\ndata: [DONE]\n\n")
+			}))
+			defer upstream.Close()
+			disabled := false
+			am := &AuthManager{users: map[string]*User{
+				"alice": {
+					ID: "alice",
+					Settings: UserSettings{
+						EnableMemory: &disabled,
+						OpenClaw: OpenClawSettings{
+							Enabled:   true,
+							Model:     routedModel("native-conn", "qwen-model"),
+							TokenHash: hashToken("dkst_oc_stateful"),
+						},
+					},
+				},
+			}}
+			app := &App{
+				llmEndpoint:    "http://127.0.0.1:1",
+				llmMode:        "stateful",
+				llmConnections: []LLMConnection{{ID: "native-conn", Endpoint: upstream.URL, Mode: "stateful", APIKey: "secret"}},
+			}
+			req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(fmt.Sprintf(`{"model":"openclaw","stream":%v,"messages":[{"role":"user","content":"$python-calculator hello"}]}`, stream)))
+			req.Header.Set("Authorization", "Bearer dkst_oc_stateful")
+			out := httptest.NewRecorder()
+			AuthMiddleware(am, func(w http.ResponseWriter, r *http.Request) { handleChat(w, r, app, am) }).ServeHTTP(out, req)
+			if out.Code != 200 {
+				t.Fatalf("status=%d body=%s", out.Code, out.Body.String())
+			}
+			bodyStr := out.Body.String()
+			if !strings.Contains(bodyStr, "OK_STATEFUL") {
+				t.Fatalf("missing content: %s", bodyStr)
+			}
+			if stream {
+				if strings.Contains(bodyStr, "skill.applied") || strings.Contains(bodyStr, "request.complete") {
+					t.Fatalf("web-only custom events leaked into OpenClaw SSE stream: %s", bodyStr)
+				}
+				if !strings.Contains(bodyStr, "data: [DONE]") {
+					t.Fatalf("missing [DONE] marker in OpenClaw SSE stream: %s", bodyStr)
+				}
+			}
+		})
+	}
+}
+
+func TestOpenClawV1ModelsEndpointAndHTTPCompatibility(t *testing.T) {
+	am := &AuthManager{users: map[string]*User{
+		"alice": {
+			ID:   "alice",
+			Role: "user",
+			Settings: UserSettings{
+				OpenClaw: OpenClawSettings{
+					Enabled:   true,
+					Model:     "secret-upstream-model",
+					TokenHash: hashToken("dkst_oc_alice"),
+				},
+			},
+		},
+	}}
+	app := &App{authMgr: am}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/models", AuthMiddleware(am, handleOpenAIModels(app, am)))
+	handler := httpCompatibilityHandler(mux, "2806")
+
+	// GET /v1/models with valid OpenClaw token over HTTP compatibility port must not redirect and must return openclaw model list.
+	req := httptest.NewRequest(http.MethodGet, "http://localhost:2807/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer dkst_oc_alice")
+	out := httptest.NewRecorder()
+	handler.ServeHTTP(out, req)
+	if out.Code != http.StatusOK {
+		t.Fatalf("expected 200 for GET /v1/models, got %d body=%s", out.Code, out.Body.String())
+	}
+	if strings.Contains(out.Body.String(), "secret-upstream-model") {
+		t.Fatalf("leaked upstream model name in /v1/models: %s", out.Body.String())
+	}
+	var payload struct {
+		Object string `json:"object"`
+		Data   []struct {
+			ID     string `json:"id"`
+			Object string `json:"object"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(out.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("invalid json: %v body=%s", err, out.Body.String())
+	}
+	if payload.Object != "list" || len(payload.Data) != 1 || payload.Data[0].ID != "openclaw" || payload.Data[0].Object != "model" {
+		t.Fatalf("unexpected /v1/models response: %+v", payload)
+	}
+
+	// POST /v1/models with OpenClaw token must be rejected.
+	postReq := httptest.NewRequest(http.MethodPost, "http://localhost:2807/v1/models", nil)
+	postReq.Header.Set("Authorization", "Bearer dkst_oc_alice")
+	postOut := httptest.NewRecorder()
+	handler.ServeHTTP(postOut, postReq)
+	if postOut.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for POST /v1/models with OpenClaw token, got %d", postOut.Code)
+	}
+
+	// Agent-qualified OpenClaw aliases (e.g. openclaw/default, openclaw:main) resolve to the account's target model.
+	for _, alias := range []string{"openclaw", "openclaw/default", "openclaw:main"} {
+		target, applied, err := am.resolveOpenClawModel(alias, "alice")
+		if err != nil || !applied || target != "secret-upstream-model" {
+			t.Fatalf("alias %q failed: target=%q applied=%v err=%v", alias, target, applied, err)
+		}
+	}
+}

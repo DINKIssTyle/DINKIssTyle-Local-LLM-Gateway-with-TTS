@@ -764,10 +764,12 @@ func AuthMiddleware(am *AuthManager, next http.HandlerFunc) http.HandlerFunc {
 		var user *User
 		var valid bool
 		if strings.HasPrefix(token, openClawTokenPrefix) {
-			if r.Method == http.MethodPost && (r.URL.Path == "/v1/chat/completions" || r.URL.Path == "/api/v1/chat") {
+			allowedOpenClaw := (r.Method == http.MethodPost && (r.URL.Path == "/v1/chat/completions" || r.URL.Path == "/api/v1/chat")) ||
+				(r.Method == http.MethodGet && r.URL.Path == "/v1/models")
+			if allowedOpenClaw {
 				user, valid = am.validateOpenClawToken(token)
 				if valid {
-					log.Printf("[OpenClaw] Authenticated account=%q from %s", user.ID, r.RemoteAddr)
+					log.Printf("[OpenClaw] Authenticated account=%q from %s (%s %s)", user.ID, r.RemoteAddr, r.Method, r.URL.Path)
 					r = r.WithContext(context.WithValue(r.Context(), openClawAuthKey{}, true))
 				}
 			}

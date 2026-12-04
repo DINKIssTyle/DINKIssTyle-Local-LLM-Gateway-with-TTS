@@ -3,7 +3,7 @@
  * Copyright (C) 2026 DINKI'ssTyle. All rights reserved.
  */
 
-const CACHE_NAME = 'dkst-chat-v81';
+const CACHE_NAME = 'dkst-chat-v82';
 const ASSETS = [
     '/',
     '/index.html',
@@ -13,7 +13,6 @@ const ASSETS = [
     '/fonts.css?v=2',
     '/styles/tokens.css?v=2',
     '/style.css?v=28',
-    '/styles/sidebar.css?v=6',
     '/styles/cards.css?v=6',
     '/icons.css?v=5',
     '/app-utils.js?v=4',
@@ -25,8 +24,6 @@ const ASSETS = [
     '/app-tts.js?v=17',
     '/vendor/supertonic3-worker.js',
     '/app-session.js?v=3',
-    '/app-history-cache.js?v=1',
-    '/app-history.js?v=4',
     '/app-cards.js?v=1',
     '/app-stream-protocol.js?v=1',
     '/app-chat-streaming.js?v=3',
@@ -34,7 +31,7 @@ const ASSETS = [
     '/app-progress-ui.js?v=1',
     '/app-mic.js?v=6',
     '/haptics.js',
-    '/app.js?v=58',
+    '/app.js?v=59',
     '/icons.css',
     '/public/icon-512.png',
     '/site.webmanifest',

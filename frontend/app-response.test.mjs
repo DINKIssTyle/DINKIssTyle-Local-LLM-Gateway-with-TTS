@@ -85,7 +85,12 @@ test('server completion immediately replaces provisional text and source links',
         AppState: { session: { replay: { messageBuffers: new Map() } } },
         finalizeMessageContent: (id, text) => rendered.push(text),
         upsertChatMessageState: message => saved.push(message),
-        setAssistantActionBarReady: () => {}
+        setAssistantActionBarReady: () => {},
+        finalizeActivityShell: () => {},
+        getAssistantMessageParts: () => ({}),
+        finalizeReasoningStatus: () => {},
+        config: { hideThink: false },
+        parseFiniteMs: (v) => (Number.isFinite(Number(v)) ? Number(v) : 0)
     };
     runInNewContext(source.slice(start, end), context);
     const ctx = { elementId: 'answer', turnId: 'turn', fullText: 'provisional URL' };

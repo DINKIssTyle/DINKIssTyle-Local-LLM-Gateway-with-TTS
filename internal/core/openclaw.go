@@ -134,6 +134,8 @@ func (w *openClawJSONResponse) finish(dst http.ResponseWriter) {
 			return
 		}
 		var chunk struct {
+			Type    string `json:"type"`
+			Content string `json:"content"`
 			Choices []struct {
 				Delta struct {
 					Content string `json:"content"`
@@ -141,8 +143,12 @@ func (w *openClawJSONResponse) finish(dst http.ResponseWriter) {
 			} `json:"choices"`
 		}
 		if json.Unmarshal([]byte(block.Data), &chunk) == nil {
-			for _, choice := range chunk.Choices {
-				content.WriteString(choice.Delta.Content)
+			if len(chunk.Choices) > 0 {
+				for _, choice := range chunk.Choices {
+					content.WriteString(choice.Delta.Content)
+				}
+			} else if chunk.Type == "message.delta" && chunk.Content != "" {
+				content.WriteString(chunk.Content)
 			}
 		}
 	}
@@ -151,6 +157,56 @@ func (w *openClawJSONResponse) finish(dst http.ResponseWriter) {
 		"id": "chatcmpl-" + rand.Text(), "object": "chat.completion", "created": time.Now().Unix(), "model": "openclaw",
 		"choices": []any{map[string]any{"index": 0, "message": map[string]string{"role": "assistant", "content": content.String()}, "finish_reason": "stop"}},
 	})
+}
+
+// filterOpenClawStreamPayload keeps only standard OpenAI Chat Completions SSE
+// frames for external OpenClaw clients (converting any internal message.delta
+// fallback into a standard choices delta) and drops web-only custom events.
+func filterOpenClawStreamPayload(payload string) (string, bool) {
+	trimmed := strings.TrimSpace(payload)
+	if trimmed == "" {
+		return "", false
+	}
+	if !strings.HasPrefix(trimmed, "data:") {
+		return "", false
+	}
+	data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+	if data == "" {
+		return "", false
+	}
+	if data == "[DONE]" {
+		return "data: [DONE]", true
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(data), &obj); err != nil {
+		return "", false
+	}
+	if _, hasChoices := obj["choices"]; hasChoices {
+		return trimmed, true
+	}
+	if _, hasError := obj["error"]; hasError {
+		return trimmed, true
+	}
+	if msgType, _ := obj["type"].(string); msgType == "message.delta" {
+		if text, _ := obj["content"].(string); text != "" {
+			chunk, err := json.Marshal(map[string]any{
+				"id":      "chatcmpl-" + rand.Text(),
+				"object":  "chat.completion.chunk",
+				"created": time.Now().Unix(),
+				"model":   "openclaw",
+				"choices": []any{
+					map[string]any{
+						"index": 0,
+						"delta": map[string]string{"content": text},
+					},
+				},
+			})
+			if err == nil {
+				return "data: " + string(chunk), true
+			}
+		}
+	}
+	return "", false
 }
 
 // OpenClawSettings belongs to one account; only a hash of the external token
@@ -314,8 +370,13 @@ func (am *AuthManager) validateOpenClawToken(token string) (*User, bool) {
 	return nil, false
 }
 
+func isOpenClawModelAlias(model string) bool {
+	trimmed := strings.TrimSpace(model)
+	return trimmed == "openclaw" || strings.HasPrefix(trimmed, "openclaw/") || strings.HasPrefix(trimmed, "openclaw:")
+}
+
 func (am *AuthManager) resolveOpenClawModel(model, userID string) (string, bool, error) {
-	if model != "openclaw" {
+	if !isOpenClawModelAlias(model) {
 		return model, false, nil
 	}
 	if am == nil {
@@ -328,4 +389,66 @@ func (am *AuthManager) resolveOpenClawModel(model, userID string) (string, bool,
 		return "", false, fmt.Errorf("계정 설정에서 openclaw 연결을 켜고 대상 모델을 선택하세요")
 	}
 	return user.Settings.OpenClaw.Model, true, nil
+}
+
+// handleOpenAIModels serves GET /v1/models for OpenAI-compatible external clients
+// such as Even Realities Custom Agent / OpenClaw.
+func handleOpenAIModels(app *App, authMgr *AuthManager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		userID := strings.TrimSpace(r.Header.Get("X-User-ID"))
+		created := time.Now().Unix()
+
+		if external, _ := r.Context().Value(openClawAuthKey{}).(bool); external {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object": "list",
+				"data": []map[string]any{
+					{
+						"id":       "openclaw",
+						"object":   "model",
+						"created":  created,
+						"owned_by": "dkst",
+					},
+				},
+			})
+			return
+		}
+
+		data := make([]map[string]any, 0, 8)
+		if authMgr != nil && userID != "" {
+			if _, ok, err := authMgr.resolveOpenClawModel("openclaw", userID); err == nil && ok {
+				data = append(data, map[string]any{
+					"id":       "openclaw",
+					"object":   "model",
+					"created":  created,
+					"owned_by": "dkst",
+				})
+			}
+		}
+		if app != nil && userID != "" {
+			if models, err := app.GetOpenClawModels(userID); err == nil {
+				for _, m := range models {
+					id := strings.TrimSpace(m["id"])
+					if id == "" || id == "openclaw" {
+						continue
+					}
+					data = append(data, map[string]any{
+						"id":       id,
+						"object":   "model",
+						"created":  created,
+						"owned_by": "dkst",
+					})
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": "list",
+			"data":   data,
+		})
+	}
 }

@@ -2100,18 +2100,11 @@ const savedTurnModalTitleSaveBtn = document.getElementById('saved-turn-inline-ti
 const savedTurnModalTitleCancelBtn = document.getElementById('saved-turn-inline-title-cancel');
 const osTTSVoiceSelect = document.getElementById('cfg-os-tts-voice');
 const ttsStatusBar = document.getElementById('tts-status-bar');
-const sidebarBackdrop = document.getElementById('sidebar-backdrop');
-const sidebarHistoryList = document.getElementById('sidebar-history-list');
-const sidebarSearchInput = document.getElementById('sidebar-history-search');
-const sidebarSearchClear = document.getElementById('sidebar-history-search-clear');
-const historyImportInput = document.getElementById('history-import-input');
 let chatUIController = null;
 let chatStreamingController = null;
 let progressController = null;
 let micController = null;
-let historyController = null;
 let reasoningLiveTimer = null;
-let isNewChatDraftMode = false;
 let chatSessionViewEpoch = 0;
 
 function bumpChatSessionViewEpoch() {
@@ -2119,23 +2112,9 @@ function bumpChatSessionViewEpoch() {
     return chatSessionViewEpoch;
 }
 
-function isSessionMatchingActiveView(sessionOrId) {
-    if (isInNewChatDraftMode()) return false;
-    const activeId = historyController?.getActiveSessionId?.();
-    const activeKey = (activeId !== null && activeId !== undefined && String(activeId).trim() !== '')
-        ? String(activeId).trim()
-        : '';
-    if (!activeKey) return true;
-    const candidateRaw = (sessionOrId && typeof sessionOrId === 'object')
-        ? (sessionOrId.ID ?? sessionOrId.id ?? sessionOrId.SessionID ?? sessionOrId.session_id)
-        : sessionOrId;
-    const candidateKey = (candidateRaw !== null && candidateRaw !== undefined && String(candidateRaw).trim() !== '')
-        ? String(candidateRaw).trim()
-        : '';
-    if (!candidateKey) return true;
-    return candidateKey === activeKey;
+function isSessionMatchingActiveView(_sessionOrId) {
+    return true;
 }
-let lastRenderedHistorySessionId = '';
 
 function snapChatToBottomImmediate() {
     if (!chatMessages) return;
@@ -2153,10 +2132,6 @@ function snapChatToBottomImmediate() {
 }
 
 function isInNewChatDraftMode() {
-    if (isNewChatDraftMode) return true;
-    if (AppState.session.didInitialBootstrap && historyController && !historyController.getActiveSessionId()) {
-        return true;
-    }
     return false;
 }
 
@@ -2306,7 +2281,6 @@ const sessionController = appSession.createSessionController({
     deps: {
         buildSessionFetchOptions,
         getCurrentUser: () => AppState.session.currentUser,
-        onChatHistoryExternalSync: (payload) => historyController?.handleExternalSync?.(payload),
         onExternalConfigSync: () => syncServerConfig({ log: true }),
         onLLMActivitySyncState: (state) => applyExternalLLMActivityState(state),
         onSavedTurnsExternalSync: () => loadSavedTurns()
@@ -3160,11 +3134,6 @@ async function refreshSessionStateFromServer() {
 async function bootstrapInitialChatView() {
     if (AppState.session.didInitialBootstrap) return;
     AppState.session.didInitialBootstrap = true;
-
-    initModernSidebarAndHistory();
-    if (historyController) {
-        historyController.loadSessions().catch((e) => console.warn('Initial history list load failed:', e));
-    }
 
     let restoredFromSession = false;
     try {
@@ -4020,14 +3989,12 @@ async function fetchLastSession() {
     return sessionController.fetchLastSession();
 }
 
-async function fetchCurrentChatSession(sessionId = null) {
-    const activeId = sessionId ?? historyController?.getActiveSessionId?.() ?? null;
-    return sessionController.fetchCurrentChatSession(activeId);
+async function fetchCurrentChatSession() {
+    return sessionController.fetchCurrentChatSession(null);
 }
 
-async function fetchCurrentChatSessionEvents(afterSeq = 0, limit = 400, sessionId = null) {
-    const activeId = sessionId ?? historyController?.getActiveSessionId?.() ?? null;
-    return sessionController.fetchCurrentChatSessionEvents(afterSeq, limit, activeId);
+async function fetchCurrentChatSessionEvents(afterSeq = 0, limit = 400) {
+    return sessionController.fetchCurrentChatSessionEvents(afterSeq, limit, null);
 }
 
 async function fastForwardChatSessionEvents(limit = 400) {
@@ -4117,15 +4084,12 @@ function startChatSessionEventStream() {
     if (!AppState.session.currentUser || isInNewChatDraftMode()) return;
     if (AppState.session.eventStreamSource) return;
 
-    const activeSessionId = historyController?.getActiveSessionId?.() ?? null;
     const streamEpoch = chatSessionViewEpoch;
     const isStaleStream = () => (
         source !== AppState.session.eventStreamSource
         || streamEpoch !== chatSessionViewEpoch
-        || isInNewChatDraftMode()
     );
     const source = sessionController.openCurrentChatSessionEventStream({
-        sessionId: activeSessionId,
         afterSeq: AppState.session.eventSeq,
         onOpen: () => {
             if (isStaleStream()) return;
@@ -4609,8 +4573,6 @@ function ensureServerReplayAssistant(turnId, sessionId, seq) {
 }
 
 function applyCurrentChatSessionSnapshot(session) {
-    if (isInNewChatDraftMode()) return;
-    if (session && !isSessionMatchingActiveView(session)) return;
     if (session && AppState.session.currentCache && AppState.session.currentCache.ID !== session.ID) {
         resetServerChatReplayState();
     }
@@ -4640,9 +4602,6 @@ function applyCurrentChatSessionSnapshot(session) {
     }
 
     AppState.session.currentCache = session;
-    if (session?.ID && historyController && !historyController.getActiveSessionId()) {
-        historyController.setActiveSessionId(session.ID);
-    }
     AppState.chat.passive.sessionLLMRunning = String(session?.Status || '').trim().toLowerCase() === 'running';
     if (!AppState.session.isRestoring) {
         syncSnapshotUserMessages(session);
@@ -4675,7 +4634,6 @@ function applyCurrentChatSessionSnapshot(session) {
 
 function applyCurrentChatSessionEvent(entry) {
     if (!entry?.EventType) return;
-    if (isInNewChatDraftMode() || !isSessionMatchingActiveView(entry.SessionID)) return;
     // Polling and SSE can deliver the same persisted event concurrently.
     const eventSeq = Number(entry.EventSeq || 0);
     if (eventSeq > 0 && eventSeq <= AppState.session.eventSeq) return;
@@ -6398,9 +6356,6 @@ function finishChatSessionRestore() {
 }
 
 async function clearChat() {
-    if (historyController) {
-        return startNewChat();
-    }
     triggerHaptic('buzz');
     // Stop any TTS playback and generation
     stopAllAudio();
@@ -6914,15 +6869,8 @@ async function sendMessage(options = {}) {
         updateStatefulBudgetIndicator();
     }
 
-    // Reset Input & clear persisted draft (both active session and __new__ draft)
+    // Reset Input
     messageInput.value = '';
-    if (historyController) {
-        const draftSessionId = historyController.getActiveSessionId?.() ?? null;
-        historyController.clearDraft?.(draftSessionId)?.catch?.(() => {});
-        if (draftSessionId !== null) {
-            historyController.clearDraft?.(null)?.catch?.(() => {});
-        }
-    }
     composerSkills.clear();
     renderComposerSkills();
     removeImage();
@@ -7061,10 +7009,6 @@ async function sendMessage(options = {}) {
             setAssistantActionBarReady(assistantId);
         }
     } finally {
-        const finishedSessionId = historyController?.getActiveSessionId?.();
-        if (finishedSessionId) {
-            historyController.setSessionRunning(finishedSessionId, false);
-        }
         AppState.session.retryRecoveryInProgress = false;
         AppState.input.pendingVoiceInputAutoTTS = false;
         AppState.chat.isGenerating = false;
@@ -7082,7 +7026,6 @@ async function sendMessage(options = {}) {
         updateSendButtonState();
         fastForwardChatSessionEvents().catch(console.warn);
         scheduleChatSessionPolling(600);
-        historyController?.loadSessions?.().catch(() => {});
     }
 
     if (assistantContent && assistantContent.trim()) {
@@ -7098,13 +7041,9 @@ function shouldAutoPlayTTSForRequest(options = {}) {
     return !!config.autoTTS;
 }
 
-async function stopCurrentChatSessionOnServer(sessionId = null) {
+async function stopCurrentChatSessionOnServer() {
     try {
-        const activeId = sessionId ?? historyController?.getActiveSessionId?.() ?? null;
-        const url = activeId
-            ? `/api/chat-session/stop?session_id=${encodeURIComponent(String(activeId))}`
-            : '/api/chat-session/stop';
-        await fetch(url, buildSessionFetchOptions({ method: 'POST' }));
+        await fetch('/api/chat-session/stop', buildSessionFetchOptions({ method: 'POST' }));
     } catch (e) {
         console.warn('Failed to stop current chat session on server:', e);
     }
@@ -7291,12 +7230,6 @@ async function streamResponse(payload, elementId, turnId = '', streamOptions = {
     if (AppState.chat.stateful.pendingResetReason) {
         headers['X-Stateful-Reset-Reason'] = AppState.chat.stateful.pendingResetReason;
     }
-    if (historyController) {
-        const activeSessionId = historyController.getActiveSessionId();
-        headers['X-Chat-Session-Id'] = (activeSessionId !== null && activeSessionId !== undefined && activeSessionId !== '')
-            ? String(activeSessionId)
-            : 'new';
-    }
     headers['X-Context-Strategy'] = getNormalizedContextStrategy();
 
     let response;
@@ -7316,18 +7249,6 @@ async function streamResponse(payload, elementId, turnId = '', streamOptions = {
             headers: { ...headers },
             body: JSON.stringify(payload)
         }));
-    }
-
-    const returnedSessionId = response?.headers?.get?.('X-Chat-Session-Id');
-    if (returnedSessionId && historyController) {
-        isNewChatDraftMode = false;
-        const prevId = historyController.getActiveSessionId();
-        if (String(prevId || '') !== String(returnedSessionId)) {
-            bumpChatSessionViewEpoch();
-            historyController.setActiveSessionId(returnedSessionId);
-            historyController.loadSessions().catch(() => {});
-        }
-        historyController.setSessionRunning(returnedSessionId, true);
     }
 
     if (!response.ok) {
@@ -10013,34 +9934,8 @@ function updateMessageInputPlaceholder() {
 }
 
 // ============================================================================
-// Modern App Shell, Collapsible History Sidebar & Card Actions
+// Theme Toggle & Card Actions
 // ============================================================================
-
-const SIDEBAR_COLLAPSE_STORAGE_KEY = 'dkst-sidebar-collapsed';
-
-function isMobileSidebarViewport() {
-    return window.innerWidth < 960;
-}
-
-function closeMobileSidebar() {
-    document.body.classList.remove('sidebar-mobile-open');
-    sidebarBackdrop?.classList.remove('is-visible');
-}
-
-function toggleSidebar() {
-    triggerHaptic('light');
-    if (isMobileSidebarViewport()) {
-        const opening = !document.body.classList.contains('sidebar-mobile-open');
-        document.body.classList.toggle('sidebar-mobile-open', opening);
-        sidebarBackdrop?.classList.toggle('is-visible', opening);
-        return;
-    }
-    const nextCollapsed = !document.body.classList.contains('sidebar-collapsed');
-    document.body.classList.toggle('sidebar-collapsed', nextCollapsed);
-    try {
-        localStorage.setItem(SIDEBAR_COLLAPSE_STORAGE_KEY, nextCollapsed ? '1' : '0');
-    } catch (_) {}
-}
 
 function toggleQuickWebTheme() {
     triggerHaptic('light');
@@ -10049,30 +9944,6 @@ function toggleQuickWebTheme() {
     config.webTheme = nextTheme;
     applyWebTheme({ persist: true });
     persistClientConfig();
-}
-
-function openLibraryTabFromSidebar(tab = 'saved') {
-    closeMobileSidebar();
-    if (!savedLibraryController.isOpen()) {
-        openSavedLibrary();
-    }
-    const tabBtn = document.querySelector(`[data-library-tab="${tab}"]`);
-    tabBtn?.click?.();
-}
-
-function triggerHistoryImport() {
-    historyImportInput?.click?.();
-}
-
-function translateHistoryKey(key) {
-    const direct = t(key);
-    if (direct && direct !== key) return direct;
-    if (String(key || '').startsWith('history.')) {
-        const sidebarKey = `sidebar.${String(key).slice('history.'.length)}`;
-        const mapped = t(sidebarKey);
-        if (mapped && mapped !== sidebarKey) return mapped;
-    }
-    return key;
 }
 
 function renderEmptyWelcomeHero() {
@@ -10088,48 +9959,6 @@ function renderEmptyWelcomeHero() {
             showRestoreButton: false
         }
     }, { skipScroll: true });
-}
-
-async function startNewChat() {
-    triggerHaptic('light');
-    bumpChatSessionViewEpoch();
-    isNewChatDraftMode = true;
-    lastRenderedHistorySessionId = '';
-    closeMobileSidebar();
-    if (savedLibraryController.isOpen()) {
-        closeSavedLibrary();
-    }
-    const prevSessionId = historyController?.getActiveSessionId?.();
-    if (messageInput && historyController && prevSessionId !== null && prevSessionId !== undefined && prevSessionId !== '') {
-        historyController.flushDraft(prevSessionId, messageInput.value).catch(() => {});
-    }
-    if (AppState.chat.isGenerating) {
-        // Detach local UI from background stream without killing server generation
-        relinquishLocalStreamOwnership('new-chat');
-        AppState.chat.isGenerating = false;
-        AppState.chat.abortController = null;
-        stopStreamingMessageAutoScroll();
-        updateSendButtonState();
-    }
-    clearChatSessionEventStreamRetry();
-    clearReconnectWatchdog();
-    stopChatSessionEventStream();
-    stopChatSessionPolling();
-    AppState.session.currentCache = null;
-    AppState.session.eventSeq = 0;
-    AppState.chat.passive.sessionLLMRunning = false;
-    syncGlobalLLMComposerUI(null);
-    resetChatViewState({ preserveAudio: true });
-    if (historyController) {
-        await historyController.createNewChat({ localOnly: true });
-        if (messageInput) {
-            messageInput.value = await historyController.getDraft(null).catch(() => '');
-            autoResizeInput();
-            updateInlineComposerActionVisibility();
-        }
-    }
-    renderEmptyWelcomeHero();
-    focusMessageInput({ preserveChatScroll: true });
 }
 
 async function copyUserMessage(btn) {
@@ -10173,253 +10002,5 @@ async function regenerateAssistantTurn(btnOrEl) {
     autoResizeInput();
     updateInlineComposerActionVisibility();
     await sendMessage();
-}
-
-function showUndoDeleteToast(undoInfo) {
-    if (!undoInfo || !historyController) return;
-    const existing = document.getElementById('history-undo-toast');
-    if (existing) existing.remove();
-
-    const toast = document.createElement('div');
-    toast.id = 'history-undo-toast';
-    toast.className = 'toast show';
-    toast.style.bottom = `${getToastBottomOffset()}px`;
-    toast.innerHTML = `<span>${escapeHtml(t('sidebar.deleted'))}</span>`;
-    const undoBtn = document.createElement('button');
-    undoBtn.type = 'button';
-    undoBtn.className = 'toast-undo-btn';
-    undoBtn.textContent = t('sidebar.undo');
-    undoBtn.addEventListener('click', () => {
-        toast.remove();
-        historyController.undoDelete(undoInfo.session?.id);
-    });
-    toast.appendChild(undoBtn);
-    document.body.appendChild(toast);
-    window.setTimeout(() => {
-        toast.classList.remove('show');
-        window.setTimeout(() => toast.remove(), 300);
-    }, 9500);
-}
-
-function startInlineHistoryRename(rowEl, sessionId) {
-    if (!rowEl || !historyController) return;
-    const titleEl = rowEl.querySelector('.history-item-title');
-    if (!titleEl || rowEl.querySelector('.history-item-rename-input')) return;
-    const originalTitle = titleEl.textContent || '';
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = 'history-item-rename-input';
-    input.value = originalTitle;
-    input.maxLength = 120;
-
-    let committed = false;
-    const commit = async (save) => {
-        if (committed) return;
-        committed = true;
-        const nextTitle = input.value.trim();
-        input.remove();
-        titleEl.hidden = false;
-        if (save && nextTitle && nextTitle !== originalTitle) {
-            await historyController.renameSession(sessionId, nextTitle);
-        }
-    };
-
-    input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-            e.preventDefault();
-            commit(true);
-        } else if (e.key === 'Escape') {
-            e.preventDefault();
-            commit(false);
-        }
-    });
-    input.addEventListener('blur', () => commit(true));
-
-    titleEl.hidden = true;
-    titleEl.parentElement?.insertBefore(input, titleEl);
-    input.focus();
-    input.select();
-}
-
-let modernSidebarInitialized = false;
-function initModernSidebarAndHistory() {
-    if (modernSidebarInitialized) return;
-    modernSidebarInitialized = true;
-
-    try {
-        if (localStorage.getItem(SIDEBAR_COLLAPSE_STORAGE_KEY) === '1' && !isMobileSidebarViewport()) {
-            document.body.classList.add('sidebar-collapsed');
-        }
-    } catch (_) {}
-
-    document.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape' && document.body.classList.contains('sidebar-mobile-open')) {
-            closeMobileSidebar();
-        }
-    });
-
-    if (!window.DKSTHistory?.createHistoryController) return;
-
-    const cache = window.DKSTHistoryCache?.createHistoryCache
-        ? window.DKSTHistoryCache.createHistoryCache()
-        : null;
-
-    historyController = window.DKSTHistory.createHistoryController({
-        deps: {
-            cache,
-            buildSessionFetchOptions,
-            getCurrentUser: () => AppState.session.currentUser,
-            broadcastChatHistoryChange: (payload) => sessionController.broadcastChatHistoryChange?.(payload),
-            showToast,
-            t: translateHistoryKey,
-            escapeHtml,
-            escapeAttr,
-            onUndoAvailable: (undoInfo) => showUndoDeleteToast(undoInfo),
-            onSelectSession: async ({ session, snapshot, fromCache }) => {
-                bumpChatSessionViewEpoch();
-                isNewChatDraftMode = false;
-                const targetSessionId = String(session?.id ?? historyController?.getActiveSessionId?.() ?? '');
-                const isSessionSwitch = !targetSessionId || targetSessionId !== lastRenderedHistorySessionId;
-                const wasNearBottomBeforeReload = isChatNearBottom();
-                closeMobileSidebar();
-                if (savedLibraryController.isOpen()) {
-                    closeSavedLibrary();
-                }
-                if (AppState.chat.isGenerating && !fromCache) {
-                    relinquishLocalStreamOwnership('switch-session');
-                    AppState.chat.isGenerating = false;
-                    AppState.chat.abortController = null;
-                    stopStreamingMessageAutoScroll();
-                    updateSendButtonState();
-                }
-                stopChatSessionEventStream();
-                stopChatSessionPolling();
-                resetChatViewState({ preserveAudio: true });
-
-                let hydrated = false;
-                if (snapshot) {
-                    const fakeSessionPayload = {
-                        ID: session?.id || '',
-                        Status: session?.status || 'idle',
-                        UIStateJSON: typeof snapshot === 'string' ? snapshot : JSON.stringify(snapshot)
-                    };
-                    applyCurrentChatSessionSnapshot(fakeSessionPayload);
-                    hydrated = hydrateChatSessionUISnapshot(fakeSessionPayload);
-                    if (!hydrated) {
-                        renderEmptyWelcomeHero();
-                    }
-                    AppState.session.eventSeq = Number(snapshot?.last_event_seq || 0);
-                } else if (!fromCache) {
-                    renderEmptyWelcomeHero();
-                }
-
-                if (hydrated && (isSessionSwitch || wasNearBottomBeforeReload)) {
-                    snapChatToBottomImmediate();
-                }
-                if (targetSessionId) {
-                    lastRenderedHistorySessionId = targetSessionId;
-                }
-
-                if (!fromCache && messageInput && session?.id) {
-                    const draft = await historyController.getDraft(session.id).catch(() => '');
-                    messageInput.value = draft || '';
-                    autoResizeInput();
-                    updateInlineComposerActionVisibility();
-                }
-
-                if (!fromCache) {
-                    startChatSessionEventStream();
-                    if (session?.status === 'running') {
-                        scheduleChatSessionPolling(900);
-                    }
-                }
-            },
-            onCreateNewChat: () => {
-                renderEmptyWelcomeHero();
-            },
-            onSessionDeleted: (_deletedId, { wasActive }) => {
-                if (!wasActive) return;
-                // Stay in place on delete: do not auto-select another conversation and do not close the sidebar.
-                bumpChatSessionViewEpoch();
-                isNewChatDraftMode = true;
-                lastRenderedHistorySessionId = '';
-                if (AppState.chat.isGenerating) {
-                    relinquishLocalStreamOwnership('delete-active-session');
-                    AppState.chat.isGenerating = false;
-                    AppState.chat.abortController = null;
-                    stopStreamingMessageAutoScroll();
-                    updateSendButtonState();
-                }
-                clearChatSessionEventStreamRetry();
-                clearReconnectWatchdog();
-                stopChatSessionEventStream();
-                stopChatSessionPolling();
-                AppState.session.currentCache = null;
-                AppState.session.eventSeq = 0;
-                AppState.chat.passive.sessionLLMRunning = false;
-                syncGlobalLLMComposerUI(null);
-                resetChatViewState({ preserveAudio: true });
-                renderEmptyWelcomeHero();
-            }
-        }
-    });
-
-    historyController.subscribe(() => {
-        if (sidebarHistoryList) {
-            historyController.renderHistoryGroups(sidebarHistoryList, { t: translateHistoryKey });
-        }
-    });
-
-    sidebarHistoryList?.addEventListener('click', (event) => {
-        const actionBtn = event.target.closest?.('[data-action]');
-        if (!actionBtn) return;
-        const action = actionBtn.dataset.action;
-        const sessionId = actionBtn.dataset.sessionId;
-        if (!sessionId) return;
-
-        if (action === 'select') {
-            const prevId = historyController.getActiveSessionId();
-            if (messageInput) {
-                historyController.flushDraft(prevId, messageInput.value).catch(() => {});
-            }
-            historyController.selectSession(sessionId);
-        } else if (action === 'pin') {
-            historyController.togglePin(sessionId);
-        } else if (action === 'rename') {
-            const row = actionBtn.closest('.history-item');
-            startInlineHistoryRename(row, sessionId);
-        } else if (action === 'delete') {
-            historyController.deleteSession(sessionId);
-        }
-    });
-
-    sidebarSearchInput?.addEventListener('input', (event) => {
-        const value = event.target.value || '';
-        if (sidebarSearchClear) sidebarSearchClear.hidden = !value;
-        historyController.search(value);
-    });
-
-    sidebarSearchClear?.addEventListener('click', () => {
-        if (!sidebarSearchInput) return;
-        sidebarSearchInput.value = '';
-        sidebarSearchClear.hidden = true;
-        historyController.search('');
-        sidebarSearchInput.focus();
-    });
-
-    historyImportInput?.addEventListener('change', async (event) => {
-        const file = event.target.files?.[0];
-        event.target.value = '';
-        if (!file) return;
-        try {
-            await historyController.importSessions(file);
-            showToast(t('sidebar.import'));
-        } catch (_) {}
-    });
-
-    messageInput?.addEventListener('input', () => {
-        const activeId = historyController?.getActiveSessionId?.() ?? null;
-        historyController?.saveDraft?.(activeId, messageInput.value);
-    });
 }
 

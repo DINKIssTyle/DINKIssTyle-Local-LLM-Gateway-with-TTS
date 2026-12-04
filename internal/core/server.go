@@ -3038,9 +3038,6 @@ func createServerMux(app *App, authMgr *AuthManager) *http.ServeMux {
 	mux.HandleFunc("/api/chat-session/events/stream", AuthMiddleware(authMgr, handleChatSessionEventsStream()))
 	mux.HandleFunc("/api/chat-session/stop", AuthMiddleware(authMgr, handleStopCurrentChat()))
 	mux.HandleFunc("/api/chat-session/clear", AuthMiddleware(authMgr, handleClearCurrentChat()))
-	mux.HandleFunc("/api/chat-sessions", AuthMiddleware(authMgr, handleChatSessions()))
-	mux.HandleFunc("/api/chat-sessions/import", AuthMiddleware(authMgr, handleChatSessionsImport()))
-	mux.HandleFunc("/api/chat-sessions/", AuthMiddleware(authMgr, handleChatSessionByID(authMgr)))
 	mux.HandleFunc("/api/chat-attachments/", AuthMiddleware(authMgr, handleChatAttachment()))
 	mux.HandleFunc("/api/computer/screenshots/", AuthMiddleware(authMgr, handleComputerScreenshot()))
 	mux.HandleFunc("/api/tts", AuthMiddleware(authMgr, handleTTS))
@@ -3301,6 +3298,7 @@ func createServerMux(app *App, authMgr *AuthManager) *http.ServeMux {
 	}))
 	mux.HandleFunc("/api/skills", AuthMiddleware(authMgr, handleSkillCatalog))
 	mux.HandleFunc("/api/tts/styles", AuthMiddleware(authMgr, handleTTSStyles))
+	mux.HandleFunc("/v1/models", AuthMiddleware(authMgr, handleOpenAIModels(app, authMgr)))
 	mux.HandleFunc("/v1/chat/completions", AuthMiddleware(authMgr, func(w http.ResponseWriter, r *http.Request) {
 		// Pass authMgr to allow user settings lookup
 		handleChat(w, r, app, authMgr)
@@ -3598,14 +3596,7 @@ func handleDeleteUser(am *AuthManager) http.HandlerFunc {
 	}
 }
 
-func resolveRequestChatSession(userID, rawSessionID string) (mcp.ChatSessionEntry, error) {
-	raw := strings.TrimSpace(rawSessionID)
-	if raw != "" {
-		if parsedID, err := strconv.ParseInt(raw, 10, 64); err == nil && parsedID > 0 {
-			return mcp.GetChatSessionByID(userID, parsedID)
-		}
-		return mcp.GetChatSession(userID, raw)
-	}
+func resolveRequestChatSession(userID, _ string) (mcp.ChatSessionEntry, error) {
 	return mcp.GetCurrentChatSession(userID)
 }
 
@@ -3786,11 +3777,8 @@ func handleChatSessionEventsStream() http.HandlerFunc {
 			return
 		}
 
-		requestedSessionID := strings.TrimSpace(r.URL.Query().Get("session_id"))
-		var subscribedSessionID int64
-		if parsed, err := strconv.ParseInt(requestedSessionID, 10, 64); err == nil && parsed > 0 {
-			subscribedSessionID = parsed
-		}
+		requestedSessionID := ""
+		var subscribedSessionID int64 = 0
 
 		afterSeq := 0
 		if raw := strings.TrimSpace(r.URL.Query().Get("after_seq")); raw != "" {
@@ -5310,7 +5298,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			http.Error(w, "Invalid JSON request", http.StatusBadRequest)
 			return
 		}
-		if envelope.Model != "openclaw" {
+		if !isOpenClawModelAlias(envelope.Model) {
 			http.Error(w, "This token only permits the account's openclaw model", http.StatusForbidden)
 			return
 		}
@@ -5446,26 +5434,12 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	}
 	chatCtx, chatCancel := context.WithTimeout(baseChatCtx, chatTimeout)
 	defer chatCancel()
-	requestedChatSessionID := strings.TrimSpace(r.Header.Get("X-Chat-Session-Id"))
 	var resolvedChatSession mcp.ChatSessionEntry
 	var hasResolvedChatSession bool
 	if !glassesRequest && strings.TrimSpace(userID) != "" {
-		if requestedChatSessionID != "" && !strings.EqualFold(requestedChatSessionID, "new") {
-			if existing, err := resolveRequestChatSession(userID, requestedChatSessionID); err == nil {
-				resolvedChatSession = existing
-				hasResolvedChatSession = true
-			}
-		} else if requestedChatSessionID == "" {
-			if existing, err := mcp.GetCurrentChatSession(userID); err == nil {
-				resolvedChatSession = existing
-				hasResolvedChatSession = true
-			}
-		}
-		if !hasResolvedChatSession {
-			if created, err := mcp.CreateChatSession(userID, "", "", ""); err == nil {
-				resolvedChatSession = created
-				hasResolvedChatSession = true
-			}
+		if existing, err := mcp.GetCurrentChatSession(userID); err == nil {
+			resolvedChatSession = existing
+			hasResolvedChatSession = true
 		}
 	}
 	activeSessionKey := "default"
@@ -5581,8 +5555,10 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		}
 		endpointRaw = connection.Endpoint
 		tokenRaw = connection.APIKey
-		llmMode = connection.Mode
-		contextStrategy = normalizeContextStrategyForMode(llmMode, contextStrategy)
+		if !aliasApplied {
+			llmMode = connection.Mode
+			contextStrategy = normalizeContextStrategyForMode(llmMode, contextStrategy)
+		}
 		routedBody["model"] = rawModel
 		body, _ = json.Marshal(routedBody)
 	}
@@ -6302,25 +6278,6 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			})
 		}
 		sessionTracker.Finalize(buildSessionState())
-		finalSession := sessionTracker.Session
-		if sessionStatus == "idle" && finalSession.ID > 0 {
-			ts := strings.TrimSpace(finalSession.TitleSource)
-			if ts == "" || ts == "auto_pending" || ts == "fallback" {
-				snap := sessionTracker.Snapshot
-				var firstPrompt, firstResponse string
-				for _, turn := range snap.Turns {
-					if strings.TrimSpace(turn.UserContent) != "" && strings.TrimSpace(turn.AssistantContent) != "" {
-						firstPrompt = turn.UserContent
-						firstResponse = turn.AssistantContent
-						break
-					}
-				}
-				if firstPrompt != "" && firstResponse != "" {
-					titleOpts := buildChatSessionTitleOptions(authMgr, userID, modelID, llmMode)
-					startAsyncChatSessionTitleTask(userID, finalSession.ID, firstPrompt, firstResponse, titleOpts)
-				}
-			}
-		}
 	}()
 
 	appendChatEvent("system", "request.prepared", map[string]interface{}{
@@ -6397,16 +6354,30 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			"skills":  selectedSkillEvents,
 		}
 		appendChatEvent("assistant", "skill.applied", skillEvent)
-		if clientStreaming {
+		if clientStreaming && !aliasApplied {
 			if writeErr := emitter.EmitDataJSON(skillEvent); writeErr != nil {
 				clientStreaming = false
 				log.Printf("[handleChat] Client stream detached while reporting selected skills for %s: %v", userID, writeErr)
 			}
 		}
 	}
+	openClawDoneSent := false
 	emitStreamChunk = func(payload string) {
 		if !clientStreaming {
 			return
+		}
+		if aliasApplied {
+			filtered, ok := filterOpenClawStreamPayload(payload)
+			if !ok {
+				return
+			}
+			if filtered == "data: [DONE]" {
+				if openClawDoneSent {
+					return
+				}
+				openClawDoneSent = true
+			}
+			payload = filtered
 		}
 		if writeErr := emitter.EmitRaw(payload); writeErr != nil {
 			clientStreaming = false
@@ -8712,6 +8683,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	appendChatEvent("assistant", "request.complete", requestCompletePayload)
 	if requestCompleteBytes, err := json.Marshal(requestCompletePayload); err == nil {
 		emitStreamChunk(fmt.Sprintf("data: %s", string(requestCompleteBytes)))
+	}
+	if aliasApplied && !openClawDoneSent {
+		emitStreamChunk("data: [DONE]")
 	}
 	AddDebugTrace("chat", "request.complete", "Chat request finished", map[string]interface{}{
 		"user":           userID,

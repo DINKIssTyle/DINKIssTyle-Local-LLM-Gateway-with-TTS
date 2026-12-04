@@ -111,7 +111,6 @@
     <!-- Styles -->
     <link rel="stylesheet" href="styles/tokens.css?v=2">
     <link rel="stylesheet" href="style.css?v=28">
-    <link rel="stylesheet" href="styles/sidebar.css?v=6">
     <link rel="stylesheet" href="styles/cards.css?v=6">
 
     <!-- Highlight.js -->
@@ -746,103 +745,47 @@
     </div>
 
 
-    <!-- App Shell: Collapsible History Sidebar + Main Chat -->
-    <div id="app-shell">
-        <div id="sidebar-backdrop" onclick="closeMobileSidebar()" aria-hidden="true"></div>
-        <aside id="app-sidebar" aria-label="Chat History">
-            <div class="sidebar-header">
-                <div class="sidebar-brand">
-                    <span class="sidebar-brand-mark" aria-hidden="true">
-                        <span class="material-icons-round">auto_awesome</span>
-                    </span>
-                    <span class="sidebar-brand-text">DKST Chat</span>
-                </div>
-                <button id="sidebar-collapse-btn" class="icon-btn" type="button" onclick="toggleSidebar()"
-                    data-i18n-title="action.toggleSidebar" title="Toggle Sidebar" aria-label="Toggle Sidebar">
-                    <span class="material-icons-round">left_panel_close</span>
-                </button>
-            </div>
-            <div class="sidebar-new-chat-wrap">
-                <button id="sidebar-new-chat-btn" class="sidebar-new-chat-btn" type="button" onclick="startNewChat()">
-                    <span class="material-icons-round" aria-hidden="true">edit_square</span>
-                    <span data-i18n="action.newChat">New Chat</span>
-                </button>
-            </div>
-            <div class="sidebar-search-wrap">
-                <div class="sidebar-search-shell">
-                    <span class="material-icons-round sidebar-search-icon" aria-hidden="true">search</span>
-                    <input id="sidebar-history-search" class="sidebar-search-input" type="text"
-                        data-i18n-placeholder="sidebar.searchPlaceholder" placeholder="Search chats..."
-                        autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
-                    <button id="sidebar-history-search-clear" class="sidebar-search-clear" type="button" hidden
-                        title="Clear search" aria-label="Clear search">
-                        <span class="material-icons-round">close</span>
-                    </button>
-                </div>
-            </div>
-            <div id="sidebar-history-list" class="sidebar-history-list" role="list" aria-label="Conversations"></div>
-            <div class="sidebar-footer">
-                <button id="sidebar-saved-btn" class="sidebar-nav-btn" type="button" onclick="openLibraryTabFromSidebar('saved')">
-                    <span class="material-icons-round" aria-hidden="true">bookmarks</span>
-                    <span data-i18n="library.savedTab">Saved Turns</span>
-                </button>
-                <button id="sidebar-transcripts-btn" class="sidebar-nav-btn" type="button" onclick="openLibraryTabFromSidebar('transcripts')">
-                    <span class="material-icons-round" aria-hidden="true">description</span>
-                    <span data-i18n="transcripts.tab">Transcripts</span>
-                </button>
-                <div class="sidebar-footer-row">
-                    <button id="sidebar-import-btn" class="sidebar-nav-btn" type="button" onclick="triggerHistoryImport()">
-                        <span class="material-icons-round" aria-hidden="true">upload</span>
-                        <span data-i18n="sidebar.import">Import</span>
-                    </button>
-                    <input type="file" id="history-import-input" accept="application/json,.json" style="display:none">
-                    <button id="sidebar-settings-btn" class="sidebar-nav-btn" type="button" onclick="openSettingsModal()">
-                        <span class="material-icons-round" aria-hidden="true">settings</span>
-                        <span data-i18n="modal.settings.title">Settings</span>
-                    </button>
-                </div>
-            </div>
-        </aside>
+    <!-- Main Chat -->
+    <div id="main-chat">
 
-        <!-- Main Chat -->
-        <div id="main-chat">
-
-            <div id="chat-header">
-                <div class="chat-header-left">
-                    <button id="sidebar-toggle-btn" class="icon-btn header-sidebar-btn" type="button"
-                        onclick="toggleSidebar()" data-i18n-title="action.toggleSidebar" title="Toggle Sidebar"
-                        aria-label="Toggle Sidebar" aria-controls="app-sidebar">
-                        <span class="material-icons-round">dock_to_right</span>
-                    </button>
-                    <button id="header-new-chat-btn" class="icon-btn header-new-chat-btn" type="button"
-                        onclick="startNewChat()" data-i18n-title="action.newChat" title="New Chat"
-                        aria-label="New Chat">
-                        <span class="material-icons-round">edit_square</span>
-                    </button>
-                    <div class="header-model-picker">
-                        <button id="header-model-trigger" class="header-model-trigger" type="button"
-                            onclick="openModelPickerModal(event)" aria-haspopup="dialog" aria-expanded="false"
-                            title="Select model">
-                            <span id="header-model-name" class="header-model-name">Loading...</span>
-                            <span class="material-icons-round header-model-trigger-icon">keyboard_arrow_down</span>
-                        </button>
-                    </div>
-                </div>
-                <div class="chat-header-actions">
-                    <div class="font-size-controls" aria-label="Text size controls">
-                        <button class="icon-btn" onclick="adjustChatFontSize(-1)" title="Decrease text size">
-                            <span class="material-icons-round">remove</span>
-                        </button>
-                        <button class="icon-btn" onclick="adjustChatFontSize(1)" title="Increase text size">
-                            <span class="material-icons-round">add</span>
-                        </button>
-                    </div>
-                    <button id="header-theme-toggle" class="icon-btn" type="button" onclick="toggleQuickWebTheme()"
-                        data-i18n-title="action.toggleTheme" title="Toggle Theme" aria-label="Toggle Theme">
-                        <span class="material-icons-round">contrast</span>
+        <div id="chat-header">
+            <div class="chat-header-left">
+                <button class="icon-btn header-library-btn" type="button" onclick="toggleSavedLibrary()"
+                    data-i18n-title="library.savedTab" title="Saved Library" aria-label="Saved Library">
+                    <span class="material-icons-round">local_library</span>
+                </button>
+                <div class="header-model-picker">
+                    <button id="header-model-trigger" class="header-model-trigger" type="button"
+                        onclick="openModelPickerModal(event)" aria-haspopup="dialog" aria-expanded="false"
+                        title="Select model">
+                        <span id="header-model-name" class="header-model-name">Loading...</span>
+                        <span class="material-icons-round header-model-trigger-icon">keyboard_arrow_down</span>
                     </button>
                 </div>
             </div>
+            <div class="chat-header-actions">
+                <div class="font-size-controls" aria-label="Text size controls">
+                    <button class="icon-btn" onclick="adjustChatFontSize(-1)" title="Decrease text size">
+                        <span class="material-icons-round">remove</span>
+                    </button>
+                    <button class="icon-btn" onclick="adjustChatFontSize(1)" title="Increase text size">
+                        <span class="material-icons-round">add</span>
+                    </button>
+                </div>
+                <button id="header-theme-toggle" class="icon-btn" type="button" onclick="toggleQuickWebTheme()"
+                    data-i18n-title="action.toggleTheme" title="Toggle Theme" aria-label="Toggle Theme">
+                    <span class="material-icons-round">contrast</span>
+                </button>
+                <button class="icon-btn" type="button" onclick="clearChat()"
+                    data-i18n-title="action.clearChat" title="Clear Chat" aria-label="Clear Chat">
+                    <span class="material-icons-round">delete_outline</span>
+                </button>
+                <button class="icon-btn" type="button" onclick="openSettingsModal()"
+                    data-i18n-title="modal.settings.title" title="Settings" aria-label="Settings">
+                    <span class="material-icons-round">settings</span>
+                </button>
+            </div>
+        </div>
 
             <div id="chat-scroll-region" class="chat-scroll-region">
                 <div id="chat-messages">
@@ -937,7 +880,6 @@
                 </div>
             </div>
         </div>
-    </div>
 
     <dialog id="skill-dialog" class="skill-dialog" aria-labelledby="skill-dialog-title">
         <header class="skill-dialog-header">
@@ -1048,15 +990,13 @@
     <script src="supertonic3.js?v=3"></script>
     <script src="app-tts.js?v=17"></script>
     <script src="app-session.js?v=3"></script>
-    <script src="app-history-cache.js?v=1"></script>
-    <script src="app-history.js?v=4"></script>
     <script src="app-cards.js?v=1"></script>
     <script src="app-stream-protocol.js?v=1"></script>
     <script src="app-chat-streaming.js?v=3"></script>
     <script src="app-chat-ui.js?v=3"></script>
     <script src="app-progress-ui.js?v=1"></script>
     <script src="app-mic.js?v=6"></script>
-    <script src="app.js?v=58"></script>
+    <script src="app.js?v=59"></script>
 
 </body>
 

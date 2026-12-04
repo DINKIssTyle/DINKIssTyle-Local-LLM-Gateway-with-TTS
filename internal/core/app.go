@@ -1063,7 +1063,7 @@ func (l *chanListener) Addr() net.Addr {
 func httpCompatibilityHandler(next http.Handler, httpsPort string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Allow API endpoints to work on HTTP for local/web clients.
-		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/v1/chat/completions" {
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/v1/chat/completions" || r.URL.Path == "/v1/models" {
 			next.ServeHTTP(w, r)
 			return
 		}
