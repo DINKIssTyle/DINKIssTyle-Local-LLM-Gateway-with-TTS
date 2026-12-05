@@ -92,11 +92,19 @@ func (a *App) SetLLMConnections(updates []LLMConnectionUpdate) error {
 		if name == "" || len([]rune(name)) > 80 {
 			return fmt.Errorf("연결 이름은 1~80자입니다")
 		}
+		mode := normalizeLLMMode(u.Mode)
+		if mode == "omlx" && !isOMLXSupportedPlatform() {
+			return fmt.Errorf("oMLX 연결은 macOS 환경에서만 사용할 수 있습니다")
+		}
+		manageModels := u.ManageModels
+		if mode == "anthropic" {
+			manageModels = false
+		}
 		key := old[u.ID]
 		if u.APIKey != nil {
 			key = sanitizeLLMToken(*u.APIKey)
 		}
-		next = append(next, LLMConnection{ID: u.ID, Name: name, Endpoint: normalizeLLMEndpoint(u.Endpoint), Mode: normalizeLLMMode(u.Mode), ManageModels: u.ManageModels, APIKey: key})
+		next = append(next, LLMConnection{ID: u.ID, Name: name, Endpoint: normalizeLLMEndpoint(u.Endpoint), Mode: mode, ManageModels: manageModels, APIKey: key})
 	}
 	a.serverMux.Lock()
 	a.llmConnections = next
@@ -188,17 +196,19 @@ func (a *App) setConnectionKeys(am *AuthManager, userID string, keys map[string]
 
 // Account credentials never enter the returned model list or the shared disk cache.
 func fetchConnectionCatalog(ctx context.Context, c LLMConnection) ([]map[string]any, error) {
+	mode := normalizeLLMMode(c.Mode)
+	if mode == "omlx" {
+		return fetchOMLXCatalog(ctx, c.Endpoint, c.APIKey)
+	}
 	path := "/v1/models"
-	if c.Mode == "stateful" {
+	if mode == "stateful" {
 		path = "/api/v1/models"
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", normalizeLLMEndpoint(c.Endpoint)+path, nil)
 	if err != nil {
 		return nil, err
 	}
-	if c.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	}
+	applyLLMAuthHeaders(req, mode, c.APIKey, false)
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
 		return nil, err
@@ -248,7 +258,7 @@ func mergedModelCatalog(w http.ResponseWriter, r *http.Request, app *App, am *Au
 				return
 			}
 			for _, m := range models {
-				if kind, ok := m["type"].(string); ok && kind != "" && kind != "llm" {
+				if kind, ok := m["type"].(string); ok && kind != "" && kind != "llm" && !(normalizeLLMMode(c.Mode) == "anthropic" && kind == "model") {
 					continue
 				}
 				id, _ := m["id"].(string)
@@ -258,6 +268,7 @@ func mergedModelCatalog(w http.ResponseWriter, r *http.Request, app *App, am *Au
 				if id == "" {
 					continue
 				}
+				rawID := id
 				label, _ := m["display_name"].(string)
 				if label == "" {
 					label, _ = m["name"].(string)
@@ -285,7 +296,13 @@ func mergedModelCatalog(w http.ResponseWriter, r *http.Request, app *App, am *Au
 				}
 				m["connection_id"] = c.ID
 				m["connection_name"] = c.Name
-				m["can_unload"] = c.ID == "" || c.ManageModels
+				m["connection_mode"] = normalizeLLMMode(c.Mode)
+				m["can_unload"] = normalizeLLMMode(c.Mode) != "anthropic" && (c.ID == "" || c.ManageModels)
+				if normalizeLLMMode(c.Mode) == "anthropic" && anthropicModelSupportsThinking(rawID) {
+					if _, hasReasoning := m["reasoning"]; !hasReasoning {
+						m["reasoning"] = map[string]any{"supported": true, "options": []string{"off", "low", "medium", "high"}}
+					}
+				}
 				results[i] = append(results[i], m)
 			}
 		}(i, c)
@@ -376,6 +393,16 @@ func prepareNativeAmbientPayload(body map[string]any) {
 	}
 	body["store"] = false
 }
+func anthropicModelSupportsThinking(modelID string) bool {
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	return strings.Contains(lower, "claude-3-7") ||
+		strings.Contains(lower, "claude-3.7") ||
+		strings.Contains(lower, "claude-4") ||
+		strings.Contains(lower, "claude-sonnet-4") ||
+		strings.Contains(lower, "claude-opus-4") ||
+		strings.Contains(lower, "claude-haiku-4")
+}
+
 func nativeReasoningUnsupported(status int, message string) bool {
 	if status != 400 && status != 422 {
 		return false

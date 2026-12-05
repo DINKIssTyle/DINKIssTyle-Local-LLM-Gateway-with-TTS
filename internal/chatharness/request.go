@@ -292,10 +292,14 @@ func sanitizeToken(tokenRaw string) string {
 }
 
 func buildUpstreamURL(endpoint string, llmMode string) string {
-	if llmMode == "stateful" {
+	switch strings.TrimSpace(strings.ToLower(llmMode)) {
+	case "stateful":
 		return endpoint + "/api/v1/chat"
+	case "anthropic":
+		return endpoint + "/v1/messages"
+	default:
+		return endpoint + "/v1/chat/completions"
 	}
-	return endpoint + "/v1/chat/completions"
 }
 
 func isStatefulFollowup(llmMode string, contextStrategy string, reqMap map[string]interface{}) bool {

@@ -605,6 +605,7 @@ func (a *App) GetServerStatus() map[string]interface{} {
 		"enableTools":      enableTools,
 		"enableDebugTrace": enableDebugTrace,
 		"modelIdleMinutes": a.GetModelIdleMinutes(),
+		"platform":         currentServerOS(),
 	}
 }
 
@@ -651,11 +652,15 @@ func (a *App) SetLLMApiToken(token string) {
 	a.saveConfig()
 }
 
-// SetLLMMode sets the LLM Mode (standard/stateful)
+// SetLLMMode sets the LLM Mode (standard/stateful/anthropic/omlx)
 func (a *App) SetLLMMode(mode string) {
+	normalized := normalizeLLMMode(mode)
+	if normalized == "omlx" && !isOMLXSupportedPlatform() {
+		normalized = "standard"
+	}
 	a.serverMux.Lock()
 	defer a.serverMux.Unlock()
-	a.llmMode = mode
+	a.llmMode = normalized
 	a.saveConfig()
 }
 
@@ -1624,11 +1629,16 @@ func (a *App) CheckHealth() HealthCheckResult {
 }
 
 func normalizeLLMMode(mode string) string {
-	mode = strings.TrimSpace(strings.ToLower(mode))
-	if mode == "stateful" {
+	switch strings.TrimSpace(strings.ToLower(mode)) {
+	case "stateful":
 		return "stateful"
+	case "anthropic":
+		return "anthropic"
+	case "omlx":
+		return "omlx"
+	default:
+		return "standard"
 	}
-	return "standard"
 }
 
 func sanitizeLLMToken(token string) string {
@@ -1668,38 +1678,46 @@ func (a *App) FetchAndCacheModelsWithConfig(endpoint, token, mode string) ([]byt
 	mode = normalizeLLMMode(mode)
 	fmt.Printf("[FetchAndCacheModels] Using LLM Endpoint: '%s' (Original: '%s') Mode: %s\n", endpoint, a.llmEndpoint, mode)
 
-	modelsURL := endpoint + "/v1/models"
-	if mode == "stateful" {
-		modelsURL = endpoint + "/api/v1/models"
-	}
-
-	fmt.Printf("[App] Fetching models from: %s (Mode: %s)\n", modelsURL, mode)
-
-	client := &http.Client{Timeout: 10 * time.Second}
-	req, err := http.NewRequest("GET", modelsURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %v", err)
-	}
-
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	var bodyBytes []byte
+	if mode == "omlx" {
+		models, err := fetchOMLXCatalog(context.Background(), endpoint, token)
+		if err != nil {
+			return nil, fmt.Errorf("connection failed: %v", err)
+		}
+		bodyBytes, err = json.Marshal(map[string]any{"models": models})
+		if err != nil {
+			return nil, fmt.Errorf("failed to encode oMLX models: %v", err)
+		}
 	} else {
-		req.Header.Set("Authorization", "Bearer lm-studio")
-	}
+		modelsURL := endpoint + "/v1/models"
+		if mode == "stateful" {
+			modelsURL = endpoint + "/api/v1/models"
+		}
 
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("connection failed: %v", err)
-	}
-	defer resp.Body.Close()
+		fmt.Printf("[App] Fetching models from: %s (Mode: %s)\n", modelsURL, mode)
 
-	bodyBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read body: %v", err)
-	}
+		client := &http.Client{Timeout: 10 * time.Second}
+		req, err := http.NewRequest("GET", modelsURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create request: %v", err)
+		}
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("server returned HTTP %d: %s", resp.StatusCode, string(bodyBytes))
+		applyLLMAuthHeaders(req, mode, token, mode != "anthropic")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("connection failed: %v", err)
+		}
+		defer resp.Body.Close()
+
+		bodyBytes, err = io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read body: %v", err)
+		}
+
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("server returned HTTP %d: %s", resp.StatusCode, string(bodyBytes))
+		}
 	}
 
 	// Success - Update Cache
@@ -1730,6 +1748,13 @@ func (a *App) LoadModelWithConfig(modelID, endpoint, token, mode string) error {
 	token = sanitizeLLMToken(token)
 	mode = normalizeLLMMode(mode)
 
+	if mode == "anthropic" {
+		return fmt.Errorf("Anthropic API는 모델 수동 로딩을 지원하지 않습니다")
+	}
+	if mode == "omlx" {
+		return loadOMLXModel(context.Background(), modelID, endpoint, token)
+	}
+
 	loadURL := endpoint + "/v1/models/load"
 	if mode == "stateful" {
 		loadURL = endpoint + "/api/v1/models/load"
@@ -1750,13 +1775,7 @@ func (a *App) LoadModelWithConfig(modelID, endpoint, token, mode string) error {
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-
-	isMasked := strings.HasPrefix(token, "***") || strings.HasSuffix(token, "...")
-	if token != "" && !isMasked {
-		req.Header.Set("Authorization", "Bearer "+token)
-	} else {
-		req.Header.Set("Authorization", "Bearer lm-studio")
-	}
+	applyLLMAuthHeaders(req, mode, token, true)
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -1783,6 +1802,13 @@ func (a *App) UnloadModelWithConfig(instanceID, endpoint, token, mode string) er
 	token = sanitizeLLMToken(token)
 	mode = normalizeLLMMode(mode)
 
+	if mode == "anthropic" {
+		return fmt.Errorf("Anthropic API는 모델 언로드를 지원하지 않습니다")
+	}
+	if mode == "omlx" {
+		return unloadOMLXModel(context.Background(), instanceID, endpoint, token)
+	}
+
 	unloadURL := endpoint + "/api/v1/models/unload"
 	if mode != "stateful" {
 		unloadURL = endpoint + "/v1/models/unload"
@@ -1802,12 +1828,7 @@ func (a *App) UnloadModelWithConfig(instanceID, endpoint, token, mode string) er
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	isMasked := strings.HasPrefix(token, "***") || strings.HasSuffix(token, "...")
-	if token != "" && !isMasked {
-		req.Header.Set("Authorization", "Bearer "+token)
-	} else {
-		req.Header.Set("Authorization", "Bearer lm-studio")
-	}
+	applyLLMAuthHeaders(req, mode, token, true)
 
 	resp, err := client.Do(req)
 	if err != nil {

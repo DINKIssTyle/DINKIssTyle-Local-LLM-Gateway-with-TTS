@@ -2769,7 +2769,11 @@ func callLLMInternal(ctx context.Context, prompt string, opts savedTurnTitleOpti
 			"input":         prompt,
 		}
 	} else {
-		reqURL = fmt.Sprintf("%s/v1/chat/completions", endpoint)
+		if llmMode == "anthropic" {
+			reqURL = fmt.Sprintf("%s/v1/messages", endpoint)
+		} else {
+			reqURL = fmt.Sprintf("%s/v1/chat/completions", endpoint)
+		}
 		payload = map[string]interface{}{
 			"model":       modelID,
 			"temperature": normalizeSavedTurnTemperature(opts.Temperature),
@@ -2791,7 +2795,10 @@ func callLLMInternal(ctx context.Context, prompt string, opts savedTurnTitleOpti
 		"__payload":   payload,
 	})
 
-	jsonPayload, _ := json.Marshal(payload)
+	jsonPayload, err := chatharness.MarshalUpstreamBody(payload, llmMode)
+	if err != nil {
+		return ""
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -2805,11 +2812,7 @@ func callLLMInternal(ctx context.Context, prompt string, opts savedTurnTitleOpti
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	if titleToken != "" {
-		req.Header.Set("Authorization", "Bearer "+sanitizeLLMToken(titleToken))
-	} else if connectionID == "" {
-		req.Header.Set("Authorization", "Bearer lm-studio")
-	}
+	applyLLMAuthHeaders(req, llmMode, titleToken, connectionID == "")
 
 	client := &http.Client{Timeout: 2 * time.Minute}
 	resp, err := client.Do(req)
@@ -2846,16 +2849,52 @@ func callLLMInternal(ctx context.Context, prompt string, opts savedTurnTitleOpti
 	}
 
 	var (
-		contentBuilder strings.Builder
-		lastChunk      map[string]interface{}
+		contentBuilder  strings.Builder
+		lastChunk       map[string]interface{}
+		titleTranslator *chatharness.AnthropicStreamTranslator
+		currentEvent    string
 	)
+	if llmMode == "anthropic" {
+		titleTranslator = chatharness.NewAnthropicStreamTranslator()
+	}
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(line, "event: ") {
+			currentEvent = strings.TrimSpace(strings.TrimPrefix(line, "event: "))
+			continue
+		}
 		if line == "" || !strings.HasPrefix(line, "data: ") {
 			continue
 		}
 		dataStr := strings.TrimPrefix(line, "data: ")
+		if titleTranslator != nil {
+			translated, done, transErr := titleTranslator.TranslateEvent(currentEvent, dataStr)
+			currentEvent = ""
+			if transErr != nil {
+				break
+			}
+			for _, openAIJSON := range translated {
+				var chunk map[string]interface{}
+				if err := json.Unmarshal([]byte(openAIJSON), &chunk); err != nil {
+					continue
+				}
+				lastChunk = chunk
+				if choices, ok := chunk["choices"].([]interface{}); ok && len(choices) > 0 {
+					if choice, ok := choices[0].(map[string]interface{}); ok {
+						if delta, ok := choice["delta"].(map[string]interface{}); ok {
+							if content, ok := delta["content"].(string); ok && content != "" {
+								contentBuilder.WriteString(content)
+							}
+						}
+					}
+				}
+			}
+			if done {
+				break
+			}
+			continue
+		}
 		if dataStr == "[DONE]" {
 			break
 		}
@@ -3175,7 +3214,9 @@ func createServerMux(app *App, authMgr *AuthManager) *http.ServeMux {
 						if user.Settings.EmbeddingConfig == nil {
 							user.Settings.EmbeddingConfig = &EmbeddingModelConfig{}
 						}
-						*user.Settings.EmbeddingConfig = normalizeEmbeddingConfig(*newCfg.EmbeddingConfig)
+						normalized := normalizeEmbeddingConfig(*newCfg.EmbeddingConfig)
+						normalized.UseJevDecisions = currentEmbeddingModelConfig().UseJevDecisions
+						*user.Settings.EmbeddingConfig = normalized
 						updated = true
 					}
 
@@ -3231,6 +3272,7 @@ func createServerMux(app *App, authMgr *AuthManager) *http.ServeMux {
 		resp := map[string]interface{}{
 			"llm_endpoint":          app.llmEndpoint,
 			"llm_mode":              app.llmMode,
+			"server_os":             currentServerOS(),
 			"context_strategy":      defaultContextStrategyForMode(app.llmMode),
 			"secondary_model":       "",
 			"enable_tts":            app.enableTTS,
@@ -5118,10 +5160,9 @@ func handleModels(w http.ResponseWriter, r *http.Request, app *App, authMgr *Aut
 			endpoint, token, mode = connection.Endpoint, connection.APIKey, connection.Mode
 			manage = connection.ManageModels
 		}
-		_ = mode
 		ready := modelReady{Model: rawModel, InstanceID: rawModel}
 		if manage {
-			ready, err = ensureLoadedModel(r.Context(), rawModel, endpoint, token)
+			ready, err = ensureLoadedModelForMode(r.Context(), rawModel, endpoint, token, mode)
 		}
 		if err != nil {
 			log.Printf("[handleModels] Model preparation failed: %v", err)
@@ -5894,6 +5935,14 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		skillCompilation = compileChatSkills(skillQuery, gemma4Chat, promptTools)
 		if len(skillCompilation.Selected) > 0 {
 			promptTools = narrowToolsForExplicitSkills(skillCompilation.Selected, promptTools)
+		} else if enableTools {
+			promptTools = chatharness.SelectPromptTools(chatharness.ToolSelectionInput{
+				Question:       skillQuery,
+				RecentContext:  recentContext,
+				Tools:          promptTools,
+				SelectedSkills: skillCompilation.Selected,
+				BulkDiagnostic: isBulkDiagnostic(initialUserInputText, previousDiagnosticUser),
+			})
 		}
 	}
 	weatherCoordinates := ""
@@ -6039,6 +6088,10 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		"model":                    modelID,
 		"url":                      llmURL,
 		"body_bytes":               len(body),
+		"tools_count":              len(promptTools),
+		"skills_chars":             len([]rune(skillCompilation.Prompt)),
+		"profile_chars":            len([]rune(strings.TrimSpace(userProfileFacts))),
+		"recent_context_chars":     len([]rune(strings.TrimSpace(recentContext))),
 		"injected_prompt":          preparedRequest.InjectedPrompt,
 		"prompt_profile":           promptProfile,
 		"selected_skills":          selectedSkillNames,
@@ -6603,7 +6656,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				procedure += "\n\nSelected skill " + skill.Namespace + ":\n" + skill.Instructions
 			}
 		}
-		desktopHandled, taskAnswer = runDesktopTask(chatCtx, desktopTaskModel{endpoint: endpoint, token: token, model: modelID, procedure: procedure, explicitSkill: explicitDesktopSkill}, initialUserInputText, strings.Join(history, "\n"), desktopTools, toolExecCtx, func(event string, payload map[string]interface{}) {
+		desktopHandled, taskAnswer = runDesktopTask(chatCtx, desktopTaskModel{endpoint: endpoint, token: token, model: modelID, mode: llmMode, procedure: procedure, explicitSkill: explicitDesktopSkill}, initialUserInputText, strings.Join(history, "\n"), desktopTools, toolExecCtx, func(event string, payload map[string]interface{}) {
 			payload["type"] = event
 			appendChatEvent("assistant", event, payload)
 			if raw, err := json.Marshal(payload); err == nil {
@@ -6659,7 +6712,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				procedure += "\n\nSelected skill " + skill.Namespace + ":\n" + skill.Instructions
 			}
 		}
-		workflowHandled, workflowAnswer := runWorkflowTask(chatCtx, desktopTaskModel{endpoint: endpoint, token: token, model: modelID, procedure: strings.TrimSpace(procedure)}, initialUserInputText, strings.Join(history, "\n"), promptTools, toolExecCtx, func(event string, payload map[string]interface{}) {
+		workflowHandled, workflowAnswer := runWorkflowTask(chatCtx, desktopTaskModel{endpoint: endpoint, token: token, model: modelID, mode: llmMode, procedure: strings.TrimSpace(procedure)}, initialUserInputText, strings.Join(history, "\n"), promptTools, toolExecCtx, func(event string, payload map[string]interface{}) {
 			payload["type"] = event
 			appendChatEvent("assistant", event, payload)
 			if raw, err := json.Marshal(payload); err == nil {
@@ -6750,25 +6803,23 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 
 		// Use r.Context() to propagate cancellation from frontend
 		// Note: 'body' must be updated if we loop
-		req, err := http.NewRequestWithContext(chatCtx, "POST", llmURL, bytes.NewReader(body))
+		wireBody := body
+		if llmMode == "anthropic" && reqMap != nil {
+			converted, convErr := chatharness.MarshalUpstreamBody(reqMap, llmMode)
+			if convErr != nil {
+				http.Error(w, fmt.Sprintf("Failed to prepare Anthropic request: %v", convErr), http.StatusBadRequest)
+				return
+			}
+			wireBody = converted
+		}
+		req, err := http.NewRequestWithContext(chatCtx, "POST", llmURL, bytes.NewReader(wireBody))
 		if err != nil {
 			http.Error(w, "Failed to create request", http.StatusInternalServerError)
 			return
 		}
 
 		req.Header.Set("Content-Type", "application/json")
-
-		// Check if token is effectively empty or just "bearer", OR IS A MASKED VALUE
-		token = strings.TrimSpace(token)
-		isMasked := strings.HasPrefix(token, "***") || strings.HasSuffix(token, "...")
-		if token != "" && !isMasked {
-			req.Header.Set("Authorization", "Bearer "+token)
-		} else {
-			// Default to lm-studio (standard, no hacks).
-			// If this fails with 401, we will handle the error response to guide the user.
-			log.Printf("[handleChat] Empty/Invalid/Masked Token detected ('%s'), using Default: lm-studio", token)
-			req.Header.Set("Authorization", "Bearer lm-studio")
-		}
+		applyLLMAuthHeaders(req, llmMode, token, connectionID == "")
 
 		client := &http.Client{Timeout: 5 * time.Minute}
 		AddDebugTrace("chat", "turn.start", "Dispatching upstream turn", map[string]interface{}{
@@ -6943,17 +6994,56 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 
 		reader := bufio.NewReader(resp.Body)
 		var upstreamReadErr error
+		var anthropicTranslator *chatharness.AnthropicStreamTranslator
+		var pendingAnthropicChunks []string
+		var pendingAnthropicDone bool
+		if llmMode == "anthropic" {
+			anthropicTranslator = chatharness.NewAnthropicStreamTranslator()
+		}
 		log.Println("[handleChat-DEBUG] Starting response scanner loop")
 	streamScanLoop:
 		for {
-			block, readErr := readUpstreamSSEBlock(reader)
-			if readErr != nil {
-				if errors.Is(readErr, io.EOF) {
+			var block upstreamSSEBlock
+			if len(pendingAnthropicChunks) > 0 {
+				nextData := pendingAnthropicChunks[0]
+				pendingAnthropicChunks = pendingAnthropicChunks[1:]
+				block = upstreamSSEBlock{Data: nextData, Raw: "data: " + nextData}
+			} else if pendingAnthropicDone {
+				pendingAnthropicDone = false
+				block = upstreamSSEBlock{Data: "[DONE]", Raw: "data: [DONE]"}
+			} else {
+				var readErr error
+				block, readErr = readUpstreamSSEBlock(reader)
+				if readErr != nil {
+					if errors.Is(readErr, io.EOF) {
+						break
+					}
+					log.Printf("[handleChat] Stream scanner error: %v", readErr)
+					upstreamReadErr = readErr
 					break
 				}
-				log.Printf("[handleChat] Stream scanner error: %v", readErr)
-				upstreamReadErr = readErr
-				break
+				if anthropicTranslator != nil {
+					translated, done, transErr := anthropicTranslator.TranslateEvent(block.EventName, block.Data)
+					if transErr != nil {
+						log.Printf("[handleChat] Anthropic stream error: %v", transErr)
+						upstreamReadErr = transErr
+						break
+					}
+					if done {
+						pendingAnthropicDone = true
+					}
+					if len(translated) > 0 {
+						block = upstreamSSEBlock{Data: translated[0], Raw: "data: " + translated[0]}
+						if len(translated) > 1 {
+							pendingAnthropicChunks = append(pendingAnthropicChunks, translated[1:]...)
+						}
+					} else if pendingAnthropicDone {
+						pendingAnthropicDone = false
+						block = upstreamSSEBlock{Data: "[DONE]", Raw: "data: [DONE]"}
+					} else {
+						continue
+					}
+				}
 			}
 			line := block.Raw
 			dataStr := block.Data

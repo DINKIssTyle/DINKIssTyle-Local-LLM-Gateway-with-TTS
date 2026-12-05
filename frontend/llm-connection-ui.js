@@ -1,6 +1,6 @@
 (function(global){
  'use strict';
- const EN={"추가 LLM 키 확인 중…":"Loading additional LLM keys…","등록된 추가 LLM 연결이 없습니다.":"No additional LLM connections configured.","API 키":"API key","개인 키 입력 · 없으면 서버 기본 키 사용":"Personal key · uses the server key if unset","개인 키 삭제":"Remove personal key","추가 LLM 키 저장":"Save additional LLM keys","저장되었습니다.":"Saved.","저장 실패":"Save failed","추가 LLM 키를 불러오지 못했습니다.":"Could not load additional LLM keys.","연결 확인 중…":"Loading connections…","등록된 추가 LLM이 없습니다.":"No additional LLM connections.","연결 삭제":"Delete connection","삭제":"Delete","삭제되었습니다.":"Deleted.","삭제 실패":"Delete failed","추가 연결은 최대 8개까지 등록할 수 있습니다.":"You can add up to 8 connections.","LLM 연결 편집":"Edit LLM connection","LLM 추가":"Add LLM","연결 이름":"Connection name","API 주소":"API endpoint","예: 사내 LLM, OpenAI":"For example: Office LLM, OpenAI","API 방식":"API format","OpenAI 호환":"OpenAI compatible","서버 기본 API 키 (선택)":"Server API key (optional)","계정별 키를 사용하면 비워 두세요":"Leave blank to use per-account keys","LM Studio 모델 자동 로딩":"Automatically load LM Studio models","서버 기본 API 키 삭제":"Remove server API key","LLM 연결을 불러오지 못했습니다.":"Could not load LLM connections.","추가 LLM 연결은 최대 8개입니다":"You can add up to 8 connections.","연결 ID가 잘못되었거나 중복되었습니다":"Invalid or duplicate connection ID.","연결 주소는 http(s) API 주소로 입력하세요":"Enter an HTTP(S) API endpoint.","연결 이름은 1~80자입니다":"Connection names must be 1–80 characters.","계정을 찾을 수 없습니다":"Account not found.","로그인이 필요합니다":"Sign in to continue.","연결 수가 너무 많습니다":"Too many connections.","등록되지 않은 연결 또는 잘못된 키":"Unknown connection or invalid API key."};
+ const EN={"추가 LLM 키 확인 중…":"Loading additional LLM keys…","등록된 추가 LLM 연결이 없습니다.":"No additional LLM connections configured.","API 키":"API key","개인 키 입력 · 없으면 서버 기본 키 사용":"Personal key · uses the server key if unset","개인 키 삭제":"Remove personal key","추가 LLM 키 저장":"Save additional LLM keys","저장되었습니다.":"Saved.","저장 실패":"Save failed","추가 LLM 키를 불러오지 못했습니다.":"Could not load additional LLM keys.","연결 확인 중…":"Loading connections…","등록된 추가 LLM이 없습니다.":"No additional LLM connections.","연결 삭제":"Delete connection","삭제":"Delete","삭제되었습니다.":"Deleted.","삭제 실패":"Delete failed","추가 연결은 최대 8개까지 등록할 수 있습니다.":"You can add up to 8 connections.","LLM 연결 편집":"Edit LLM connection","LLM 추가":"Add LLM","연결 이름":"Connection name","API 주소":"API endpoint","예: 사내 LLM, OpenAI":"For example: Office LLM, OpenAI","API 방식":"API format","OpenAI 호환":"OpenAI compatible","Anthropic (Claude API)":"Anthropic (Claude API)","oMLX (macOS)":"oMLX (macOS)","서버 기본 API 키 (선택)":"Server API key (optional)","계정별 키를 사용하면 비워 두세요":"Leave blank to use per-account keys","LM Studio 모델 자동 로딩":"Automatically load LM Studio models","oMLX 모델 자동 로딩":"Automatically load oMLX models","서버 기본 API 키 삭제":"Remove server API key","LLM 연결을 불러오지 못했습니다.":"Could not load LLM connections.","추가 LLM 연결은 최대 8개입니다":"You can add up to 8 connections.","연결 ID가 잘못되었거나 중복되었습니다":"Invalid or duplicate connection ID.","연결 주소는 http(s) API 주소로 입력하세요":"Enter an HTTP(S) API endpoint.","연결 이름은 1~80자입니다":"Connection names must be 1–80 characters.","oMLX 연결은 macOS 환경에서만 사용할 수 있습니다":"oMLX connections are only supported on macOS.","계정을 찾을 수 없습니다":"Account not found.","로그인이 필요합니다":"Sign in to continue.","연결 수가 너무 많습니다":"Too many connections.","등록되지 않은 연결 또는 잘못된 키":"Unknown connection or invalid API key."};
  const tr=text=>(document.documentElement?.lang || 'ko').startsWith('en')?(EN[text] || text):text;
  function setText(e,text){e.textContent=tr(text);if(EN[text])e.dataset.llmI18n=text;return e;}
  const node=(tag,text,translate=true)=>{const e=document.createElement(tag);if(text!==undefined){if(tag==='label' && translate){e.appendChild(setText(document.createElement('span'),text));}else if(translate)setText(e,text);else e.textContent=text;}return e;};
@@ -31,7 +31,7 @@
    button.onclick=async()=>{button.disabled=true;try{await root.saveConnectionKeys();await onSaved();}catch(e){setFailure(status,'저장 실패',e.message);}finally{button.disabled=false;}};
   }catch(e){if(root.llmKeysGeneration===generation)root.replaceChildren(node('p',tr('추가 LLM 키를 불러오지 못했습니다.')+' '+tr(e.message)));}finally{if(root.llmKeysGeneration===generation)root.dataset.loading='false';}
  }
- async function mountConnections(root,{load,save,editor,confirmRemove=async()=>true}){
+ async function mountConnections(root,{load,save,editor,confirmRemove=async()=>true,platform=''}){
   if(!root || !editor)return;const generation=(root.llmConnectionGeneration || 0)+1;root.llmConnectionGeneration=generation;
   root.replaceChildren(node('p','연결 확인 중…'));root.addConnection=null;let busy=false;
   try{
@@ -54,15 +54,26 @@
     const row=existing || {id:'llm_'+crypto.randomUUID().replace(/-/g,''),name:'',endpoint:'',mode:'standard'};
     const form=editor.querySelector('#llm-connection-editor');form.replaceChildren();setText(editor.querySelector('#llm-connection-edit-title'),existing?'LLM 연결 편집':'LLM 추가');
     const name=field(form,'연결 이름','text',row.name),endpoint=field(form,'API 주소','url',row.endpoint);placeholder(name,'예: 사내 LLM, OpenAI');endpoint.placeholder='https://api.example.com/v1';
-    const group=node('label','API 방식');group.style.cssText='display:grid;gap:6px;margin:12px 0';const mode=node('select');for(const [value,label] of [['standard','OpenAI 호환'],['stateful','LM Studio Native']]){const option=node('option',label);option.value=value;mode.appendChild(option);}mode.value=row.mode || 'standard';group.appendChild(mode);form.appendChild(group);
+    const group=node('label','API 방식');group.style.cssText='display:grid;gap:6px;margin:12px 0';const mode=node('select');
+    const modeOptions=[['standard','OpenAI 호환'],['stateful','LM Studio Native'],['anthropic','Anthropic (Claude API)']];
+    if(platform==='darwin' || row.mode==='omlx')modeOptions.push(['omlx','oMLX (macOS)']);
+    for(const [value,label] of modeOptions){const option=node('option',label);option.value=value;mode.appendChild(option);}mode.value=row.mode || 'standard';group.appendChild(mode);form.appendChild(group);
     const key=field(form,'서버 기본 API 키 (선택)','password','');secretPlaceholder(key,row.has_api_key,'계정별 키를 사용하면 비워 두세요',row.api_key_length);
-    const manage=node('input');manage.type='checkbox';manage.checked=row.manage_models===true;manage.style.width='auto';const manageLabel=node('label');manageLabel.style.cssText='display:flex;gap:8px;align-items:center;margin:16px 0';manageLabel.append(manage,node('span','LM Studio 모델 자동 로딩'));form.appendChild(manageLabel);
+    const manage=node('input');manage.type='checkbox';manage.checked=row.manage_models===true;manage.style.width='auto';const manageText=node('span','LM Studio 모델 자동 로딩');const manageLabel=node('label');manageLabel.style.cssText='display:flex;gap:8px;align-items:center;margin:16px 0';manageLabel.append(manage,manageText);form.appendChild(manageLabel);
+    const syncModeUI=()=>{
+     const m=mode.value;
+     if(m==='anthropic'){endpoint.placeholder='https://api.anthropic.com';manage.checked=false;manageLabel.hidden=true;manageLabel.style.display='none';}
+     else if(m==='omlx'){endpoint.placeholder='http://127.0.0.1:8000';setText(manageText,'oMLX 모델 자동 로딩');manageLabel.hidden=false;manageLabel.style.display='flex';}
+     else if(m==='stateful'){endpoint.placeholder='http://127.0.0.1:1234';setText(manageText,'LM Studio 모델 자동 로딩');manageLabel.hidden=false;manageLabel.style.display='flex';}
+     else{endpoint.placeholder='https://api.example.com/v1';setText(manageText,'LM Studio 모델 자동 로딩');manageLabel.hidden=false;manageLabel.style.display='flex';}
+    };
+    mode.onchange=syncModeUI;syncModeUI();
     const clear=node('input');clear.type='checkbox';clear.style.width='auto';if(row.has_api_key){const clearLabel=node('label');clearLabel.style.cssText='display:flex;gap:8px;align-items:center;margin:12px 0';clearLabel.append(clear,node('span','서버 기본 API 키 삭제'));form.appendChild(clearLabel);}
     const error=node('p');error.style.cssText='color:var(--danger,#f85149);font-size:13px;margin-bottom:0';form.appendChild(error);editor.style.display='flex';name.focus();
     root.saveConnectionEditor=async()=>{
      if(busy)return;busy=true;const button=editor.querySelector('#llm-connection-editor-save');button.disabled=true;
      try{
-      const updated={id:row.id,name:name.value.trim(),endpoint:endpoint.value.trim(),mode:mode.value,manage_models:manage.checked};if(clear.checked)updated.api_key='';else if(key.value.trim())updated.api_key=key.value.trim();
+      const updated={id:row.id,name:name.value.trim(),endpoint:endpoint.value.trim(),mode:mode.value,manage_models:mode.value==='anthropic'?false:manage.checked};if(clear.checked)updated.api_key='';else if(key.value.trim())updated.api_key=key.value.trim();
       const next=existing?rows.map(r=>r.id===row.id?updated:r):[...rows,updated];await save(next);rows=await load();render();editor.style.display='none';setText(status,'저장되었습니다.');
      }catch(e){setFailure(error,'저장 실패',e.message);}finally{busy=false;button.disabled=false;}
     };

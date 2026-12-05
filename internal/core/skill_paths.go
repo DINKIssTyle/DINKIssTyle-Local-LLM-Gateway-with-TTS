@@ -155,12 +155,12 @@ func compileChatSkills(userText string, compactDiscovery bool, toolLists ...[]pr
 		CompactDiscovery: compactDiscovery,
 	}
 	if !compactDiscovery {
+		baseCfg.CompactRest = true
+		baseCfg.FullSkillLimit = 2
 		discovered, _ := skillkit.Discover(baseCfg)
 		narrowing := scoreChatSkillsWithJev(userText, discovered)
 		if narrowing.Evaluated {
 			baseCfg.PreferredNamespaces = narrowing.Scores
-			baseCfg.CompactRest = true
-			baseCfg.FullSkillLimit = 3
 			baseCfg.NoSkillConfidence = narrowing.NoSkillProb
 			AddDebugTrace("chat", "jev.skill_narrowing", "Ranked skills with local EmbeddingGemma 2 decision model", map[string]interface{}{
 				"discovered":    len(discovered),

@@ -18,8 +18,8 @@ import (
 )
 
 type desktopTaskModel struct {
-	endpoint, token, model, procedure string
-	explicitSkill                     bool
+	endpoint, token, model, mode, procedure string
+	explicitSkill                           bool
 }
 
 var desktopSkillToolName = regexp.MustCompile(`\bcomputer_[a-z_]+\b`)

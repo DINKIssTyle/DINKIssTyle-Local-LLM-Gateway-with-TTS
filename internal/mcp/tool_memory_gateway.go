@@ -76,6 +76,9 @@ func FastMemoryContextWithOptions(userID, input string, useVectors bool) AutoSea
 	if db == nil || strings.TrimSpace(userID) == "" || strings.TrimSpace(input) == "" {
 		return debug
 	}
+	if isTopicDismissalMessage(input) {
+		return debug
+	}
 	subjects := automaticMemorySubjects(input)
 	if len(subjects) == 0 {
 		return debug
@@ -113,13 +116,7 @@ func FastMemoryContextWithOptions(userID, input string, useVectors bool) AutoSea
 		if selected, probs, err := choose(input, criteria); err == nil {
 			noneProb := probs["none"]
 			if selected == "none" && noneProb >= 0.70 {
-				filtered := candidates[:0]
-				for _, c := range candidates {
-					if c.FTSScore > 0 || c.VectorScore >= 0.75 {
-						filtered = append(filtered, c)
-					}
-				}
-				candidates = filtered
+				candidates = nil
 			} else if len(probs) > 0 {
 				evaluated := candidates[:limit]
 				sort.SliceStable(evaluated, func(i, j int) bool {
@@ -184,6 +181,23 @@ func IsSyntheticToolMemory(text string) bool {
 
 // Automatic context must share a topic with this turn. FTS matches generic
 // words independently, and vector similarity alone can surface old conversations.
+func isTopicDismissalMessage(input string) bool {
+	lower := strings.ToLower(strings.TrimSpace(StripSkillTags(input)))
+	if lower == "" {
+		return false
+	}
+	for _, cue := range []string{
+		"이제 그만", "그만해", "그만하자", "그만 얘기", "얘기는 그만", "이야기는 그만",
+		"잊어버려", "잊어줘", "지워버려", "다른 얘기", "다른 이야기", "주제 바꿔",
+		"stop talking about", "forget about", "change the subject", "drop the topic",
+	} {
+		if strings.Contains(lower, cue) {
+			return true
+		}
+	}
+	return false
+}
+
 func automaticMemorySubjects(input string) []string {
 	cleaned := StripSkillTags(input)
 	var subjects []string
@@ -194,8 +208,13 @@ func automaticMemorySubjects(input string) []string {
 		case "", "이름", "이름은", "이름이", "이름을", "호칭", "변천사", "질문", "알려줘", "알려주세요", "기억", "뭐야", "뭐지", "뭐고", "어떻게",
 			"다시", "찾아봐", "찾아줘", "검색", "검색해", "검색해줘", "검색해봐", "알아봐", "알아봐줘", "확인해", "확인해줘", "확인해봐",
 			"해줘", "해봐", "보여줘", "설명해줘", "정리해줘", "요약해줘", "계속", "더", "자세히", "또", "ㅇㅇ", "응", "네", "예",
+			"지금", "너는", "너의", "나는", "내가", "이거", "그거", "저거", "여기", "거기", "그냥", "정말", "진짜", "혹시",
+			"근데", "그런데", "하지만", "여전히", "이제", "그만", "얘기", "얘기는", "이야기", "테스트", "고마워", "감사", "미안", "알겠어",
+			"농담", "하나", "좀", "뭐", "어때", "가능하니", "있어", "없어", "되나", "뜨나", "볼께", "볼게", "잊어버려", "잊어",
+			"ㅋㅋ", "ㅋㅋㅋ", "ㅎㅎ", "ㅎㅎㅎ", "다른", "방금", "직전", "아까", "오늘", "열심히", "오", "아",
 			"name", "names", "what", "when", "where", "your", "my", "the", "with", "please", "about", "tell", "history",
-			"search", "web", "find", "again", "retry", "check", "more", "details", "explain", "summary", "summarize", "yes", "ok", "okay":
+			"search", "web", "find", "again", "retry", "check", "more", "details", "explain", "summary", "summarize", "yes", "ok", "okay",
+			"now", "just", "really", "still", "stop", "forget", "test", "thanks", "thank", "joke":
 			continue
 		}
 		appendUniqueToken(&subjects, seen, term)

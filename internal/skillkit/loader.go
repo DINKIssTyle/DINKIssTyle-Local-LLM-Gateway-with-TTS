@@ -157,7 +157,7 @@ func LoadAndCompile(config Config, userText string) Compilation {
 				break
 			}
 		}
-		allCompact := config.NoSkillConfidence >= 0.90 && !hasExplicitOrTrigger
+		allCompact := (config.NoSkillConfidence >= 0.75 || len(config.PreferredNamespaces) == 0) && !hasExplicitOrTrigger
 		fullNonExplicit := 0
 		for i := range selected {
 			if selected[i].explicit || selected[i].skill.Discovery == "always" {

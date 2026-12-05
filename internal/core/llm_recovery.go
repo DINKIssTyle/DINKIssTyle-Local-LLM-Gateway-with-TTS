@@ -189,8 +189,15 @@ func executeStructuredWithRecovery(
 		if family == "qwen" {
 			payload["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
 		}
-		body, _ := json.Marshal(payload)
-		req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(m.endpoint, "/")+"/v1/chat/completions", bytes.NewReader(body))
+		body, err := chatharness.MarshalUpstreamBody(payload, m.mode)
+		if err != nil {
+			return 0, "", "", "", 0, err
+		}
+		targetURL := strings.TrimRight(m.endpoint, "/") + "/v1/chat/completions"
+		if normalizeLLMMode(m.mode) == "anthropic" {
+			targetURL = strings.TrimRight(m.endpoint, "/") + "/v1/messages"
+		}
+		req, err := http.NewRequestWithContext(ctx, "POST", targetURL, bytes.NewReader(body))
 		if err != nil {
 			return 0, "", "", "", 0, err
 		}
@@ -199,9 +206,7 @@ func executeStructuredWithRecovery(
 		if recoveryHeader != "" {
 			req.Header.Set("X-DKST-Recovery-Strategy", recoveryHeader)
 		}
-		if m.token != "" {
-			req.Header.Set("Authorization", "Bearer "+m.token)
-		}
+		applyLLMAuthHeaders(req, m.mode, m.token, false)
 		started := time.Now()
 		resp, err := (&http.Client{Timeout: timeout}).Do(req)
 		elapsed := time.Since(started)
@@ -215,6 +220,13 @@ func executeStructuredWithRecovery(
 		}
 		if resp.StatusCode != http.StatusOK {
 			return resp.StatusCode, string(raw), "", "", elapsed, fmt.Errorf("task %s HTTP %d: %s", phase, resp.StatusCode, compactText(string(raw), 600))
+		}
+		if normalizeLLMMode(m.mode) == "anthropic" {
+			contentText, reasoningText, parseErr := chatharness.ParseAnthropicMessageResponse(raw)
+			if parseErr != nil {
+				return resp.StatusCode, string(raw), "", "", elapsed, parseErr
+			}
+			return resp.StatusCode, string(raw), contentText, reasoningText, elapsed, nil
 		}
 		var parsed struct {
 			Choices []struct {

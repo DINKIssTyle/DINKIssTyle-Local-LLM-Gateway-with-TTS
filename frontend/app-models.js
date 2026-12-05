@@ -26,7 +26,8 @@
             triggerHaptic,
             updateComposerLayoutMetrics,
             updateReasoningControlVisibility,
-            updateScrollToBottomButton
+            updateScrollToBottomButton,
+            updateSettingsVisibility
         } = deps;
 
         let availableModels = [];
@@ -151,7 +152,9 @@
 
             return {
                 id,
+                connectionId: String(model.connection_id ?? ''),
                 connectionName: model.connection_id===''?'':String(model.connection_name || ''),
+                connectionMode: String(model.connection_mode || '').trim().toLowerCase(),
                 canUnload: model.can_unload!==false,
                 displayName: String(model.display_name || model.displayName || model.name || id).trim() || id,
                 isLoaded,
@@ -196,14 +199,16 @@
                 return;
             }
 
-            const isStatefulMode = String(config.llmMode || '').trim().toLowerCase() === 'stateful';
+            const fallbackMode = String(config.llmMode || '').trim().toLowerCase();
             list.innerHTML = availableModels.map((model) => {
                 const selected = model.id === String(config.model || '').trim();
-                const loadedBadge = isStatefulMode && model.isLoaded
+                const modelMode = model.connectionMode || fallbackMode;
+                const supportsLifecycle = modelMode === 'stateful' || modelMode === 'omlx';
+                const loadedBadge = supportsLifecycle && model.isLoaded
                     ? `<span class="model-picker-badge is-loaded">${escapeHtml(t('models.loaded'))}</span>`
                     : '';
                 const currentLabel = selected ? `<span class="model-picker-current">${escapeHtml(model.connectionName || model.id)}</span>` : '';
-                const unloadButton = isStatefulMode && model.canUnload && model.isLoaded && model.primaryLoadedInstanceId
+                const unloadButton = supportsLifecycle && model.canUnload && model.isLoaded && model.primaryLoadedInstanceId
                     ? `<button type="button" class="icon-btn model-picker-unload" title="${escapeAttr(t('models.unload'))}" onclick="unloadHeaderModel(event, '${escapeAttr(model.primaryLoadedInstanceId)}')"><span class="material-icons-round">eject</span></button>`
                     : '';
 
@@ -259,14 +264,43 @@
             config.reasoning = options.includes(normalizedValue) ? normalizedValue : '';
         }
 
+        function syncLLMModeForModel(modelId) {
+            const info = availableModelInfoById.get(String(modelId || '').trim());
+            const cfgMode = global.document.getElementById('cfg-llm-mode');
+            if (!info || !info.connectionMode) {
+                if (cfgMode) cfgMode.disabled = false;
+                return false;
+            }
+            const nextMode = info.connectionMode;
+            const changed = config.llmMode !== nextMode;
+            config.llmMode = nextMode;
+            if (cfgMode) {
+                const omlxOpt = global.document.getElementById('cfg-llm-mode-omlx');
+                if (omlxOpt && nextMode === 'omlx') {
+                    omlxOpt.hidden = false;
+                }
+                cfgMode.value = nextMode;
+                cfgMode.disabled = info.connectionId !== '';
+            }
+            if (typeof updateSettingsVisibility === 'function') {
+                updateSettingsVisibility();
+            } else {
+                renderContextStrategyOptions();
+            }
+            return changed;
+        }
+
         async function fetchModels() {
             const select = global.document.getElementById('cfg-model');
             const secondarySelect = global.document.getElementById('cfg-secondary-model');
             if (!select) return;
 
             try {
-                const mode = encodeURIComponent(String(config.llmMode || 'standard').trim().toLowerCase() || 'standard');
-                const response = await global.fetch(`/api/models?mode=${mode}`, { credentials: 'include' });
+                const isRoutedModel = String(config.model || '').startsWith('@llm/');
+                const query = isRoutedModel
+                    ? '/api/models'
+                    : `/api/models?mode=${encodeURIComponent(String(config.llmMode || 'standard').trim().toLowerCase() || 'standard')}`;
+                const response = await global.fetch(query, { credentials: 'include' });
                 if (!response.ok) {
                     const errText = await response.text();
                     throw new Error(errText || `HTTP ${response.status}`);
@@ -328,6 +362,7 @@
                     select.value = normalizedModels[0].id;
                     config.model = normalizedModels[0].id;
                 }
+                syncLLMModeForModel(config.model);
                 if (secondarySelect) {
                     if (config.secondaryModel && Array.from(secondarySelect.options).some((opt) => opt.value === config.secondaryModel)) {
                         secondarySelect.value = config.secondaryModel;
@@ -422,6 +457,7 @@
                     cfgModel.value = nextModel;
                 }
             }
+            syncLLMModeForModel(nextModel);
             updateHeaderModelDisplay();
             renderModelPickerModal();
             closeModelPickerModal();
@@ -514,6 +550,7 @@
             renderModelPickerModal,
             renderReasoningControl,
             selectHeaderModel,
+            syncLLMModeForModel,
             unloadHeaderModel,
             updateHeaderModelDisplay
         };

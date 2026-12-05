@@ -63,3 +63,33 @@ test('switching accounts while keys load cannot leave the previous account save 
  const fields=elements(root,'input');fields.find(e=>e.type==='password').value='new-key';await root.saveConnectionKeys();
  assert.equal(oldWrites,0);assert.equal(newWrites,1);
 });
+
+
+test('Anthropic option hides manage_models and oMLX option is gated to macOS (darwin)',async()=>{
+ const mac=setup('en');let saved=[];
+ await mac.ui.mountConnections(mac.root,{editor:mac.editor,platform:'darwin',load:async()=>[],save:async next=>{saved=next;}});
+ mac.root.addConnection();
+ const macForm=mac.editor.ids['#llm-connection-editor'];
+ const macSelect=elements(macForm,'select')[0];
+ const macValues=elements(macSelect,'option').map(o=>o.value);
+ assert.deepEqual(macValues,['standard','stateful','anthropic','omlx']);
+
+ macSelect.value='anthropic';macSelect.onchange();
+ const macInputs=elements(macForm,'input');
+ assert.equal(macInputs[1].placeholder,'https://api.anthropic.com');
+ macInputs[0].value='Claude';macInputs[1].value='https://api.anthropic.com';macInputs.find(i=>i.type==='checkbox').checked=true;
+ await mac.root.saveConnectionEditor();
+ assert.equal(saved[0].mode,'anthropic');assert.equal(saved[0].manage_models,false);
+
+ mac.root.addConnection();
+ const omlxSelect=elements(macForm,'select')[0];
+ omlxSelect.value='omlx';omlxSelect.onchange();
+ assert.equal(elements(macForm,'input')[1].placeholder,'http://127.0.0.1:8000');
+ assert.ok(elements(macForm,'span').some(e=>e.textContent==='Automatically load oMLX models'));
+
+ const win=setup('ko');
+ await win.ui.mountConnections(win.root,{editor:win.editor,platform:'windows',load:async()=>[],save:async()=>{}});
+ win.root.addConnection();
+ const winValues=elements(elements(win.editor.ids['#llm-connection-editor'],'select')[0],'option').map(o=>o.value);
+ assert.deepEqual(winValues,['standard','stateful','anthropic']);
+});

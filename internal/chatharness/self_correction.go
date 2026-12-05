@@ -46,7 +46,7 @@ func ExecuteSelfCorrection(input SelfCorrectionInput, emitLine func(string) erro
 		return nil
 	}
 
-	jsonPayload, err := json.Marshal(correctionReq)
+	jsonPayload, err := MarshalUpstreamBody(correctionReq, input.LLMMode)
 	if err != nil {
 		return fmt.Errorf("failed to marshal correction request: %w", err)
 	}
@@ -62,8 +62,10 @@ func ExecuteSelfCorrection(input SelfCorrectionInput, emitLine func(string) erro
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	if strings.TrimSpace(input.APIToken) != "" {
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(input.APIToken))
+	if strings.EqualFold(strings.TrimSpace(input.LLMMode), "anthropic") {
+		ApplyAnthropicHeaders(req, input.APIToken)
+	} else if strings.TrimSpace(input.APIToken) != "" {
+		req.Header.Set("Authorization", "Bearer "+sanitizeToken(input.APIToken))
 	}
 
 	client := &http.Client{Timeout: 60 * time.Second}
@@ -77,11 +79,47 @@ func ExecuteSelfCorrection(input SelfCorrectionInput, emitLine func(string) erro
 		return fmt.Errorf("self-correction api returned error status: %d", resp.StatusCode)
 	}
 
+	isAnthropic := strings.EqualFold(strings.TrimSpace(input.LLMMode), "anthropic")
+	var translator *AnthropicStreamTranslator
+	if isAnthropic {
+		translator = NewAnthropicStreamTranslator()
+	}
+	var currentEvent string
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
 		line := scanner.Text()
+		if strings.HasPrefix(line, "event: ") {
+			currentEvent = strings.TrimSpace(strings.TrimPrefix(line, "event: "))
+			continue
+		}
 		if strings.HasPrefix(line, "data: ") {
 			dataStr := strings.TrimPrefix(line, "data: ")
+			if isAnthropic {
+				chunks, done, transErr := translator.TranslateEvent(currentEvent, dataStr)
+				currentEvent = ""
+				if transErr != nil {
+					return transErr
+				}
+				for _, openAIJSON := range chunks {
+					var chunk chatCompletionChunk
+					if err := json.Unmarshal([]byte(openAIJSON), &chunk); err == nil {
+						if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" && onContent != nil {
+							onContent(chunk.Choices[0].Delta.Content)
+						}
+					}
+					if emitLine != nil {
+						if err := emitLine("data: " + openAIJSON); err != nil {
+							return fmt.Errorf("failed to emit line: %w", err)
+						}
+					}
+				}
+				if done && emitLine != nil {
+					if err := emitLine("data: [DONE]"); err != nil {
+						return fmt.Errorf("failed to emit line: %w", err)
+					}
+				}
+				continue
+			}
 			if dataStr != "[DONE]" {
 				var chunk chatCompletionChunk
 				if err := json.Unmarshal([]byte(dataStr), &chunk); err == nil {
@@ -110,15 +148,18 @@ func buildURL(endpoint, llmMode string) (string, error) {
 		return "", err
 	}
 
-	// 이미 'chat'이 포함되어 있다면 그대로 반환하거나 적절히 처리
-	if strings.Contains(u.Path, "chat") {
+	// 이미 'chat' 또는 'messages'가 포함되어 있다면 그대로 반환
+	if strings.Contains(u.Path, "chat") || strings.Contains(u.Path, "messages") {
 		return u.String(), nil
 	}
 
 	var subPath string
-	if llmMode == "stateful" {
+	switch strings.TrimSpace(strings.ToLower(llmMode)) {
+	case "stateful":
 		subPath = "/api/v1/chat"
-	} else {
+	case "anthropic":
+		subPath = "/v1/messages"
+	default:
 		subPath = "/v1/chat/completions"
 	}
 

@@ -454,3 +454,54 @@ func TestMatchChatTurnWarmsMultipleMissingCandidates(t *testing.T) {
 	chatTurnVectors.Unlock()
 	t.Fatalf("expected up to 4 missing turns warmed in background, got %d", got)
 }
+
+
+func TestContextStickinessPrevention(t *testing.T) {
+	openRetrievalTestDB(t)
+	id, err := InsertMemory("alice", "User: 정선 아리랑은 다른 아리랑과 다른가?\nAssistant: 네, 정선아리랑은 가장 오래된 원형으로 지금도 전승되고 있습니다.")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Topic dismissal must not pull the dismissed topic back into context.
+	for _, msg := range []string{"ㅋㅋㅋ 정선 아리랑은 이제 그만", "아리랑 얘기는 잊어버려!", "다른 얘기 하자"} {
+		res := FastMemoryContextWithOptions("alice", msg, false)
+		if res.Context != "" {
+			t.Fatalf("expected empty context for dismissal %q, got:\n%s", msg, res.Context)
+		}
+	}
+
+	// 2. Generic conversational prompts must not pull Jeongseon Arirang.
+	for _, msg := range []string{"지금 너는 추론양 조절이 가능하니?", "오... 고마워", "테스트!", "농담이나 하나 해봐"} {
+		res := FastMemoryContextWithOptions("alice", msg, false)
+		if res.Context != "" {
+			t.Fatalf("expected empty context for generic prompt %q, got:\n%s", msg, res.Context)
+		}
+	}
+
+	// 3. When JEV rejects with high-confidence 'none', weak FTS-only hits must be dropped.
+	SetMemoryChoiceProvider(func(query string, criteria map[string]string) (string, map[string]float64, error) {
+		return "none", map[string]float64{
+			"none":          0.92,
+			fmt.Sprint(id):  0.08,
+		}, nil
+	})
+	defer SetMemoryChoiceProvider(nil)
+	rejected := FastMemoryContextWithOptions("alice", "정선 날씨 알려줘", true)
+	if rejected.Context != "" {
+		t.Fatalf("expected JEV none rejection to drop FTS-only hit, got:\n%s", rejected.Context)
+	}
+
+	// 4. MatchChatTurn must not pull older turn on generic/dismissal prompts, but must match genuine follow-up.
+	candidates := []string{
+		"정선 아리랑은 다른 아리랑과 다른가?\n네, 정선아리랑은 가장 오래된 원형으로 지금도 전승되고 있습니다.",
+	}
+	for _, q := range []string{"지금 너는 추론양 조절이 가능하니?", "ㅋㅋㅋ 정선 아리랑은 이제 그만", "농담이나 하나 해봐"} {
+		if got := MatchChatTurn("alice/s1", q, candidates, false); got != -1 {
+			t.Fatalf("expected MatchChatTurn(%q)=-1, got %d", q, got)
+		}
+	}
+	if got := MatchChatTurn("alice/s1", "정선아리랑 원형에 대해 더 알려줘", candidates, false); got != 0 {
+		t.Fatalf("expected genuine follow-up to match candidate 0, got %d", got)
+	}
+}

@@ -26,24 +26,35 @@ func resetChatTurnVectors() {
 // MatchChatTurn returns the most relevant older turn, or -1. Candidates are
 // newest first so ties prefer the user's latest statements.
 func MatchChatTurn(scope, question string, candidates []string, useVectors bool) int {
+	if isTopicDismissalMessage(question) {
+		return -1
+	}
 	terms := automaticMemorySubjects(question)
 	best, bestMatches := -1, 0
 	if len(terms) == 0 || len(candidates) == 0 {
 		return best
 	}
+	minRequiredMatches := 1
+	if len(terms) >= 2 {
+		minRequiredMatches = 2
+	}
 	for i, candidate := range candidates {
 		fields := splitSearchFields(strings.ToLower(candidate))
 		matches := 0
+		hasSpecificSingleTerm := false
 		for _, term := range terms {
 			eastAsian := hasEastAsianRune(term)
 			for _, field := range fields {
 				if field == term || (eastAsian && strings.Contains(field, term)) {
 					matches++
+					if len([]rune(term)) >= 4 {
+						hasSpecificSingleTerm = true
+					}
 					break
 				}
 			}
 		}
-		if matches > bestMatches {
+		if (matches >= minRequiredMatches || (matches == 1 && hasSpecificSingleTerm)) && matches > bestMatches {
 			best, bestMatches = i, matches
 		}
 	}
@@ -85,7 +96,7 @@ func MatchChatTurn(scope, question string, candidates []string, useVectors bool)
 }
 
 func bestSemanticChatTurn(query []float64, model string, vectors []queryEmbeddingValue) int {
-	best, bestScore := -1, 0.55
+	best, bestScore := -1, 0.68
 	for i, candidate := range vectors {
 		if candidate.model != model {
 			continue

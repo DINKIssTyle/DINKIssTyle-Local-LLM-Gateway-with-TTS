@@ -2723,6 +2723,7 @@
             if (typeof window.go !== 'undefined') {
                 try {
                     const status = await window.go.core.App.GetServerStatus();
+                    window.dkstServerPlatform = status.platform || '';
                     windowConfig = await window.go.core.App.GetWindowDimensions() || windowConfig;
                     const about = await window.go.core.App.GetAboutInfo();
                     document.getElementById('about-app-name').textContent = about.name;
@@ -4159,6 +4160,7 @@
             window.DKSTConnectionUI?.mountConnections(document.getElementById('server-llm-connections'),{
                 load:()=>window.go.core.App.GetLLMConnections(),save:rows=>window.go.core.App.SetLLMConnections(rows),
                 editor:document.getElementById('additional-llm-edit-modal'),
+                platform:window.dkstServerPlatform || '',
                 confirmRemove:row=>new Promise(resolve=>showConfirm(currentServerLanguage==='ko'?escapeHtml(row.name)+' 연결을 삭제할까요?':'Delete '+escapeHtml(row.name)+'?',resolve))
             });
             modal.querySelector('button').focus();

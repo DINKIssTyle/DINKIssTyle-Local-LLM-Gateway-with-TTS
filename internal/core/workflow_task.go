@@ -450,16 +450,21 @@ func (m desktopTaskModel) synthesizeWorkflowFallback(ctx context.Context, questi
 	if strings.Contains(strings.ToLower(m.model), "qwen") {
 		payload["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
 	}
-	body, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(m.endpoint, "/")+"/v1/chat/completions", bytes.NewReader(body))
+	body, err := chatharness.MarshalUpstreamBody(payload, m.mode)
+	if err != nil {
+		return ""
+	}
+	targetURL := strings.TrimRight(m.endpoint, "/") + "/v1/chat/completions"
+	if normalizeLLMMode(m.mode) == "anthropic" {
+		targetURL = strings.TrimRight(m.endpoint, "/") + "/v1/messages"
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", targetURL, bytes.NewReader(body))
 	if err != nil {
 		return ""
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-DKST-Task-Phase", "workflow_fallback")
-	if m.token != "" {
-		req.Header.Set("Authorization", "Bearer "+m.token)
-	}
+	applyLLMAuthHeaders(req, m.mode, m.token, false)
 	resp, err := (&http.Client{Timeout: 120 * time.Second}).Do(req)
 	if err != nil {
 		workflowTrace("workflow.fallback_error", "Plain-text fallback synthesis failed", map[string]any{"error": err.Error()})
@@ -472,6 +477,13 @@ func (m desktopTaskModel) synthesizeWorkflowFallback(ctx context.Context, questi
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 	if err != nil {
 		return ""
+	}
+	if normalizeLLMMode(m.mode) == "anthropic" {
+		text, _, parseErr := chatharness.ParseAnthropicMessageResponse(raw)
+		if parseErr != nil {
+			return ""
+		}
+		return strings.TrimSpace(text)
 	}
 	var parsed struct {
 		Choices []struct {

@@ -2271,7 +2271,8 @@ const modelController = appModels.createModelController({
         triggerHaptic,
         updateComposerLayoutMetrics,
         updateReasoningControlVisibility,
-        updateScrollToBottomButton
+        updateScrollToBottomButton,
+        updateSettingsVisibility
     }
 });
 const transcriptLibraryController = window.DKSTTranscriptLibrary.createTranscriptLibrary({
@@ -3676,6 +3677,16 @@ function setupSettingsListeners() {
         }
     });
 
+    const cfgModelEl = document.getElementById('cfg-model');
+    if (cfgModelEl) {
+        cfgModelEl.onchange = () => {
+            config.model = cfgModelEl.value.trim();
+            modelController.syncLLMModeForModel(config.model);
+            modelController.updateHeaderModelDisplay();
+            saveConfig(false);
+        };
+    }
+
     // Selects & Inputs: save on change
     const autoSaveIds = ['cfg-api', 'cfg-tts-lang', 'cfg-tts-voice', 'cfg-os-tts-voice', 'cfg-tts-format', 'cfg-chunk-size', 'cfg-system-prompt', 'cfg-llm-mode', 'cfg-context-strategy', 'cfg-show-reasoning-control', 'cfg-force-show-reasoning-control', 'cfg-stateful-turn-limit', 'cfg-stateful-char-budget', 'cfg-stateful-token-budget', 'cfg-secondary-model', 'cfg-tts-engine', 'cfg-web-theme', 'cfg-streaming-scroll-mode', 'cfg-markdown-render-mode', 'cfg-auto-dismiss-mobile-keyboard', 'cfg-enable-haptics', 'cfg-mic-layout', 'cfg-stt-method', 'cfg-stt-continuous'];
     autoSaveIds.forEach(id => {
@@ -3931,10 +3942,11 @@ function saveConfig(closeModal = true) {
 
     // Also try fetch for web mode or as backup
     // Build config payload - only include api_token if it was explicitly changed by user
+    const isRoutedModel = String(config.model || '').startsWith('@llm/');
     const configPayload = {
         api_endpoint: config.apiEndpoint,
         secondary_model: config.secondaryModel,
-        llm_mode: config.llmMode,
+        ...(isRoutedModel ? {} : { llm_mode: config.llmMode }),
         context_strategy: config.contextStrategy,
         enable_tools: config.enableTools,
         enable_memory: config.enableMemory,
@@ -5726,6 +5738,12 @@ async function syncServerConfig(options = {}) {
                 config.apiEndpoint = serverCfg.llm_endpoint;
                 const cfgApi = document.getElementById('cfg-api');
                 if (cfgApi) cfgApi.value = config.apiEndpoint;
+            }
+            if (serverCfg.server_os !== undefined) {
+                const omlxOpt = document.getElementById('cfg-llm-mode-omlx');
+                if (omlxOpt) {
+                    omlxOpt.hidden = serverCfg.server_os !== 'darwin' && (serverCfg.llm_mode || config.llmMode) !== 'omlx';
+                }
             }
             if (serverCfg.llm_mode) {
                 config.llmMode = serverCfg.llm_mode;

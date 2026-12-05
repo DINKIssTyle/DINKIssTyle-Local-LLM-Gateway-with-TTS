@@ -12,11 +12,10 @@ import (
 const (
 	jevThinkingDisableThreshold = 0.85
 	jevMemorySkipThreshold      = 0.88
-	jevSkillNoneThreshold       = 0.90
+	jevSkillNoneThreshold       = 0.75
 	jevThinkingMaxSimpleRunes   = 180
-	// Keep skill prompt stable for Prefix KV Cache reuse when total skills are small.
-	// Activate JEV 2-tier narrowing only once the catalog grows large (12+ skills).
-	jevSkillNarrowingMinCount = 12
+	// Activate JEV 2-tier skill narrowing whenever 4+ skills are available.
+	jevSkillNarrowingMinCount = 4
 )
 
 type jevChoiceFunc func(query string, criteria map[string]string, instructions string) (jevReply, bool)
@@ -199,6 +198,9 @@ func applyThinkingDisableToRequest(reqMap map[string]interface{}, llmMode, model
 		return false
 	}
 	if isThinkingDisableUnsupportedForModel(modelID, llmMode) {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(llmMode), "anthropic") {
 		return false
 	}
 	if strings.EqualFold(strings.TrimSpace(llmMode), "stateful") {

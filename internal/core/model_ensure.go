@@ -28,6 +28,21 @@ var modelEnsures = struct {
 	jobs map[[32]byte]*modelEnsureJob
 }{jobs: make(map[[32]byte]*modelEnsureJob)}
 
+func ensureLoadedModelForMode(ctx context.Context, model, endpoint, token, mode string) (modelReady, error) {
+	switch normalizeLLMMode(mode) {
+	case "anthropic":
+		model = strings.TrimSpace(model)
+		if model == "" {
+			return modelReady{}, fmt.Errorf("invalid model ID")
+		}
+		return modelReady{Model: model, InstanceID: model}, nil
+	case "omlx":
+		return ensureOMLXLoadedModel(ctx, model, endpoint, token)
+	default:
+		return ensureLoadedModel(ctx, model, endpoint, token)
+	}
+}
+
 // All callers, including separate WebViews, share one load. A canceled caller
 // stops waiting, but does not abandon a native load and launch another copy.
 func ensureLoadedModel(ctx context.Context, model, endpoint, token string) (modelReady, error) {
