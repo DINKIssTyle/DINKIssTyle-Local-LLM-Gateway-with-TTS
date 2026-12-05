@@ -317,6 +317,44 @@ func mergedModelCatalog(w http.ResponseWriter, r *http.Request, app *App, am *Au
 	json.NewEncoder(w).Encode(map[string]any{"models": all, "connections": states})
 }
 
+func normalizeNativeInputToMessageContent(input any) any {
+	parts, ok := input.([]any)
+	if !ok {
+		return input
+	}
+	converted := make([]any, 0, len(parts))
+	for _, raw := range parts {
+		part, ok := raw.(map[string]any)
+		if !ok {
+			converted = append(converted, raw)
+			continue
+		}
+		partType, _ := part["type"].(string)
+		switch partType {
+		case "text":
+			if text, ok := part["text"].(string); ok {
+				converted = append(converted, map[string]any{"type": "text", "text": text})
+			} else if text, ok := part["content"].(string); ok {
+				converted = append(converted, map[string]any{"type": "text", "text": text})
+			} else {
+				converted = append(converted, part)
+			}
+		case "image":
+			if dataURL, ok := part["data_url"].(string); ok && strings.TrimSpace(dataURL) != "" {
+				converted = append(converted, map[string]any{
+					"type":      "image_url",
+					"image_url": map[string]any{"url": dataURL},
+				})
+			} else {
+				converted = append(converted, part)
+			}
+		default:
+			converted = append(converted, part)
+		}
+	}
+	return converted
+}
+
 func normalizeConnectionPayload(body map[string]any, mode string) error {
 	if mode != "stateful" {
 		if _, ok := body["messages"]; !ok {
@@ -325,7 +363,7 @@ func normalizeConnectionPayload(body map[string]any, mode string) error {
 				if system, ok := body["system_prompt"].(string); ok && system != "" {
 					messages = append(messages, map[string]any{"role": "system", "content": system})
 				}
-				messages = append(messages, map[string]any{"role": "user", "content": input})
+				messages = append(messages, map[string]any{"role": "user", "content": normalizeNativeInputToMessageContent(input)})
 				body["messages"] = messages
 			}
 		}

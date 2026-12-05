@@ -263,6 +263,14 @@
                     </div>
 
                     <div class="setting-item">
+                        <div class="setting-toggle" onclick="toggleSwitch('cfg-keep-tool-preamble')">
+                            <span data-i18n="setting.keepToolPreamble.label">도구 실행 중 중간 메시지 유지</span>
+                            <input type="checkbox" id="cfg-keep-tool-preamble">
+                        </div>
+                        <p class="setting-desc" data-i18n="setting.keepToolPreamble.desc">도구를 호출하기 전에 LLM이 출력한 안내 문구(예: "검색해볼게요")를 지우지 않고 채팅에 남깁니다.</p>
+                    </div>
+
+                    <div class="setting-item">
                         <div class="setting-toggle" onclick="toggleSwitch('cfg-show-reasoning-control')">
                             <span data-i18n="setting.showReasoningControl.label">Show reasoning control</span>
                             <input type="checkbox" id="cfg-show-reasoning-control" checked>

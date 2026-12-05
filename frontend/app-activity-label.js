@@ -32,7 +32,8 @@
         delete_memory: 'Delete Memory',
         list_skills: 'List Skills',
         read_skill: 'Read Skill',
-        create_user_skill: 'Create Skill'
+        create_user_skill: 'Create Skill',
+        attach_image: 'Attach Image'
     };
 
     function compactInline(text, maxChars = 48) {

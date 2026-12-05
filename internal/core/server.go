@@ -3078,6 +3078,7 @@ func createServerMux(app *App, authMgr *AuthManager) *http.ServeMux {
 	mux.HandleFunc("/api/chat-session/stop", AuthMiddleware(authMgr, handleStopCurrentChat()))
 	mux.HandleFunc("/api/chat-session/clear", AuthMiddleware(authMgr, handleClearCurrentChat()))
 	mux.HandleFunc("/api/chat-attachments/", AuthMiddleware(authMgr, handleChatAttachment()))
+	mux.HandleFunc("/api/chat-media/", AuthMiddleware(authMgr, handleChatMedia()))
 	mux.HandleFunc("/api/computer/screenshots/", AuthMiddleware(authMgr, handleComputerScreenshot()))
 	mux.HandleFunc("/api/tts", AuthMiddleware(authMgr, handleTTS))
 	mux.HandleFunc("/api/tts/on-device/status", AuthMiddleware(authMgr, handleOnDeviceTTSStatus(app)))
@@ -3493,6 +3494,7 @@ func handleLogout(am *AuthManager) http.HandlerFunc {
 		if token := extractSessionTokenFromRequest(r); token != "" {
 			if user, valid := am.ValidateSession(token); valid && user != nil {
 				computerScreenshots.PurgeUser(user.ID)
+				chatMedia.PurgeUser(user.ID)
 			}
 			am.InvalidateSession(token)
 		}
@@ -3530,6 +3532,7 @@ func handleLogoutAllSessions(am *AuthManager) http.HandlerFunc {
 			return
 		}
 		computerScreenshots.PurgeUser(userID)
+		chatMedia.PurgeUser(userID)
 
 		http.SetCookie(w, &http.Cookie{
 			Name:     "session",
@@ -5446,6 +5449,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		clientTurnID = "glasses-" + rand.Text()
 	}
 	requestContextStrategy := strings.TrimSpace(r.Header.Get("X-Context-Strategy"))
+	keepToolPreamble := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Keep-Tool-Preamble")), "true")
 	statefulTurnCount := strings.TrimSpace(r.Header.Get("X-Stateful-Turn-Count"))
 	statefulEstChars := strings.TrimSpace(r.Header.Get("X-Stateful-Est-Chars"))
 	statefulSummaryChars := strings.TrimSpace(r.Header.Get("X-Stateful-Summary-Chars"))
@@ -5692,6 +5696,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 
 	toolExecCtx := toolruntime.ExecutionContext{
 		Google:                app.googleManager(),
+		Media:                 chatMedia,
 		RequestID:             clientTurnID,
 		UserID:                userID,
 		EnableMemory:          enableMemory,
@@ -6772,6 +6777,8 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 
 	maxToolTurns := 10
 	computerTask := false
+	var attachedChatImages []attachedScreenshot
+	var preservedToolPreambles []string
 	if hintJudge {
 		maxToolTurns = 1
 	}
@@ -6803,6 +6810,23 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 
 		// Use r.Context() to propagate cancellation from frontend
 		// Note: 'body' must be updated if we loop
+		if llmMode == "omlx" && turn == 0 && modelID != "" {
+			if loaded, known := isOMLXModelCurrentlyLoaded(chatCtx, modelID, endpoint, token); known && !loaded {
+				startEvt, _ := json.Marshal(map[string]any{
+					"type":              "model_load.start",
+					"model_instance_id": modelID,
+				})
+				emitStreamChunk("data: " + string(startEvt))
+				if _, loadErr := ensureOMLXLoadedModel(chatCtx, modelID, endpoint, token); loadErr != nil {
+					log.Printf("[handleChat] oMLX auto-load warning: %v", loadErr)
+				}
+				endEvt, _ := json.Marshal(map[string]any{
+					"type":              "model_load.end",
+					"model_instance_id": modelID,
+				})
+				emitStreamChunk("data: " + string(endEvt))
+			}
+		}
 		wireBody := body
 		if llmMode == "anthropic" && reqMap != nil {
 			converted, convErr := chatharness.MarshalUpstreamBody(reqMap, llmMode)
@@ -6811,6 +6835,13 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				return
 			}
 			wireBody = converted
+		} else if llmMode == "omlx" && reqMap != nil {
+			if streamEnabled, ok := reqMap["stream"].(bool); ok && streamEnabled {
+				reqMap["return_progress"] = true
+				if updated, mErr := json.Marshal(reqMap); mErr == nil {
+					wireBody = updated
+				}
+			}
 		}
 		req, err := http.NewRequestWithContext(chatCtx, "POST", llmURL, bytes.NewReader(wireBody))
 		if err != nil {
@@ -7148,6 +7179,17 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				if err := json.Unmarshal([]byte(dataStr), &chunk); err == nil {
 					if enableTools {
 						hasNativeToolDelta = chatToolCalls.AddChunk(chunk)
+					}
+
+					if progress, ok := extractOMLXPromptProgress(chunk); ok {
+						progBytes, _ := json.Marshal(map[string]any{
+							"type":     "prompt_processing.progress",
+							"progress": progress,
+						})
+						emitStreamChunk("data: " + string(progBytes))
+						if _, hasChoices := chunk["choices"]; !hasChoices {
+							continue
+						}
 					}
 
 					// --- A. Handle Custom Format (type: "message.delta", etc) ---
@@ -8429,6 +8471,15 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				toolResult, callErr := toolruntime.Default.Call(chatCtx, toolExecCtx, lastToolName, json.RawMessage(lastToolArgsStr))
 				result, err = toolResult.Content, callErr
 				toolImageURLs = toolResult.ImageURLs
+				if callErr == nil && !toolResult.IsError && toolResult.Meta != nil {
+					if imgURL, ok := toolResult.Meta["attached_image_url"].(string); ok && strings.TrimSpace(imgURL) != "" {
+						imgCaption, _ := toolResult.Meta["attached_image_caption"].(string)
+						attachedChatImages = append(attachedChatImages, attachedScreenshot{
+							URL:     strings.TrimSpace(imgURL),
+							Caption: strings.TrimSpace(imgCaption),
+						})
+					}
+				}
 			}
 			// Validation failures have not executed a tool. Let the model repair
 			// the call without consuming execution or duplicate-call budgets.
@@ -8568,6 +8619,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				"freshness_cross_check": requireFreshnessCrossCheck,
 			})
 			if turn < maxToolTurns-1 {
+				if keepToolPreamble && strings.TrimSpace(fullResponse) != "" {
+					preservedToolPreambles = append(preservedToolPreambles, strings.TrimSpace(fullResponse))
+				}
 				fullResponse = ""
 			}
 			continue // Start next turn loop
@@ -8686,6 +8740,22 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	if glassesRequest || glassesChat {
 		fullResponse = chatharness.StripTrailingSourcesSection(fullResponse)
 	} else {
+		if keepToolPreamble && len(preservedToolPreambles) > 0 {
+			preambleBlock := strings.Join(preservedToolPreambles, "\n\n")
+			if strings.TrimSpace(fullResponse) != "" {
+				fullResponse = preambleBlock + "\n\n" + strings.TrimLeft(fullResponse, "\n")
+			} else {
+				fullResponse = preambleBlock
+			}
+		}
+		if missingImages := buildMissingAttachedImagesMarkdown(fullResponse, attachedChatImages); missingImages != "" {
+			prefix := ""
+			if strings.TrimSpace(fullResponse) != "" {
+				prefix = "\n\n"
+			}
+			fullResponse = strings.TrimRight(fullResponse, "\n") + prefix + missingImages
+			emitCanonicalAssistantDelta(prefix + missingImages)
+		}
 		fullResponse = chatharness.AppendMissingWebEvidenceSources(fullResponse, initialUserInputText, webEvidenceSources)
 	}
 

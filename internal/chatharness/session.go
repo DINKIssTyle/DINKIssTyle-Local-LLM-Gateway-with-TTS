@@ -448,6 +448,10 @@ func compactToolSnapshotDetail(toolName string, args interface{}, summary string
 			if skillID := extractStringValue(argsMap, []string{"skill_id"}); skillID != "" {
 				return compactText("user:"+skillID, 220)
 			}
+		case "attach_image":
+			if detail := extractStringValue(argsMap, []string{"caption", "path", "file_path", "url", "image_url"}); detail != "" {
+				return compactText(detail, 220)
+			}
 		}
 
 		for _, key := range []string{"query", "url", "text", "prompt", "input", "title"} {

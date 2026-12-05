@@ -21,6 +21,7 @@ let config = {
     model: 'qwen/qwen3.5-35b-a3b',
     secondaryModel: '',
     hideThink: false,       // Default: False
+    keepToolPreamble: false, // Default: False (clear pre-tool prose when tool_call.start fires)
     temperature: null,     // null => Auto (omit from payload)
     historyCount: 10,
     enableTTS: true,       // Default: True
@@ -1143,10 +1144,17 @@ async function handleStreamEvent(json, ctx) {
         const procMs = parseFiniteMs(json.processing_elapsed_ms ?? json.total_elapsed_ms);
         if (eventType === 'tool_call.start') {
             if (ctx.fullText) {
-                ctx.fullText = '';
-                ctx.hadAssistantContent = false;
-                AppState.session.replay.messageBuffers.set(elementId, '');
-                updateMessageContent(elementId, '');
+                if (config.keepToolPreamble) {
+                    if (ctx.fullText.trim() && !ctx.fullText.endsWith('\n\n')) {
+                        ctx.fullText = ctx.fullText.replace(/\n*$/, '') + '\n\n';
+                        AppState.session.replay.messageBuffers.set(elementId, ctx.fullText);
+                    }
+                } else {
+                    ctx.fullText = '';
+                    ctx.hadAssistantContent = false;
+                    AppState.session.replay.messageBuffers.set(elementId, '');
+                    updateMessageContent(elementId, '');
+                }
             }
             ctx.lastToolCallHtml = json.tool || 'Tool';
             const toolSummary = window.DKSTActivityLabel?.describeToolActivity?.(ctx.lastToolCallHtml, json.arguments || null, config.language) || '';
@@ -1157,7 +1165,7 @@ async function handleStreamEvent(json, ctx) {
                 updateActivityShell(elementId, { phase: 'working', summary: toolSummary, elapsedMs: procMs });
             }
             setToolCardState(elementId, 'running', '', null, ctx.lastToolCallHtml);
-            if (ctx.useStreamingTTS && ctx.speechBuffer.trim()) {
+            if (!config.keepToolPreamble && ctx.useStreamingTTS && ctx.speechBuffer.trim()) {
                 stopAllAudio();
                 ctx.speechBuffer = '';
                 ctx.speechResetForTool = true;
@@ -3500,6 +3508,8 @@ function loadConfig() {
     const secondaryModelEl = document.getElementById('cfg-secondary-model');
     if (secondaryModelEl) secondaryModelEl.value = config.secondaryModel || '';
     document.getElementById('cfg-hide-think').checked = config.hideThink;
+    const keepPreambleEl = document.getElementById('cfg-keep-tool-preamble');
+    if (keepPreambleEl) keepPreambleEl.checked = !!config.keepToolPreamble;
     document.getElementById('cfg-show-reasoning-control').checked = config.showReasoningControl;
     document.getElementById('cfg-force-show-reasoning-control').checked = config.forceShowReasoningControl;
     document.getElementById('cfg-history').value = config.historyCount;
@@ -3819,6 +3829,8 @@ function saveConfig(closeModal = true) {
     config.model = document.getElementById('cfg-model').value.trim();
     config.secondaryModel = document.getElementById('cfg-secondary-model')?.value?.trim() || '';
     config.hideThink = document.getElementById('cfg-hide-think').checked;
+    const keepPreambleEl = document.getElementById('cfg-keep-tool-preamble');
+    if (keepPreambleEl) config.keepToolPreamble = keepPreambleEl.checked;
     config.showReasoningControl = document.getElementById('cfg-show-reasoning-control').checked;
     config.forceShowReasoningControl = document.getElementById('cfg-force-show-reasoning-control').checked;
     config.temperature = normalizeTemperatureValue(config.temperature, null);
@@ -4958,9 +4970,16 @@ function applyCurrentChatSessionEvent(entry) {
             }
             const targetId = isLocalActiveTurn ? AppState.chat.activeLocalAssistantId : AppState.session.replay.currentAssistantId;
             if (targetId) {
-                if (AppState.session.replay.messageBuffers.get(targetId)) {
-                    AppState.session.replay.messageBuffers.set(targetId, '');
-                    updateMessageContent(targetId, '');
+                const replayBuf = AppState.session.replay.messageBuffers.get(targetId);
+                if (replayBuf) {
+                    if (config.keepToolPreamble) {
+                        if (replayBuf.trim() && !replayBuf.endsWith('\n\n')) {
+                            AppState.session.replay.messageBuffers.set(targetId, replayBuf.replace(/\n*$/, '') + '\n\n');
+                        }
+                    } else {
+                        AppState.session.replay.messageBuffers.set(targetId, '');
+                        updateMessageContent(targetId, '');
+                    }
                 }
                 const toolSummary = window.DKSTActivityLabel?.describeToolActivity?.(payload.tool || '', payload.arguments || null, config.language) || '';
                 updateActivityShell(targetId, { phase: 'working', summary: toolSummary });
@@ -7280,6 +7299,9 @@ async function streamResponse(payload, elementId, turnId = '', streamOptions = {
         headers['X-Stateful-Reset-Reason'] = AppState.chat.stateful.pendingResetReason;
     }
     headers['X-Context-Strategy'] = getNormalizedContextStrategy();
+    if (config.keepToolPreamble) {
+        headers['X-Keep-Tool-Preamble'] = 'true';
+    }
 
     let response;
     try {
@@ -8578,7 +8600,8 @@ function formatToolDisplayName(toolName = '') {
         delete_memory: 'Delete Memory',
         list_skills: 'List Skills',
         read_skill: 'Read Skill',
-        create_user_skill: 'Create User Skill'
+        create_user_skill: 'Create User Skill',
+        attach_image: 'Attach Image'
     };
     if (knownLabels[normalized]) {
         return knownLabels[normalized];
@@ -9552,7 +9575,7 @@ function sanitizeAssistantRenderText(text) {
 function stripHiddenAssistantProtocolText(text) {
     let cleanText = String(text || '');
 
-    const appToolNames = 'search_web|search_web_multi|read_web_page|read_buffered_source|read_help|get_current_time|search_memory|read_memory|read_memory_context|delete_memory|save_user_fact|delete_user_fact|naver_search|namu_wiki|get_current_location|execute_command|list_skills|read_skill|create_user_skill';
+    const appToolNames = 'search_web|search_web_multi|read_web_page|read_buffered_source|read_help|get_current_time|search_memory|read_memory|read_memory_context|delete_memory|save_user_fact|delete_user_fact|naver_search|namu_wiki|get_current_location|execute_command|list_skills|read_skill|create_user_skill|attach_image';
     const appToolTagPattern = new RegExp(`<\\/?(?:${appToolNames})\\b[^>]*>`, 'gi');
     const containsAppToolTag = new RegExp(`<\\/?(?:${appToolNames})\\b`, 'i').test(cleanText);
 

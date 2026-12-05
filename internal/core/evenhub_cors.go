@@ -23,7 +23,7 @@ func evenHubCORS(next http.Handler) http.Handler {
 			return
 		}
 		// Only opt reads into Even Hub CORS on these endpoints.
-		readOnly := r.URL.Path == "/api/config" || strings.HasPrefix(r.URL.Path, "/api/computer/screenshots/")
+		readOnly := r.URL.Path == "/api/config" || strings.HasPrefix(r.URL.Path, "/api/computer/screenshots/") || strings.HasPrefix(r.URL.Path, "/api/chat-media/")
 		if readOnly && r.Method != http.MethodGet &&
 			!(r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") == http.MethodGet) {
 			next.ServeHTTP(w, r)
@@ -62,6 +62,9 @@ func evenHubAPIPath(path string) bool {
 	if name, ok := strings.CutPrefix(path, "/api/computer/screenshots/"); ok {
 		id, png := strings.CutSuffix(name, ".png")
 		return png && isSafeScreenshotID(id)
+	}
+	if name, ok := strings.CutPrefix(path, "/api/chat-media/"); ok {
+		return isSafeChatMediaFileName(name)
 	}
 	switch path {
 	case "/api/glasses/hint-events", "/api/apple/status", "/api/stt/apple/prepare", "/api/stt/apple/stop", "/api/translate/apple", "/api/translate/apple/prepare", "/api/stt/chrome/stop", "/api/stt/chrome/prepare", "/api/translate/chrome", "/api/translate/chrome/prepare", "/api/glasses/hint-decision", "/api/config", "/api/login", "/api/auth/check", "/api/health", "/api/models", "/api/models/ensure",

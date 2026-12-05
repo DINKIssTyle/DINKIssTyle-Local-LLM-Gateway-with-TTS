@@ -316,3 +316,63 @@ func ensureOMLXLoadedModel(ctx context.Context, model, endpoint, token string) (
 		return job.ready, job.err
 	}
 }
+
+func isOMLXModelCurrentlyLoaded(ctx context.Context, model, endpoint, token string) (loaded bool, known bool) {
+	endpoint = normalizeLLMEndpoint(endpoint)
+	token = sanitizeLLMToken(token)
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return true, false
+	}
+	models, err := fetchOMLXAdminModels(ctx, endpoint, token)
+	if err != nil {
+		return true, false
+	}
+	for _, m := range models {
+		if extractOMLXModelID(m) == model {
+			return isOMLXModelLoaded(m), true
+		}
+	}
+	return false, false
+}
+
+func extractOMLXPromptProgress(chunk map[string]any) (float64, bool) {
+	raw, ok := chunk["prompt_progress"].(map[string]any)
+	if !ok || raw == nil {
+		return 0, false
+	}
+	total, okTotal := omlxNumber(raw["total"])
+	if !okTotal || total <= 0 {
+		return 0, false
+	}
+	processed, _ := omlxNumber(raw["processed"])
+	cache, _ := omlxNumber(raw["cache"])
+	done := processed
+	if done <= 0 && cache > 0 {
+		done = cache
+	}
+	ratio := done / total
+	if ratio < 0 {
+		ratio = 0
+	}
+	if ratio > 1 {
+		ratio = 1
+	}
+	return ratio, true
+}
+
+func omlxNumber(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	default:
+		return 0, false
+	}
+}

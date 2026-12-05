@@ -1580,8 +1580,13 @@ textarea::-webkit-credentials-auto-fill-button {
 }
 
 .markdown-body img {
+  display: block;
   max-width: 100%;
+  max-height: 480px;
   height: auto;
+  margin: 8px 0;
+  border-radius: 10px;
+  object-fit: contain;
 }
 
 .markdown-body svg {

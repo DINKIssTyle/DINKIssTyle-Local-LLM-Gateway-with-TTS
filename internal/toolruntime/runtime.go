@@ -35,6 +35,7 @@ type GoogleAccess interface {
 
 type ExecutionContext struct {
 	Google                GoogleAccess
+	Media                 MediaAttacher
 	RequestID             string
 	UserID                string
 	EnableMemory          bool
@@ -199,6 +200,7 @@ func NewDefaultRegistry() *Registry {
 	registerGoogleTools(registry)
 	registerTranscriptTools(registry)
 	registerSkillTools(registry)
+	registerMediaTools(registry)
 	registerComputerTools(registry, computeruse.Default)
 	return registry
 }

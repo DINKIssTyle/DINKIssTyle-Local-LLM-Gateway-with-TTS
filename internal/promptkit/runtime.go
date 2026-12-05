@@ -169,6 +169,31 @@ func injectPrompt(reqMap map[string]interface{}, extraInstr string, truncate boo
 	return foundSystem
 }
 
+func messageContentCharLen(content interface{}) (int, bool) {
+	switch c := content.(type) {
+	case string:
+		return len(c), true
+	case []interface{}:
+		total := 0
+		for _, raw := range c {
+			part, ok := raw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if t, _ := part["type"].(string); t == "text" {
+				if text, ok := part["text"].(string); ok {
+					total += len(text)
+				} else if text, ok := part["content"].(string); ok {
+					total += len(text)
+				}
+			}
+		}
+		return total, true
+	default:
+		return 0, false
+	}
+}
+
 func truncateMessages(messages []interface{}) []interface{} {
 	const maxIndividualLen = 10000
 	const maxTotalChars = 15000
@@ -179,12 +204,33 @@ func truncateMessages(messages []interface{}) []interface{} {
 		if !ok {
 			continue
 		}
-		content, ok := m["content"].(string)
-		if !ok || len(content) <= maxIndividualLen {
-			continue
+		switch content := m["content"].(type) {
+		case string:
+			if len(content) <= maxIndividualLen {
+				continue
+			}
+			m["content"] = content[:maxIndividualLen] + "\n... (content truncated for context optimization)"
+			messages[i] = m
+		case []interface{}:
+			changed := false
+			for j, raw := range content {
+				part, ok := raw.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				if t, _ := part["type"].(string); t == "text" {
+					if text, ok := part["text"].(string); ok && len(text) > maxIndividualLen {
+						part["text"] = text[:maxIndividualLen] + "\n... (content truncated for context optimization)"
+						content[j] = part
+						changed = true
+					}
+				}
+			}
+			if changed {
+				m["content"] = content
+				messages[i] = m
+			}
 		}
-		m["content"] = content[:maxIndividualLen] + "\n... (content truncated for context optimization)"
-		messages[i] = m
 	}
 
 	currentTotal := 0
@@ -211,14 +257,14 @@ func truncateMessages(messages []interface{}) []interface{} {
 		if !ok {
 			continue
 		}
-		content, ok := m["content"].(string)
+		contentLen, ok := messageContentCharLen(m["content"])
 		if !ok {
 			continue
 		}
-		if currentTotal+len(content) > maxTotalChars || len(truncated) >= maxCount {
+		if len(truncated) > 0 && (currentTotal+contentLen > maxTotalChars || len(truncated) >= maxCount) {
 			break
 		}
-		currentTotal += len(content)
+		currentTotal += contentLen
 		truncated = append([]interface{}{msg}, truncated...)
 	}
 
@@ -245,6 +291,9 @@ func buildToolUsage(envInfo string, modelID string, useNativeTools bool, tools [
 	if has("execute_command") {
 		lines = append(lines, "HOST METRICS: For available RAM, CPU usage or free disk space on the gateway host, use read-only OS diagnostics through execute_command and report the measured values. On macOS, use vm_stat with its reported page size; distinguish free pages from available memory estimates and memory pressure.")
 		lines = append(lines, "PING: Use execute_command for an actual ping request. Resolve the target from recent turns; Google means google.com unless a different host was specified. Run a bounded ping (macOS/Linux: ping -c 3, Windows: ping -n 3) once the target is clear.")
+	}
+	if has("attach_image") {
+		lines = append(lines, "IMAGE ATTACHMENT: To show a generated/drawn local image file (e.g. a chart, plot, or diagram saved via execute_command) or an image found on the web in the chat window, call attach_image with path or url (and optional caption), then include the returned markdown image link in your reply. Never output unverified external image URLs directly without calling attach_image.")
 	}
 	if useNativeTools {
 		lines = append(lines, nativeToolGuidelines(tools)...)
@@ -380,6 +429,9 @@ func nativeToolGuidelines(tools []ToolDefinition) []string {
 	}
 	if has("namu_wiki") {
 		lines = append(lines, "NAMUWIKI: Pass only the exact page title or keyword, excluding the site name and command phrases.")
+	}
+	if has("attach_image") {
+		lines = append(lines, "IMAGE ATTACHMENT: To attach a local generated image or a web image to chat, call attach_image with path or url (and optional caption) and include the returned markdown image in your reply.")
 	}
 	return lines
 }
