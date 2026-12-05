@@ -24,7 +24,7 @@ func TestAssembleChatContextUsesMissingRecentAndRelevantOldTurn(t *testing.T) {
 		map[string]any{"role": "assistant", "content": "토요일로 확인했습니다."},
 		map[string]any{"role": "user", "content": "동백서버 배포 일정은?"},
 	}}
-	recent, active, count := assembleChatContext("test/session", "동백서버 배포 일정은?", "current", messages, snapshot, false)
+	recent, active, count := assembleChatContext("test/session", "동백서버 배포 일정은?", "current", messages, snapshot, false, true)
 	if count != 1 || !strings.Contains(recent, "문서 초안") || strings.Contains(recent, "토요일") {
 		t.Fatalf("unexpected recent context (%d): %s", count, recent)
 	}

@@ -1296,7 +1296,7 @@ function finalizeStream(ctx, upstreamError = null) {
     const ownershipReserved = AppState.session.localStreamOwnershipReleased;
     const hasFinalizationFailure = !!ctx.finalizeError;
 
-    if (historyContent && !hasFinalizationFailure && !ctx.streamDetached && !ctx.streamRestartRequested && !ownershipReserved) {
+    if (historyContent && !hasFinalizationFailure && !ctx.streamAborted && !ctx.streamDetached && !ctx.streamRestartRequested && !ownershipReserved) {
         upsertChatMessageState({ role: 'assistant', content: historyContent, turnId: ctx.turnId });
         if (config.llmMode === 'stateful') {
             AppState.chat.stateful.turnCount += 1;
@@ -4420,7 +4420,9 @@ function hydrateChatSessionUISnapshot(sessionSnapshot = null) {
         finalizeMessageContent(assistantId, assistantText);
         finalizeAssistantStatusCards(assistantId, 'done');
         setAssistantActionBarReady(assistantId);
-        upsertChatMessageState({ role: 'assistant', content: assistantText, turnId });
+        const turnStatus = String(item?.status || '').trim().toLowerCase();
+        const turnIncomplete = turnStatus !== '' && turnStatus !== 'completed';
+        upsertChatMessageState({ role: 'assistant', content: assistantText, turnId, incomplete: turnIncomplete });
     });
 
     AppState.session.replay.currentTurnId = lastTurnId;

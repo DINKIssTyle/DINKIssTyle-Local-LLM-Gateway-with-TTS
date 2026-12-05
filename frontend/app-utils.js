@@ -89,7 +89,7 @@
         if (previousUserIndex < 0) return [currentUser];
         const previousUser = source[previousUserIndex];
         const previousAssistant = source.slice(previousUserIndex + 1, currentUserIndex).find(message =>
-            message?.role === 'assistant' && String(message.content || '').trim()
+            message?.role === 'assistant' && !message.incomplete && String(message.content || '').trim()
             && (!message.turnId || !previousUser.turnId || message.turnId === previousUser.turnId));
         return previousAssistant ? [previousUser, previousAssistant, currentUser] : [previousUser, currentUser];
 

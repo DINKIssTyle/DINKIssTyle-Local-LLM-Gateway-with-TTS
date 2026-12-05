@@ -96,7 +96,7 @@ func MatchChatTurn(scope, question string, candidates []string, useVectors bool)
 }
 
 func bestSemanticChatTurn(query []float64, model string, vectors []queryEmbeddingValue) int {
-	best, bestScore := -1, 0.68
+	best, bestScore := -1, 0.78
 	for i, candidate := range vectors {
 		if candidate.model != model {
 			continue

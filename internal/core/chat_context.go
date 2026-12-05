@@ -10,13 +10,13 @@ import (
 )
 
 // assembleChatContextForSession scopes retrieval context to a specific user session.
-func assembleChatContextForSession(userID string, session mcp.ChatSessionEntry, question, currentTurnID string, messages map[string]any, useVectors bool) (recent, active string, count int) {
+func assembleChatContextForSession(userID string, session mcp.ChatSessionEntry, question, currentTurnID string, messages map[string]any, useVectors bool, allowOlderTurnMatch bool) (recent, active string, count int) {
 	snapshot := chatharness.ParseUISnapshot(session.UIStateJSON)
 	if len(snapshot.Turns) == 0 {
 		return "", "", 0
 	}
 	scope := strings.TrimSpace(userID) + "\x00" + strings.TrimSpace(session.SessionKey)
-	return assembleChatContext(scope, question, currentTurnID, messages, snapshot, useVectors)
+	return assembleChatContext(scope, question, currentTurnID, messages, snapshot, useVectors, allowOlderTurnMatch)
 }
 
 func isImmediateRecencyQuestion(question string) bool {
@@ -34,7 +34,7 @@ func isImmediateRecencyQuestion(question string) bool {
 
 // assembleChatContext adds missing recent turns and at most one relevant
 // older turn. The stored snapshot stays the source of truth.
-func assembleChatContext(scope, question, currentTurnID string, messages map[string]any, snapshot chatharness.SessionUISnapshot, useVectors bool) (recent, active string, count int) {
+func assembleChatContext(scope, question, currentTurnID string, messages map[string]any, snapshot chatharness.SessionUISnapshot, useVectors bool, allowOlderTurnMatch bool) (recent, active string, count int) {
 	const recentWindow = 2
 	const searchWindow = 24
 	incoming := extractRecentPriorTurns(messages, chatharness.SessionUISnapshot{}, searchWindow)
@@ -72,7 +72,7 @@ func assembleChatContext(scope, question, currentTurnID string, messages map[str
 	}
 	slices.Reverse(missing)
 	recent, count = formatRecentContextTurns(missing, recentWindow, 1500)
-	if !isImmediateRecencyQuestion(question) {
+	if allowOlderTurnMatch && !isImmediateRecencyQuestion(question) {
 		if hit := mcp.MatchChatTurn(scope, question, candidates, useVectors); hit >= 0 {
 			turn := candidateTurns[hit]
 			active = fmt.Sprintf("Earlier turn (historical evidence, turn_id=%q). Prefer newer statements if they conflict.\nUser: %s\nAssistant: %s",

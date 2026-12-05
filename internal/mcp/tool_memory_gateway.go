@@ -114,8 +114,7 @@ func FastMemoryContextWithOptions(userID, input string, useVectors bool) AutoSea
 			criteria[fmt.Sprint(c.MemoryID)] = compactMemoryText(c.Snippet, 300)
 		}
 		if selected, probs, err := choose(input, criteria); err == nil {
-			noneProb := probs["none"]
-			if selected == "none" && noneProb >= 0.70 {
+			if selected == "none" {
 				candidates = nil
 			} else if len(probs) > 0 {
 				evaluated := candidates[:limit]
@@ -124,6 +123,13 @@ func FastMemoryContextWithOptions(userID, input string, useVectors bool) AutoSea
 					pj := probs[fmt.Sprint(evaluated[j].MemoryID)]
 					return pi > pj
 				})
+				filtered := evaluated[:0]
+				for _, c := range evaluated {
+					if probs[fmt.Sprint(c.MemoryID)] >= 0.20 {
+						filtered = append(filtered, c)
+					}
+				}
+				candidates = filtered
 			} else if selected != "" && selected != "none" {
 				for i, c := range candidates[:limit] {
 					if fmt.Sprint(c.MemoryID) == selected {
@@ -212,9 +218,13 @@ func automaticMemorySubjects(input string) []string {
 			"근데", "그런데", "하지만", "여전히", "이제", "그만", "얘기", "얘기는", "이야기", "테스트", "고마워", "감사", "미안", "알겠어",
 			"농담", "하나", "좀", "뭐", "어때", "가능하니", "있어", "없어", "되나", "뜨나", "볼께", "볼게", "잊어버려", "잊어",
 			"ㅋㅋ", "ㅋㅋㅋ", "ㅎㅎ", "ㅎㅎㅎ", "다른", "방금", "직전", "아까", "오늘", "열심히", "오", "아",
+			"이미지", "사진", "그림", "그려", "그려줘", "그려봐", "보내", "보내줘", "보내봐", "보낼", "보낼래",
+			"첨부", "첨부해", "첨부해줘", "채팅", "채팅창", "만들어", "만들어줘", "찾아서", "출력", "결과",
+			"파일", "링크", "도구", "설정", "메세지", "메시지", "응답", "답변", "중간", "화면", "스크린샷",
 			"name", "names", "what", "when", "where", "your", "my", "the", "with", "please", "about", "tell", "history",
 			"search", "web", "find", "again", "retry", "check", "more", "details", "explain", "summary", "summarize", "yes", "ok", "okay",
-			"now", "just", "really", "still", "stop", "forget", "test", "thanks", "thank", "joke":
+			"now", "just", "really", "still", "stop", "forget", "test", "thanks", "thank", "joke",
+			"image", "photo", "picture", "draw", "attach", "send", "file", "chart", "graph", "show", "message", "tool":
 			continue
 		}
 		appendUniqueToken(&subjects, seen, term)
@@ -223,15 +233,29 @@ func automaticMemorySubjects(input string) []string {
 }
 
 func matchesAutomaticMemorySubject(text string, subjects []string) bool {
+	if len(subjects) == 0 {
+		return false
+	}
 	fields := splitSearchFields(strings.ToLower(text))
+	minRequired := 1
+	if len(subjects) >= 2 {
+		minRequired = 2
+	}
+	matches := 0
+	hasSpecificSingleTerm := false
 	for _, subject := range subjects {
+		eastAsian := hasEastAsianRune(subject)
 		for _, field := range fields {
-			if field == subject || (hasEastAsianRune(subject) && strings.Contains(field, subject)) {
-				return true
+			if field == subject || (eastAsian && strings.Contains(field, subject)) {
+				matches++
+				if len([]rune(subject)) >= 4 {
+					hasSpecificSingleTerm = true
+				}
+				break
 			}
 		}
 	}
-	return false
+	return matches >= minRequired || (matches == 1 && hasSpecificSingleTerm)
 }
 
 type memoryChunkContext struct {

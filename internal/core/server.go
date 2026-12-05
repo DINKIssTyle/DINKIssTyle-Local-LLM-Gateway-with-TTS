@@ -5831,22 +5831,29 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		}
 		assembled := false
 		if llmMode != "stateful" && !glassesRequest && userID != "" && chatCtx.Err() == nil {
-			var session mcp.ChatSessionEntry
-			var sessionErr error
-			if hasResolvedChatSession {
-				session = resolvedChatSession
+			if turnGate.SkipMemorySearch && !isImmediateRecencyQuestion(initialUserInputText) {
+				// Independent/self-contained question: keep only the immediate prior turn
+				// already sent in messages, and do not inject older turns into system RECENT CONTEXT.
+				recentContextSource = "skipped_independent"
+				assembled = true
 			} else {
-				session, sessionErr = mcp.GetCurrentChatSession(userID)
-			}
-			if sessionErr == nil {
-				var pastTurn string
-				recentContext, pastTurn, recentContextTurns = assembleChatContextForSession(userID, session, initialUserInputText, clientTurnID, reqMap, useMemoryVectors)
-				if recentContextTurns > 0 || pastTurn != "" {
-					if pastTurn != "" {
-						autoContext = strings.TrimSpace(pastTurn + "\n\n" + autoContext)
+				var session mcp.ChatSessionEntry
+				var sessionErr error
+				if hasResolvedChatSession {
+					session = resolvedChatSession
+				} else {
+					session, sessionErr = mcp.GetCurrentChatSession(userID)
+				}
+				if sessionErr == nil {
+					var pastTurn string
+					recentContext, pastTurn, recentContextTurns = assembleChatContextForSession(userID, session, initialUserInputText, clientTurnID, reqMap, useMemoryVectors, !turnGate.SkipMemorySearch)
+					if recentContextTurns > 0 || pastTurn != "" {
+						if pastTurn != "" {
+							autoContext = strings.TrimSpace(pastTurn + "\n\n" + autoContext)
+						}
+						recentContextSource = "assembled_turns"
+						assembled = true
 					}
-					recentContextSource = "assembled_turns"
-					assembled = true
 				}
 			}
 		}

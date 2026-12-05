@@ -488,7 +488,7 @@ func buildMemoryTemplate(staticMemory string, recentContext string, userProfile 
 	}
 
 	rules := []string{
-		"1. Current user message is authoritative; use RECENT CONTEXT to resolve omitted subjects/referents (especially in Korean).",
+		"1. Current user message is authoritative; use RECENT CONTEXT only to resolve omitted subjects/referents (especially in Korean). When the current user message starts a new or self-contained topic, completely ignore unrelated topics or keywords from RECENT CONTEXT and ACTIVE CONTEXT.",
 		"2. The latest explicit user statement takes precedence. Otherwise prefer USER PROFILE Known Facts over older retrieved memories for the same fact.",
 		"3. For missing/uncertain past chats or facts, use 'search_memory' (then 'read_memory_context'). Do not guess.",
 		"4. When available, use save_user_fact for explicit durable facts and corrections. Reuse the exact existing key. Keep temporary conditions and inferred preferences out of the profile. Confirm persistence only after success.",
@@ -528,7 +528,7 @@ func buildPassiveMemoryTemplate(recentContext string, userProfile string, active
 	}
 
 	sections = append(sections, "MEMORY USAGE RULES:\n"+strings.Join([]string{
-		"1. Current message is authoritative; use RECENT CONTEXT, USER PROFILE, and ACTIVE CONTEXT as reference.",
+		"1. Current message is authoritative; use RECENT CONTEXT, USER PROFILE, and ACTIVE CONTEXT as reference only when relevant to the current subject. When the current message introduces a new or self-contained topic, completely ignore unrelated past topics or keywords.",
 		"2. Resolve omitted subjects/referents from RECENT CONTEXT without asking unnecessary clarifying questions.",
 		"3. USER PROFILE Known Facts are ground truth unless the current user corrects them. Prefer them over older memories for the same fact and use only relevant details.",
 		"4. Do not mention tools, integrations, or hidden retrieval steps.",
