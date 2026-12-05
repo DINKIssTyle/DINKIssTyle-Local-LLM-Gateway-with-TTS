@@ -1010,9 +1010,9 @@ async function handleStreamEvent(json, ctx) {
                 ctx.reasoningSource = 'field';
                 if (ctx.processingFinalized) {
                     ctx.processingFinalized = false;
-                    startActivityShell(elementId, { phase: 'thinking' });
+                    startActivityShell(elementId, { phase: 'thinking', summary: '' });
                 } else {
-                    updateActivityShell(elementId, { phase: 'thinking' });
+                    updateActivityShell(elementId, { phase: 'thinking', summary: '' });
                 }
                 showReasoningStatus(elementId, '...');
             }
@@ -1050,6 +1050,20 @@ async function handleStreamEvent(json, ctx) {
         contentToAdd = json.content;
         if (!ctx.currentlyReasoning) speechToAdd = json.content;
     }
+    else if (eventType === 'generation.phase') {
+        const procMs = parseFiniteMs(json.processing_elapsed_ms ?? json.total_elapsed_ms);
+        if (json.phase === 'tool_call') {
+            const toolSummary = window.DKSTActivityLabel?.describeToolActivity?.(json.tool || json.tool_name || '', json.arguments || null, config.language) || '';
+            if (ctx.processingFinalized) {
+                ctx.processingFinalized = false;
+                startActivityShell(elementId, { phase: 'working', summary: toolSummary, elapsedMs: procMs });
+            } else {
+                updateActivityShell(elementId, { phase: 'working', summary: toolSummary, elapsedMs: procMs });
+            }
+        } else if (json.phase === 'thinking') {
+            updateActivityShell(elementId, { phase: 'thinking', summary: '', elapsedMs: procMs });
+        }
+    }
     else if (eventType === 'generation.first_token') {
         const procMs = parseFiniteMs(json.processing_elapsed_ms);
         const reasonMs = parseFiniteMs(json.reasoning_elapsed_ms);
@@ -1073,9 +1087,9 @@ async function handleStreamEvent(json, ctx) {
         const reasonMs = parseFiniteMs(json.reasoning_elapsed_ms ?? json.elapsed_ms);
         if (ctx.processingFinalized) {
             ctx.processingFinalized = false;
-            startActivityShell(elementId, { phase: 'thinking', elapsedMs: procMs });
+            startActivityShell(elementId, { phase: 'thinking', summary: '', elapsedMs: procMs });
         } else {
-            updateActivityShell(elementId, { phase: 'thinking', elapsedMs: procMs });
+            updateActivityShell(elementId, { phase: 'thinking', summary: '', elapsedMs: procMs });
         }
         showReasoningStatus(elementId, '...', false, reasonMs);
     }
@@ -1087,7 +1101,7 @@ async function handleStreamEvent(json, ctx) {
         ctx.reasoningSource = 'sse';
         const procMs = parseFiniteMs(json.processing_elapsed_ms ?? json.total_elapsed_ms);
         const reasonMs = parseFiniteMs(json.reasoning_elapsed_ms ?? json.elapsed_ms);
-        updateActivityShell(elementId, { phase: 'thinking', elapsedMs: procMs });
+        updateActivityShell(elementId, { phase: 'thinking', summary: '', elapsedMs: procMs });
         AppState.session.replay.reasoningBuffers.set(elementId, ctx.reasoningBuffer);
         showReasoningStatus(elementId, ctx.reasoningBuffer, false, reasonMs);
     }
@@ -1103,9 +1117,19 @@ async function handleStreamEvent(json, ctx) {
         finalizeReasoningStatus(elementId, 'done', ctx.reasoningBuffer, reasonMs);
     }
     else if (eventType === 'skill.applied') {
+        const skillSummary = window.DKSTActivityLabel?.describeSkillActivity?.(json.skills, config.language) || '';
+        const procMs = parseFiniteMs(json.processing_elapsed_ms ?? json.total_elapsed_ms);
+        if (ctx.processingFinalized) {
+            ctx.processingFinalized = false;
+            startActivityShell(elementId, { phase: 'working', summary: skillSummary, elapsedMs: procMs });
+        } else {
+            updateActivityShell(elementId, { phase: 'working', summary: skillSummary, elapsedMs: procMs });
+        }
         renderAppliedSkills(elementId, json.skills);
     }
     else if (eventType === 'task.progress') {
+        const taskSummary = window.DKSTActivityLabel?.describeDesktopTaskActivity?.(json.task, config.language) || '';
+        updateActivityShell(elementId, { phase: 'working', summary: taskSummary });
         renderDesktopTask(elementId, json.task);
     }
     else if (eventType.startsWith('tool_call.')) {
@@ -1124,35 +1148,43 @@ async function handleStreamEvent(json, ctx) {
                 AppState.session.replay.messageBuffers.set(elementId, '');
                 updateMessageContent(elementId, '');
             }
+            ctx.lastToolCallHtml = json.tool || 'Tool';
+            const toolSummary = window.DKSTActivityLabel?.describeToolActivity?.(ctx.lastToolCallHtml, json.arguments || null, config.language) || '';
             if (ctx.processingFinalized) {
                 ctx.processingFinalized = false;
-                startActivityShell(elementId, { phase: 'working', elapsedMs: procMs });
+                startActivityShell(elementId, { phase: 'working', summary: toolSummary, elapsedMs: procMs });
             } else {
-                updateActivityShell(elementId, { phase: 'working', elapsedMs: procMs });
+                updateActivityShell(elementId, { phase: 'working', summary: toolSummary, elapsedMs: procMs });
             }
-            ctx.lastToolCallHtml = json.tool || 'Tool';
-            setToolCardState(elementId, 'running', '', null, json.tool || 'Tool');
+            setToolCardState(elementId, 'running', '', null, ctx.lastToolCallHtml);
             if (ctx.useStreamingTTS && ctx.speechBuffer.trim()) {
                 stopAllAudio();
                 ctx.speechBuffer = '';
                 ctx.speechResetForTool = true;
             }
         } else if (eventType === 'tool_call.name') {
-            updateActivityShell(elementId, { phase: 'working', elapsedMs: procMs });
             ctx.lastToolCallHtml = json.tool_name || json.tool || ctx.lastToolCallHtml || 'Tool';
+            const toolSummary = window.DKSTActivityLabel?.describeToolActivity?.(ctx.lastToolCallHtml, null, config.language) || '';
+            updateActivityShell(elementId, { phase: 'working', summary: toolSummary, elapsedMs: procMs });
             setToolCardState(elementId, 'running', '', null, ctx.lastToolCallHtml);
         } else if (eventType === 'tool_call.arguments') {
-            updateActivityShell(elementId, { phase: 'working', elapsedMs: procMs });
-            setToolCardState(elementId, 'running', '', json.arguments, json.tool || 'Tool', json.recovered === true);
+            const activeTool = json.tool || ctx.lastToolCallHtml || 'Tool';
+            const toolSummary = window.DKSTActivityLabel?.describeToolActivity?.(activeTool, json.arguments || null, config.language) || '';
+            updateActivityShell(elementId, { phase: 'working', summary: toolSummary, elapsedMs: procMs });
+            setToolCardState(elementId, 'running', '', json.arguments, activeTool, json.recovered === true);
         } else if (eventType === 'tool_call.success') {
             if ((json.tool || ctx.lastToolCallHtml) === 'create_user_skill') {
                 loadSkillCatalog().catch(() => {});
             }
             appendToolEvidenceHistory(elementId, json.evidence);
             setToolCardState(elementId, 'success', getWebEvidenceSummary(elementId) || t('tool.executionFinished'));
+            const postSummary = window.DKSTActivityLabel?.describePostToolActivity?.(config.language) || '';
+            updateActivityShell(elementId, { phase: 'working', summary: postSummary, elapsedMs: procMs });
             syncActivityShellExpandability(elementId);
         } else if (eventType === 'tool_call.failure') {
             setToolCardState(elementId, 'failure', json.reason || t('tool.unknownError'));
+            const postSummary = window.DKSTActivityLabel?.describePostToolActivity?.(config.language) || '';
+            updateActivityShell(elementId, { phase: 'working', summary: postSummary, elapsedMs: procMs });
             syncActivityShellExpandability(elementId);
         }
     }
@@ -4899,68 +4931,67 @@ function applyCurrentChatSessionEvent(entry) {
                 AppState.session.replay.currentTurnId = skillTurnId;
                 skillAssistantId = ensureServerReplayAssistant(skillTurnId, sessionId, entry.EventSeq);
             }
-            if (skillAssistantId) renderAppliedSkills(skillAssistantId, payload.skills);
+            if (skillAssistantId) {
+                const skillSummary = window.DKSTActivityLabel?.describeSkillActivity?.(payload.skills, config.language) || '';
+                updateActivityShell(skillAssistantId, { phase: 'working', summary: skillSummary });
+                renderAppliedSkills(skillAssistantId, payload.skills);
+            }
             break;
         }
-        case 'tool_call.start':
+        case 'tool_call.start': {
             if (!isLocalActiveTurn && !AppState.session.replay.currentAssistantId && (entryTurnId || AppState.session.replay.currentTurnId)) {
                 const nextTurnId = entryTurnId || AppState.session.replay.currentTurnId;
                 AppState.session.replay.currentTurnId = nextTurnId;
                 AppState.session.replay.currentAssistantId = ensureServerReplayAssistant(nextTurnId, sessionId, entry.EventSeq);
             }
-            if (isLocalActiveTurn) {
-                if (AppState.chat.activeLocalAssistantId) {
-                    if (AppState.session.replay.messageBuffers.get(AppState.chat.activeLocalAssistantId)) {
-                        AppState.session.replay.messageBuffers.set(AppState.chat.activeLocalAssistantId, '');
-                        updateMessageContent(AppState.chat.activeLocalAssistantId, '');
-                    }
-                    setToolCardState(AppState.chat.activeLocalAssistantId, 'running', '', null, payload.tool || '');
+            const targetId = isLocalActiveTurn ? AppState.chat.activeLocalAssistantId : AppState.session.replay.currentAssistantId;
+            if (targetId) {
+                if (AppState.session.replay.messageBuffers.get(targetId)) {
+                    AppState.session.replay.messageBuffers.set(targetId, '');
+                    updateMessageContent(targetId, '');
                 }
-                break;
-            }
-            if (AppState.session.replay.currentAssistantId) {
-                if (AppState.session.replay.messageBuffers.get(AppState.session.replay.currentAssistantId)) {
-                    AppState.session.replay.messageBuffers.set(AppState.session.replay.currentAssistantId, '');
-                    updateMessageContent(AppState.session.replay.currentAssistantId, '');
-                }
-                setToolCardState(AppState.session.replay.currentAssistantId, 'running', '', null, payload.tool || '');
+                const toolSummary = window.DKSTActivityLabel?.describeToolActivity?.(payload.tool || '', payload.arguments || null, config.language) || '';
+                updateActivityShell(targetId, { phase: 'working', summary: toolSummary });
+                setToolCardState(targetId, 'running', '', null, payload.tool || '');
             }
             break;
-        case 'tool_call.arguments':
+        }
+        case 'tool_call.arguments': {
             if (!isLocalActiveTurn && !AppState.session.replay.currentAssistantId && (entryTurnId || AppState.session.replay.currentTurnId)) {
                 const nextTurnId = entryTurnId || AppState.session.replay.currentTurnId;
                 AppState.session.replay.currentTurnId = nextTurnId;
                 AppState.session.replay.currentAssistantId = ensureServerReplayAssistant(nextTurnId, sessionId, entry.EventSeq);
             }
-            if (isLocalActiveTurn) {
-                if (AppState.chat.activeLocalAssistantId) setToolCardState(AppState.chat.activeLocalAssistantId, 'running', '', payload.arguments || null, payload.tool || '', payload.recovered === true);
-                break;
+            const targetId = isLocalActiveTurn ? AppState.chat.activeLocalAssistantId : AppState.session.replay.currentAssistantId;
+            if (targetId) {
+                const toolSummary = window.DKSTActivityLabel?.describeToolActivity?.(payload.tool || '', payload.arguments || null, config.language) || '';
+                updateActivityShell(targetId, { phase: 'working', summary: toolSummary });
+                setToolCardState(targetId, 'running', '', payload.arguments || null, payload.tool || '', payload.recovered === true);
             }
-            if (AppState.session.replay.currentAssistantId) setToolCardState(AppState.session.replay.currentAssistantId, 'running', '', payload.arguments || null, payload.tool || '', payload.recovered === true);
             break;
-        case 'tool_call.success':
+        }
+        case 'tool_call.success': {
             if (payload.tool === 'create_user_skill') {
                 loadSkillCatalog().catch(() => {});
             }
-            if (isLocalActiveTurn) {
-                if (AppState.chat.activeLocalAssistantId) {
-                    appendToolEvidenceHistory(AppState.chat.activeLocalAssistantId, payload.evidence);
-                    setToolCardState(AppState.chat.activeLocalAssistantId, 'success', getWebEvidenceSummary(AppState.chat.activeLocalAssistantId) || t('tool.executionFinished'), null, payload.tool || '');
-                }
-                break;
-            }
-            if (AppState.session.replay.currentAssistantId) {
-                appendToolEvidenceHistory(AppState.session.replay.currentAssistantId, payload.evidence);
-                setToolCardState(AppState.session.replay.currentAssistantId, 'success', getWebEvidenceSummary(AppState.session.replay.currentAssistantId) || t('tool.executionFinished'), null, payload.tool || '');
+            const targetId = isLocalActiveTurn ? AppState.chat.activeLocalAssistantId : AppState.session.replay.currentAssistantId;
+            if (targetId) {
+                appendToolEvidenceHistory(targetId, payload.evidence);
+                setToolCardState(targetId, 'success', getWebEvidenceSummary(targetId) || t('tool.executionFinished'), null, payload.tool || '');
+                const postSummary = window.DKSTActivityLabel?.describePostToolActivity?.(config.language) || '';
+                updateActivityShell(targetId, { phase: 'working', summary: postSummary });
             }
             break;
-        case 'tool_call.failure':
-            if (isLocalActiveTurn) {
-                if (AppState.chat.activeLocalAssistantId) setToolCardState(AppState.chat.activeLocalAssistantId, 'failure', payload.reason || t('tool.unknownError'), null, payload.tool || '');
-                break;
+        }
+        case 'tool_call.failure': {
+            const targetId = isLocalActiveTurn ? AppState.chat.activeLocalAssistantId : AppState.session.replay.currentAssistantId;
+            if (targetId) {
+                setToolCardState(targetId, 'failure', payload.reason || t('tool.unknownError'), null, payload.tool || '');
+                const postSummary = window.DKSTActivityLabel?.describePostToolActivity?.(config.language) || '';
+                updateActivityShell(targetId, { phase: 'working', summary: postSummary });
             }
-            if (AppState.session.replay.currentAssistantId) setToolCardState(AppState.session.replay.currentAssistantId, 'failure', payload.reason || t('tool.unknownError'), null, payload.tool || '');
             break;
+        }
         case 'prompt_processing.progress':
             if (isLocalActiveTurn) {
                 renderProgressDock(t('progress.processingPrompt'), (payload.progress || 0) * 100, 'prompt-processing', false);
@@ -7591,9 +7622,19 @@ function formatThoughtDuration(durationMs = 0, options = {}) {
     return t('activity.thoughtFor').replace('{duration}', formatDurationText(durationMs, options));
 }
 
-function formatLiveActivityLabel(phase = 'thinking', durationMs = 0) {
+function formatLiveActivityLabel(phase = 'thinking', durationMs = 0, summary = '') {
+    const durationText = formatDurationText(durationMs, { live: true });
+    if (window.DKSTActivityLabel?.formatLiveActivityLabel) {
+        return window.DKSTActivityLabel.formatLiveActivityLabel({
+            phase,
+            summary,
+            durationText,
+            thinkingLabel: t('activity.thinking'),
+            workingLabel: t('activity.working')
+        });
+    }
     const prefix = phase === 'working' ? t('activity.working') : t('activity.thinking');
-    return `${prefix} ${formatDurationText(durationMs, { live: true })}`;
+    return `${prefix} ${durationText}`;
 }
 
 function getSnapshotReasoningDuration(item) {
@@ -7919,7 +7960,10 @@ function ensureActivityLiveTimer() {
             const labelEl = shell.querySelector('.activity-shell-label');
             if (!labelEl) return;
             const phase = shell.dataset.activityPhase || 'thinking';
-            labelEl.textContent = formatLiveActivityLabel(phase, getAnchoredElapsedMs(shell));
+            const summary = shell.dataset.activitySummary || '';
+            const nextLabel = formatLiveActivityLabel(phase, getAnchoredElapsedMs(shell), summary);
+            labelEl.textContent = nextLabel;
+            labelEl.title = nextLabel;
         });
         liveReasoningTitles.forEach((el) => {
             const hostCard = el.closest('.reasoning-status');
@@ -8011,6 +8055,11 @@ function startActivityShell(elementId, options = {}) {
     shell.classList.remove('is-completed', 'is-failed');
     shell.dataset.finalized = 'false';
     shell.dataset.activityPhase = phase;
+    if (options.summary !== undefined) {
+        shell.dataset.activitySummary = String(options.summary || '');
+    } else if (options.reset) {
+        shell.dataset.activitySummary = '';
+    }
 
     if (options.elapsedMs !== undefined && options.elapsedMs !== null && Number.isFinite(Number(options.elapsedMs))) {
         anchorElapsedMs(shell, Math.max(0, Number(options.elapsedMs)));
@@ -8025,7 +8074,9 @@ function startActivityShell(elementId, options = {}) {
     const labelEl = shell.querySelector('.activity-shell-label');
     if (labelEl) {
         labelEl.classList.add('is-live');
-        labelEl.textContent = formatLiveActivityLabel(phase, getAnchoredElapsedMs(shell));
+        const nextLabel = formatLiveActivityLabel(phase, getAnchoredElapsedMs(shell), shell.dataset.activitySummary || '');
+        labelEl.textContent = nextLabel;
+        labelEl.title = nextLabel;
     }
 
     syncActivityShellExpandability(elementId);
@@ -8041,16 +8092,22 @@ function updateActivityShell(elementId, options = {}) {
     if (options.phase) {
         shell.dataset.activityPhase = options.phase;
     }
+    if (options.summary !== undefined) {
+        shell.dataset.activitySummary = String(options.summary || '');
+    }
     if (options.elapsedMs !== undefined && options.elapsedMs !== null && Number.isFinite(Number(options.elapsedMs))) {
         anchorElapsedMs(shell, Math.max(0, Number(options.elapsedMs)));
     }
     if (shell.classList.contains('is-live')) {
         const labelEl = shell.querySelector('.activity-shell-label');
         if (labelEl) {
-            labelEl.textContent = formatLiveActivityLabel(
+            const nextLabel = formatLiveActivityLabel(
                 shell.dataset.activityPhase || 'thinking',
-                getAnchoredElapsedMs(shell)
+                getAnchoredElapsedMs(shell),
+                shell.dataset.activitySummary || ''
             );
+            labelEl.textContent = nextLabel;
+            labelEl.title = nextLabel;
         }
     }
     syncActivityShellExpandability(elementId);

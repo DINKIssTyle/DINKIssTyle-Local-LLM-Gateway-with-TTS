@@ -655,5 +655,34 @@ summary:focus-visible { outline:2px solid var(--accent-blue); outline-offset:2px
 .hud-ai-box.hud-ai-borderless {
   border-color: transparent;
   background: transparent;
+}
+.hud-screen.hud-chat-mode {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 200px;
+  gap: 0;
+}
+.hud-chat-mode .hud-ai-box {
+  flex: 1 1 auto !important;
+  border: none;
+  background: transparent;
+  padding: 2px 2px 6px;
+}
+.hud-chat-mode .hud-ai-body {
+  min-height: 112px;
+  max-height: 140px;
+}
+.hud-chat-mode .hud-chat-input-box {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--accent-green);
+  padding: 6px 2px 2px;
+}
+.hud-chat-mode .hud-chat-input-box .hud-transcript-body {
+  min-height: 20px;
+  max-height: 44px;
+  line-height: 20px;
+  white-space: pre-wrap;
+}
   padding: 0;
 }

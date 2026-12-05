@@ -70,7 +70,7 @@ export function modeHeaderText({mode='ai',hint=true,source='en',target='ko',runn
   }
   if(messageOnly)return `| ${detail}`;
   const runIcon=imageIcons?'':running?'●':'○';
-  const label=mode==='translate'?`[번역] ${String(source).toUpperCase()}→${String(target).toUpperCase()}`:(trigger?`[AI ${imageIcons?'':'▶'}${trigger}]`:'[AI]');
+  const label=mode==='translate'?`[번역] ${String(source).toUpperCase()}→${String(target).toUpperCase()}`:mode==='chat'?'[채팅]':(trigger?`[AI ${imageIcons?'':'▶'}${trigger}]`:'[AI]');
   return `${label}${runIcon?' '+runIcon:''} | ${detail}`;
 }
 
@@ -364,7 +364,7 @@ export function sliceHUDWindow(text, offsetLine = 0, visibleLines = 5, maxWidth 
   };
 }
 
-export const GLASSES_MODES = ['ai', 'translate'];
+export const GLASSES_MODES = ['ai', 'chat', 'translate'];
 
 export function nextGlassesMode(mode) {
   const current = normalizeGlassesMode(mode);
@@ -375,6 +375,7 @@ export function nextGlassesMode(mode) {
 export function glassesModeMenuIdToMode(itemID) {
   const n = Number(itemID);
   if (n === 1) return 'ai';
+  if (n === 18) return 'chat';
   if (n === 2) return 'translate';
   return null;
 }
@@ -382,6 +383,7 @@ export function glassesModeMenuIdToMode(itemID) {
 export function glassesModeShortLabel(mode, targetLang = 'ko') {
   const normalized = normalizeGlassesMode(mode);
   if (normalized === 'ai') return 'AI 모드';
+  if (normalized === 'chat') return 'AI 채팅';
   if (normalized === 'translate') return `번역→${targetLanguageLabel(targetLang, true)}`;
   return 'AI 모드';
 }
@@ -389,6 +391,7 @@ export function glassesModeShortLabel(mode, targetLang = 'ko') {
 export function glassesModeBadgeText(mode, targetLang = 'ko') {
   const normalized = normalizeGlassesMode(mode);
   if (normalized === 'ai') return 'AI 모드';
+  if (normalized === 'chat') return 'AI 채팅';
   if (normalized === 'translate') return `번역 · 추천 답변 (→${targetLanguageLabel(targetLang, true)})`;
   return 'AI 응답';
 }

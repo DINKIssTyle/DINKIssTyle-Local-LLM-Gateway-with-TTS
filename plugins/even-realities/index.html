@@ -6,7 +6,7 @@
     <title>
       DKST AI Gateway for Even Realities G2
     </title>
-    <link rel="stylesheet" href="style.css?v=2.24.60">
+    <link rel="stylesheet" href="style.css?v=2.24.63">
   </head>
   <body>
     <div class="plugin-container">
@@ -21,7 +21,7 @@
               DKST Gateway
             </div>
             <div style="font-size: 11px; color: var(--text-secondary);">
-              Even Realities G2 · <span id="plugin-build-version">2.24.60</span>
+              Even Realities G2 · <span id="plugin-build-version">2.24.63</span>
             </div>
           </div>
         </div>
@@ -37,6 +37,9 @@
         <div class="mode-switcher" role="tablist" aria-label="안경 동작 모드">
           <button id="mode-btn-ai" type="button" class="mode-btn active" data-mode="ai" role="tab" aria-selected="true">
             AI 모드
+          </button>
+          <button id="mode-btn-chat" type="button" class="mode-btn" data-mode="chat" role="tab" aria-selected="false">
+            AI 채팅
           </button>
           <button id="mode-btn-translate" type="button" class="mode-btn" data-mode="translate" role="tab" aria-selected="false">
             번역 모드
@@ -150,6 +153,9 @@
       <select hidden id="glasses-mode">
         <option value="ai" selected>
           AI 모드 · 자동 힌트 + 호출어로 AI 채팅
+        </option>
+        <option value="chat">
+          AI 채팅 · 웹 채팅형 대화 히스토리
         </option>
         <option value="translate">
           번역 모드 · 실시간 번역 + 긍정/부정 답변 표시
@@ -993,7 +999,7 @@
         </button>
       </div>
     </div>
-    <script src="bundle.js?v=2.24.60">
+    <script src="bundle.js?v=2.24.63">
     </script>
   </body>
 </html>

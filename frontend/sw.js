@@ -3,13 +3,13 @@
  * Copyright (C) 2026 DINKI'ssTyle. All rights reserved.
  */
 
-const CACHE_NAME = 'dkst-chat-v82';
+const CACHE_NAME = 'dkst-chat-v83';
 const ASSETS = [
     '/',
     '/index.html',
     '/login.html',
     '/web.html',
-    '/web.html?v=51',
+    '/web.html?v=52',
     '/fonts.css?v=2',
     '/styles/tokens.css?v=2',
     '/style.css?v=28',
@@ -29,9 +29,10 @@ const ASSETS = [
     '/app-chat-streaming.js?v=3',
     '/app-chat-ui.js?v=3',
     '/app-progress-ui.js?v=1',
+    '/app-activity-label.js?v=2',
     '/app-mic.js?v=6',
     '/haptics.js',
-    '/app.js?v=59',
+    '/app.js?v=60',
     '/icons.css',
     '/public/icon-512.png',
     '/site.webmanifest',
@@ -104,7 +105,7 @@ self.addEventListener('fetch', event => {
     event.respondWith(
         fetch(event.request).catch(() => {
             if (event.request.mode === 'navigate') {
-                return caches.match('/web.html?v=51')
+                return caches.match('/web.html?v=52')
                     .then(response => response || caches.match('/web.html'))
                     .then(response => response || caches.match('/index.html'))
                     .then(response => {

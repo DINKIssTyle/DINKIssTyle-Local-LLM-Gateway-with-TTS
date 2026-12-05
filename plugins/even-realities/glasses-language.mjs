@@ -23,7 +23,9 @@ export const TARGET_LANGUAGE_SHORT = {
 };
 
 export function normalizeGlassesMode(mode) {
-  return mode==='translate'?'translate':'ai';
+  if (mode === 'translate') return 'translate';
+  if (mode === 'chat') return 'chat';
+  return 'ai';
 }
 
 export function targetLanguageLabel(langCode = 'ko', short = false) {

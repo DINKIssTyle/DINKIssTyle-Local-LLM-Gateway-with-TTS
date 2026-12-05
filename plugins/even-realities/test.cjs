@@ -130,6 +130,8 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  context.HudIconStore=class extends iconModule.HudIconStore{constructor(){super(async(key,{width,height})=>new Uint8Array(width*height*4).fill(255));}};
  Object.assign(context,await import('./translation-sentence.mjs'));
  Object.assign(context,await import('./translation-history.mjs'));
+ Object.assign(context,await import('./hint-history.mjs'));
+ Object.assign(context,await import('./ai-chat-history.mjs'));
  Object.assign(context,await import('./ai-conversation.mjs'));
  Object.assign(context,await import('./chrome-translation.mjs'));
  Object.assign(context,await import('./speaker-filter.mjs'));
@@ -141,13 +143,16 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  const {rightAlignedStatusText,modeHeaderText,translationHeaderText,cleanHintText,clockText,glassesBatteryText,hudStatusText,hudNoticeText,animatedDots,withAnimatedDots,extractVisibleAndReasoning,stripSourcesForGlasses,formatToolStatusText,wrapHUDLines,sliceHUDWindow,normalizeGlassesMode,nextGlassesMode,glassesModeMenuIdToMode,targetLanguageLabel,glassesModeShortLabel,glassesModeBadgeText}=await import('./hud-status.mjs');
  Object.assign(context,{rightAlignedStatusText,modeHeaderText,translationHeaderText,cleanHintText,hudStatusText,hudNoticeText,withAnimatedDots,extractVisibleAndReasoning,stripSourcesForGlasses,formatToolStatusText,sliceHUDWindow,normalizeGlassesMode,nextGlassesMode,glassesModeMenuIdToMode,targetLanguageLabel,glassesModeShortLabel,glassesModeBadgeText});
  assert.equal(normalizeGlassesMode('ai'),'ai');
+ assert.equal(normalizeGlassesMode('chat'),'chat');
  assert.equal(normalizeGlassesMode('translate'),'translate');
  assert.equal(normalizeGlassesMode('unknown'),'ai');
  assert.equal(normalizeGlassesMode('transcript'),'ai');
- assert.equal(nextGlassesMode('transcript'),'translate');
- assert.equal(nextGlassesMode('ai'),'translate');
+ assert.equal(nextGlassesMode('transcript'),'chat');
+ assert.equal(nextGlassesMode('ai'),'chat');
+ assert.equal(nextGlassesMode('chat'),'translate');
  assert.equal(nextGlassesMode('translate'),'ai');
  assert.equal(glassesModeMenuIdToMode(1),'ai');
+ assert.equal(glassesModeMenuIdToMode(18),'chat');
  assert.equal(glassesModeMenuIdToMode(2),'translate');
  assert.equal(glassesModeMenuIdToMode(3),null);
  assert.equal(glassesModeBadgeText('translate','en'),'번역 · 추천 답변 (→영어)');
@@ -251,7 +256,7 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
 
  assert.equal(startup.textObject.find(c=>c.containerName==='transcript').containerID,4);
  assert.equal(startup.textObject.find(c=>c.containerName==='transcript').yPosition,27);
- assert.deepEqual(Array.from(startup.menuObject.menuItems,m=>m.itemName),['AI 모드','번역 모드','언어 설정','화면 표시','역할별 LLM 모델','설정']);
+ assert.deepEqual(Array.from(startup.menuObject.menuItems,m=>m.itemName),['AI 모드','AI 채팅','번역 모드','언어 설정','화면 표시','역할별 LLM 모델','설정']);
  assert.equal(startup.textObject.find(c=>c.containerName==='notice').yPosition,0);
  assert.ok(startup.textObject.find(c=>c.containerName==='notice').width<=startup.textObject.find(c=>c.containerName==='status').xPosition);
  assert.equal(startup.textObject.filter(c=>c.isEventCapture===1).length,1);
@@ -744,7 +749,7 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.equal(replyBox.yPosition+replyBox.height,288);
  assert.equal(replyBox.textColor,4,'translation reply choices remain readable');
  assert.equal(translationBox.textColor,4);assert.equal(translationBox.borderColor,4,'decoration is dimmer than translation text');
- assert.equal(translatedLayout.menuObject.menuItems.length,6);
+ assert.equal(translatedLayout.menuObject.menuItems.length,7);
  assert.match(element('hud-screen').innerHTML,/번역 · 추천 답변/);
  chatReply=sseReply('data: '+JSON.stringify({choices:[{delta:{content:JSON.stringify({translation:"커피 드시겠어요?",positive:"Yes, please.\n네, 주세요.",negative:"No, thank you.\n괜찮습니다."})}}]})+'\n\ndata: [DONE]\n\n');
  nextTranscript='Would you like some coffee?';

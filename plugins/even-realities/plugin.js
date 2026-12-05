@@ -11,6 +11,8 @@ import {TranslationMetrics} from './translation-metrics.mjs';
 import {AudioUpload} from './audio-upload.mjs';
 import {validateHintGrounding} from './hint-grounding.mjs';
 import {HintStack,hintCardCount,stackedHintPresentation} from './hint-stack.mjs';
+import {HintHistory} from './hint-history.mjs';
+import {AIChatHistory,formatChatToolLabel,horizontalHUDRule} from './ai-chat-history.mjs';
 import {compareHintDuplicate,PreviewIntent,VoiceLatency} from './realtime-hints.mjs';
 import {HeadGesture,imuVector,poseSample,makeHeadCalibration,validHeadCalibration,blankHeadPage} from './head-gesture.mjs';
 import {HintLifetime,secondsPerHintLine,timedHintLines,hintCountdownWindow,aiTitleLine} from './hint-autoclose.mjs';
@@ -248,6 +250,8 @@ import { LocalAgreement } from './local-agreement.mjs';
   let transcriptText = '';
   const transcriptContext = [];
   const chatMemory=new ChatMemory();
+  const hintHistory=new HintHistory({maxItems:10});
+  const aiChatHistory=new AIChatHistory();
   let chatEpoch=1;
   function chatScope(){return [config.serverUrl,config.username,resolveRoleModel('chat',config)].join('\0');}
   let availableModels=[];
@@ -341,6 +345,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     translateTargetLang: document.getElementById('translate-target-lang'),
     translateLangRow: document.getElementById('translate-lang-row'),
     modeBtnAi: document.getElementById('mode-btn-ai'),
+    modeBtnChat: document.getElementById('mode-btn-chat'),
     modeBtnTranslate: document.getElementById('mode-btn-translate'),
     modeDescription: document.getElementById('mode-description'),
     voiceMode: document.getElementById('voice-mode'),
@@ -557,15 +562,27 @@ import { LocalAgreement } from './local-agreement.mjs';
     renderLiveHUD();
   }
   function clearHintStack(){stopWakeBlink();answerIsWakeInput=false;wakeInputListening=false;answerIsHint=false;currentHintAudit=null;hintStack.clear();}
+  function showHintHistoryItem(item){
+    if(!item)return false;
+    hintLifetime.clear();stopAIAutoScroll();clearHintStack();
+    currentHintAudit=item.auditMeta || null;
+    answerIsHint=true;answerAutoCloseEligible=false;answerVoicePrompt='';
+    answerTitle=item.titleWithCounter;answerText=item.text;aiScrollOffset=0;
+    if(els.chatOutput)els.chatOutput.textContent=answerText;
+    renderLiveHUD();
+    return true;
+  }
   function displayHintCard(note,text){
     hintLifetime.clear();stopAIAutoScroll();aiScrollOffset=0;
+    const title=hintPresentation(note).title;
+    hintHistory.record({title,text,auditMeta:note.auditMeta});
     if(config.hintCardCount===2){
       updatingHintStack=true;
-      try{hintStack.configure({limit:2,autoClose:config.hintAutoClose===true,secondsPerLine:config.hintSecondsPerLine});hintStack.add({title:hintPresentation(note).title,text,auditMeta:note.auditMeta});}
+      try{hintStack.configure({limit:2,autoClose:config.hintAutoClose===true,secondsPerLine:config.hintSecondsPerLine});hintStack.add({title,text,auditMeta:note.auditMeta});}
       finally{updatingHintStack=false;}
       currentHintAudit=note.auditMeta || null;answerIsHint=true;syncHintStack();
     }else{
-      clearHintStack();currentHintAudit=note.auditMeta || null;answerIsHint=true;answerVoicePrompt='';answerTitle=hintPresentation(note).title;answerText=text;answerAutoCloseEligible=true;startHintLifetime();
+      clearHintStack();currentHintAudit=note.auditMeta || null;answerIsHint=true;answerVoicePrompt='';answerTitle=title;answerText=text;answerAutoCloseEligible=true;startHintLifetime();
       renderLiveHUD();
     }
   }
@@ -859,7 +876,8 @@ import { LocalAgreement } from './local-agreement.mjs';
   function hudCaptureIcon(){return captureStatusIcon({listening:captureListening() && receivedCaptureAudio,preparing:capturePreparing || !!pendingMicOpen || !!micStopPromise,transcribing:draining || pendingClips.length>0,error:!!captureFailure || micCloseUncertain});}
   function visibleHeaderMessage(){return hudImagesDisabled?currentHUDHeader(true):iconHeaderMessage(currentHUDHeader(true));}
   function currentHeaderLayout(translate=normalizeGlassesMode(config.glassesMode)==='translate'){
-    const layout=headerLayout(translate,{iconOnly:!translate && iconOnlyHeader(),iconPosition:aiIconPositionApplied ?? config.aiIconPosition,trigger:triggerLabels()[0] || '',source:translationDirection.pair.split('>')[0] || config.translateSourceLang || 'auto',target:translationDirection.pair.split('>')[1] || config.translateTargetLang || 'ko'});
+    const mode=normalizeGlassesMode(config.glassesMode);
+    const layout=headerLayout(translate,{mode,iconOnly:!translate && mode!=='chat' && iconOnlyHeader(),iconPosition:aiIconPositionApplied ?? config.aiIconPosition,trigger:triggerLabels()[0] || '',source:translationDirection.pair.split('>')[0] || config.translateSourceLang || 'auto',target:translationDirection.pair.split('>')[1] || config.translateTargetLang || 'ko'});
     if(subtitleOnly())return {...layout,key:JSON.stringify(['subtitles',aiIconPositionApplied ?? config.aiIconPosition,hudImagesDisabled,normalizeHUDDimming(config)])};
     // Recreate the header once when capture becomes ready, even on firmware
     // that ignores blank partial updates. PCM/STT capture keeps running.
@@ -1068,7 +1086,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     stopAIAutoScroll();
     stopThinkingAnimation();
     answerImages=[];
-    if(!preserveDisplay){clearHintStack();answerText = '';answerTitle='';answerVoicePrompt='';aiScrollOffset = 0;}
+    if(!preserveDisplay){hintHistory.exit();clearHintStack();answerText = '';answerTitle='';answerVoicePrompt='';aiScrollOffset = 0;}
     aiPhaseTitle = '';
     aiPhaseDetail = '';
     aiReasoningPreview = '';
@@ -1105,6 +1123,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     }
     for (const [btn, key] of [
       [els.modeBtnAi, 'ai'],
+      [els.modeBtnChat, 'chat'],
       [els.modeBtnTranslate, 'translate'],
     ]) {
       if (!btn) continue;
@@ -1115,6 +1134,8 @@ import { LocalAgreement } from './local-agreement.mjs';
     if (els.modeDescription) {
       if (mode === 'ai') {
         els.modeDescription.textContent = '대화 중 필요한 정보를 표시합니다. 호출어로 AI에게 질문하세요.';
+      } else if (mode === 'chat') {
+        els.modeDescription.textContent = 'AI 채팅 모드 · 웹 채팅처럼 생각·도구 사용·응답을 히스토리에 순서대로 표시합니다.';
       } else if (mode === 'translate') {
         els.modeDescription.textContent = `번역 모드 (→${targetLanguageLabel(targetLang, true)}) · 실시간 번역 + 긍정/부정 답변 표시`;
       }
@@ -1348,6 +1369,7 @@ import { LocalAgreement } from './local-agreement.mjs';
         menuObject: {
           menuItems: [
             { itemID: 1, itemName: 'AI 모드' },
+            { itemID: 18, itemName: 'AI 채팅' },
             { itemID: 2, itemName: '번역 모드' },
             ...settingsMenuItems(config.audioInputSource==='glasses'),
           ],
@@ -1567,27 +1589,105 @@ import { LocalAgreement } from './local-agreement.mjs';
         if (evType === OsEventTypeList.DOUBLE_CLICK_EVENT) {
           stopVoiceRecording().catch(console.warn).finally(() => bridge.shutDownPageContainer(1).catch(console.warn));
         } else if (evType === (OsEventTypeList.LONG_PRESS_EVENT ?? 9)) {
-          setGlassesMode(nextGlassesMode(config.glassesMode), true);
+          const mode = normalizeGlassesMode(config.glassesMode);
+          if (mode === 'chat' && (processingAI || isThinking)) {
+            chatEpoch++;aiAbortController?.abort();pendingAI.length=0;
+            if(activeAIJob?.chatTurnId)aiChatHistory.finishTurn(activeAIJob.chatTurnId,{error:'취소됨'});
+            renderLiveHUD();
+          } else if (isRecording || capturePreparing || pendingMicOpen || micCloseUncertain || pendingMicCloses.size) {
+            stopVoiceRecording().catch(console.warn);
+          } else {
+            toggleVoiceRecording().catch(console.warn);
+          }
         } else if (evType === (OsEventTypeList.SCROLL_TOP_EVENT ?? 1)) {
-          if (answerText) {
+          const mode = normalizeGlassesMode(config.glassesMode);
+          if (mode === 'translate') {
+            if (answerText) {
+              stopAIAutoScroll();
+              translationHistory.scroll(-1);
+              renderLiveHUD();
+            }
+          } else if (mode === 'chat') {
             stopAIAutoScroll();
-            if(normalizeGlassesMode(config.glassesMode)==='translate')translationHistory.scroll(-1);
-            else if(hintStackActive())hintStack.scroll(-1);
-            else aiScrollOffset = Math.max(0, aiScrollOffset - 1);
+            aiChatHistory.scroll(-1, aiVisibleLines());
+            renderLiveHUD();
+          } else if (hintHistory.active) {
+            stopAIAutoScroll();
+            if (aiScrollOffset > 0) {
+              aiScrollOffset = Math.max(0, aiScrollOffset - 1);
+              renderLiveHUD();
+            } else {
+              const step = hintHistory.stepOlder();
+              if (step.changed && step.item) showHintHistoryItem(step.item);
+            }
+          } else if (!answerText) {
+            const latest = hintHistory.openLatest();
+            if (latest) showHintHistoryItem(latest);
+          } else if (hintStackActive()) {
+            stopAIAutoScroll();
+            if ((hintStack.cards[0]?.offset || 0) > 0) {
+              hintStack.scroll(-1);
+              renderLiveHUD();
+            } else if (hintHistory.length > 1) {
+              const older = hintHistory.openAt(1);
+              if (older) showHintHistoryItem(older);
+            } else {
+              hintStack.scroll(-1);
+              renderLiveHUD();
+            }
+          } else if (answerIsHint && aiScrollOffset === 0 && hintHistory.length > 1) {
+            const older = hintHistory.openAt(1);
+            if (older) showHintHistoryItem(older);
+          } else {
+            stopAIAutoScroll();
+            aiScrollOffset = Math.max(0, aiScrollOffset - 1);
             renderLiveHUD();
           }
         } else if (evType === (OsEventTypeList.SCROLL_BOTTOM_EVENT ?? 2)) {
-          if (answerText) {
+          const mode = normalizeGlassesMode(config.glassesMode);
+          if (mode === 'translate') {
+            if (answerText) {
+              stopAIAutoScroll();
+              translationHistory.scroll(1);
+              renderLiveHUD();
+            }
+          } else if (mode === 'chat') {
+            stopAIAutoScroll();
+            aiChatHistory.scroll(1, aiVisibleLines());
+            renderLiveHUD();
+          } else if (hintHistory.active) {
             stopAIAutoScroll();
             const win = sliceHUDWindow(aiPresentationText(), aiScrollOffset, aiVisibleLines(), AI_BOX_WIDTH_PX);
-            if(normalizeGlassesMode(config.glassesMode)==='translate')translationHistory.scroll(1);
-            else if(hintStackActive())hintStack.scroll(1);
+            if (aiScrollOffset < win.maxOffset) {
+              aiScrollOffset = Math.min(win.maxOffset, aiScrollOffset + 1);
+              renderLiveHUD();
+            } else {
+              const step = hintHistory.stepNewer();
+              if (step.closed) dismissAIWindow();
+              else if (step.changed && step.item) showHintHistoryItem(step.item);
+            }
+          } else if (answerText) {
+            stopAIAutoScroll();
+            const win = sliceHUDWindow(aiPresentationText(), aiScrollOffset, aiVisibleLines(), AI_BOX_WIDTH_PX);
+            if (hintStackActive()) hintStack.scroll(1);
             else aiScrollOffset = Math.min(win.maxOffset, aiScrollOffset + 1);
             renderLiveHUD();
           }
         } else if (evType === OsEventTypeList.CLICK_EVENT) {
-          if(normalizeGlassesMode(config.glassesMode)==='ai'){handleAIChatTap().catch(console.warn);return;}
-          toggleVoiceRecording();
+          const mode = normalizeGlassesMode(config.glassesMode);
+          if (mode === 'ai') { handleAIChatTap().catch(console.warn); return; }
+          const micActive = isRecording || capturePreparing || pendingMicOpen || micCloseUncertain || pendingMicCloses.size > 0;
+          if (!micActive) {
+            if (mode === 'chat' && (processingAI || isThinking)) return;
+            toggleVoiceRecording().catch(console.warn);
+            return;
+          }
+          if (mode === 'chat') {
+            if (processingAI || isThinking) return;
+            toggleVoiceRecording().catch(console.warn);
+            return;
+          }
+          toggleVoiceRecording().catch(console.warn);
         }
       });
     }
@@ -1696,6 +1796,18 @@ import { LocalAgreement } from './local-agreement.mjs';
     if(Number.isFinite(next))captionExpiryTimer=setTimeout(()=>renderLiveHUD(),next-now);
   }
 
+  function buildChatInputBarText() {
+    if (captureFailure) return `> ${captureFailure.split('\n')[0]}`;
+    if (processingAI || isThinking) return '> 처리 중... / 길게 탭해서 취소';
+    const micActive = isRecording || capturePreparing || pendingMicOpen;
+    if (!micActive) return '> 음성인식 Off / 탭해서 활성화';
+    const draft = captionVisible(captionDraftAt) ? (captionStable + captionDraft).trim() : '';
+    if (draft) return `> ${draft}`;
+    if (capturePreparing || pendingMicOpen) return '> 마이크 준비 중...';
+    if (draining || pendingClips.length) return '> 음성 처리 중...';
+    return '> 듣는 중...';
+  }
+
   function buildTranscriptSectionText() {
     if (captureFailure) return captureFailure;
     const draft = captionVisible(captionDraftAt)?captionStable + captionDraft:'';
@@ -1716,16 +1828,19 @@ import { LocalAgreement } from './local-agreement.mjs';
 
   function renderHUDContainers(aiFullText, aiWindowText, aiMetaLabel, transcriptFullText, pageInfo = 'P 1/1', scrollRatio = 0) {
     const badgeLabel = glassesModeBadgeText(config.glassesMode, config.translateTargetLang);
-    const translateMode=normalizeGlassesMode(config.glassesMode)==='translate';
+    const activeMode=normalizeGlassesMode(config.glassesMode);
+    const translateMode=activeMode==='translate';
+    const chatMode=activeMode==='chat';
     const body=currentBodyLayout();
-    const bottomPhoneText=translateMode?translationReplyText(translationDisplay):transcriptFullText;
+    const bottomPhoneText=translateMode?translationReplyText(translationDisplay):chatMode?buildChatInputBarText():transcriptFullText;
     if (els.hudScreen) {
       els.hudScreen.classList.toggle('hud-subtitles',subtitleOnly());
-      els.hudScreen.classList.toggle('hud-ai-mode',!translateMode);
+      els.hudScreen.classList.toggle('hud-ai-mode',!translateMode && !chatMode);
+      els.hudScreen.classList.toggle('hud-chat-mode',chatMode);
       els.hudScreen.classList.toggle('hud-hint-stack',(body.cards?.length || 0)>1);
-      const aiCursor = !body.hint && !hintLifetime.active && (isThinking || processingAI) && !(translateMode && config.chromeTranslation!==false) ? '<span class="hud-cursor"></span>' : '';
+      const aiCursor = !chatMode && !body.hint && !hintLifetime.active && (isThinking || processingAI) && !(translateMode && config.chromeTranslation!==false) ? '<span class="hud-cursor"></span>' : '';
       const aiTranslation=!!visibleAITranslation();
-      const txCursor = (!translateMode && !aiTranslation && !isThinking && !processingAI && isRecording) ? '<span class="hud-cursor"></span>' : '';
+      const txCursor = (!translateMode && !chatMode && !aiTranslation && !isThinking && !processingAI && isRecording) ? '<span class="hud-cursor"></span>' : '';
       const previewBody=escapeHtml(aiFullText);
       const stackedMarkup=body.cards?.map((card,i)=>`<div class="hud-ai-box hud-hint-box" data-hint-card="${card.id}" style="flex:0 0 auto;--hud-content-lines:${card.rows}"><div class="hud-ai-header"><span id="${i?'hud-ai-badge-older':'hud-ai-badge'}" class="hud-ai-badge">${escapeHtml(card.title)}</span><span id="${i?'hud-ai-meta-older':'hud-ai-meta'}" class="hud-ai-meta">${card.remaining===null?'':`${card.remaining}초`}</span></div><div id="${i?'hud-ai-body-older':'hud-ai-body'}" class="hud-ai-body">${escapeHtml(card.text)}</div></div>`).join('');
       if(subtitleOnly()){
@@ -1740,8 +1855,8 @@ import { LocalAgreement } from './local-agreement.mjs';
           `</div>`:'') +
           `<div id="hud-ai-body" class="hud-ai-body">${previewBody}${aiCursor}</div>` +
         `</div>`:'')) +
-        (body.showTranscript?`<div class="hud-transcript-box${translateMode?' hud-translation-replies':''}">` +
-          `<div class="hud-transcript-label">${translateMode?'예상 답변':aiTranslation?'번역':'전사'}</div>` +
+        (body.showTranscript?`<div class="hud-transcript-box${translateMode?' hud-translation-replies':chatMode?' hud-chat-input-box':''}">` +
+          (chatMode?'':`<div class="hud-transcript-label">${translateMode?'예상 답변':aiTranslation?'번역':'전사'}</div>`) +
           `<div id="hud-transcript-body" class="hud-transcript-body">${escapeHtml(bottomPhoneText)}${txCursor}</div>` +
         `</div>`:'');
       const aiBodyEl = typeof document.getElementById === 'function' ? document.getElementById('hud-ai-body') : null;
@@ -1986,6 +2101,19 @@ import { LocalAgreement } from './local-agreement.mjs';
       ? translationReplyText(translationDisplay,TRANSCRIPT_WIDTH_PX) : body.showTranscript?(transcriptWin.visibleText || transcriptRaw):'';
 
 
+    if(normalizeGlassesMode(config.glassesMode)==='chat'){
+      const chatInputSlice=sliceHUDWindow(buildChatInputBarText(),Infinity,2,TRANSCRIPT_WIDTH_PX);
+      const chatBottomNative=`${horizontalHUDRule(TRANSCRIPT_WIDTH_PX)}\n${chatInputSlice.visibleText || '> 듣는 중...'}`;
+      if(aiChatHistory.length){
+        const win=aiChatHistory.window(body.contentLines);
+        const ratio=win.maxOffset>0?win.offsetLine/win.maxOffset:1;
+        renderHUDContainers(win.fullText,win.visibleText,win.follow?'채팅':`P ${win.page}/${win.totalPages}`,chatBottomNative,overridePageInfo || `P ${win.page}/${win.totalPages}`,ratio);
+        return;
+      }
+      renderHUDContainers(' ',' ','대기',chatBottomNative,overridePageInfo || 'P 1/1',0);
+      return;
+    }
+
     if(normalizeGlassesMode(config.glassesMode)==='translate' && translationHistory.entries.length){
       const win=translationHistory.window();
       const ratio=win.maxOffset>0?win.offsetLine/win.maxOffset:0;
@@ -2224,6 +2352,7 @@ import { LocalAgreement } from './local-agreement.mjs';
   }
   function dismissAIWindow(cardID){
     if(normalizeGlassesMode(config.glassesMode)!=='ai' || !answerText)return false;
+    hintHistory.exit();
     const stacked=hintStackActive();
     cancelCurrentVoiceQuestion();
     chatEpoch++;pendingTrigger=false;tapQuestionAfterSequence=null;voiceWakeJobs.clear();
@@ -2423,7 +2552,27 @@ import { LocalAgreement } from './local-agreement.mjs';
     els.glassesInputLevel.textContent=`수신 ${db(signal.rawLevel)} → 적용 후 ${db(signal.outputLevel)} · ${excluded?'화자 필터로 제외':detected?'입력 감지':'감지 기준 미만'}${activeGlassesInput.sensitivity==='auto'?` · 자동 기준 ${db(signal.threshold)}`:''}${activeGlassesInput.gain==='auto'?` · 자동 증폭 ${signal.effectiveGain.toFixed(1)}배`:''}${signal.limited?' · 큰 소리 증폭 제한':''}`;
   }
 
+  function chatCaptureMuted() {
+    return normalizeGlassesMode(config.glassesMode) === 'chat' && (processingAI || isThinking || pendingAI.length > 0);
+  }
+
+  function resetChatPendingSpeech() {
+    activeUtterance = null;
+    audioBuffer = [];
+    abortPendingPreview();
+    captionStable = '';
+    captionDraft = '';
+    segmenter?.reset?.();
+  }
+
   function receivePCM(bytes, speakerRole = 'unknown') {
+    if (chatCaptureMuted()) {
+      recordedBytes += bytes.length;
+      if (activeUtterance || audioBuffer.length || segmenter?.parts?.length || segmenter?.preRoll?.length) {
+        resetChatPendingSpeech();
+      }
+      return;
+    }
     // Preserve the audio clock and silence boundaries when excluding a speaker.
     const signal=activeInputProcessor.process(bytes,activeAudioInputSource);
     bytes=filterSpeakerPCM(signal.bytes,speakerRole,config);
@@ -2767,6 +2916,18 @@ import { LocalAgreement } from './local-agreement.mjs';
             // route (or typed input) authorizes a conversational AI response.
             hintGate.observe(text,{id:clip.segmentId,at:Date.parse(clip.endedAt)});
           }
+        }else if(clipMode==='chat'){
+          if(processingAI || isThinking || pendingAI.length>0){continue;}
+          chatSession=true;prompt=text;pendingTrigger=false;tapQuestionAfterSequence=null;submittedVoiceSegment='';
+          directIntent={...directQuestionIntent(prompt),direct:true};
+          const chatTurnId=clip.segmentId || newID();
+          resetChatPendingSpeech();
+          aiChatHistory.startTurn(chatTurnId,prompt);
+          els.chatQuestion.textContent=prompt;
+          els.hintStatus.textContent='AI 채팅 · 대화 히스토리에 추가됨';
+          renderLiveHUD();
+          enqueueAI(clip.segmentId,prompt,'','chat',clipTargetLang,{directQuestion:true,forceSearch:directIntent.search,chatSession:true,chatTurnId,traceId:clip.segmentId,chatEpoch});
+          continue;
         }else if(clipMode==='translate'){prompt=text;pendingTrigger=false;tapQuestionAfterSequence=null;submittedVoiceSegment='';}
         if (prompt) {
           const context=chatSession?'':clip.continuous?transcriptContext.slice(0,-1).slice(-2).join('\n').slice(-800):'';
@@ -2981,7 +3142,8 @@ import { LocalAgreement } from './local-agreement.mjs';
         answerHoldUntil = Date.now() + holdMs;
         transcriptNotice(isRecording ? (isContinuousCaptureMode() ? '실시간 전사 중' : '녹음 중') : '전사 저장됨');
         renderLiveHUD();
-        if (win.maxOffset > 0 && normalizeGlassesMode(config.glassesMode)!=='translate') {
+        const curMode = normalizeGlassesMode(config.glassesMode);
+        if (win.maxOffset > 0 && curMode !== 'translate' && curMode !== 'chat') {
           startAIAutoScroll(win.maxOffset);
         }
         answerTimer = setTimeout(() => { answerHoldUntil=0; if(isRecording)renderLiveHUD(); }, holdMs);
@@ -3151,6 +3313,13 @@ import { LocalAgreement } from './local-agreement.mjs';
 
       let rawAnswer = '';
       let rawReasoning = '';
+      const chatTurnId = activeMode === 'chat' ? (options.chatTurnId || '') : '';
+      let chatToolSeq = 0;
+      let activeChatToolKey = '';
+      function recordChatActivity(key, text, live = false) {
+        if (!chatTurnId || !text) return;
+        aiChatHistory.setActivity(chatTurnId, key, text, { live });
+      }
       function setVisibleAnswer(raw,commitReplies=false) {
         if(translationStale(options) || options.chatEpoch && options.chatEpoch!==chatEpoch)return;
         if(activeMode==='translate') {
@@ -3171,8 +3340,9 @@ import { LocalAgreement } from './local-agreement.mjs';
           if(!options.replyOnly && (chromeText || parsedTranslation.translation))translationHistory.update(options.translationHistoryId,answerText,{final:commitReplies || !!chromeText,revision:options.translationRevisionId || options.translationHistoryId});
           els.chatOutput.textContent=translationPhoneText(translationDisplay);
         } else {
-          const visible=limitHUDResponse(stripSourcesForGlasses(splitChatImages(raw).text));
+          const visible=limitHUDResponse(stripSourcesForGlasses(splitChatImages(raw).text), activeMode==='chat'?1500:500);
           if(visible){receivedVisibleAnswer=true;if(options.traceId)voiceLatency.mark(options.traceId,'first_text');}
+          if(chatTurnId && visible){aiChatHistory.setAnswer(chatTurnId,visible);}
           if(visible || commitReplies){clearHintStack();hintLifetime.clear();answerAutoCloseEligible=false;answerText=visible;answerTitle=prompt.replace(/\s+/gu,' ').trim() || 'AI 답변';answerVoicePrompt=options.wakeToken!==undefined?prompt:'';}
           els.chatOutput.textContent=answerText;
         }
@@ -3183,23 +3353,27 @@ import { LocalAgreement } from './local-agreement.mjs';
         if (type === 'model_load.start') {
           aiPhaseTitle = '모델 로딩 중';
           aiPhaseDetail = '모델을 메모리에 불러오는 중';
+          recordChatActivity('model_load', '모델 로딩 중...', true);
           return true;
         }
         if (type === 'model_load.progress') {
           const pct = typeof parsed.progress === 'number' ? Math.round(parsed.progress * 100) : null;
           aiPhaseTitle = pct !== null ? `모델 로딩 중 (${pct}%)` : '모델 로딩 중';
           aiPhaseDetail = '모델을 메모리에 불러오는 중';
+          recordChatActivity('model_load', `${aiPhaseTitle}...`, true);
           return true;
         }
         if (type === 'model_load.end') {
           aiPhaseTitle = '모델 로드 완료';
           aiPhaseDetail = '프롬프트 처리 중';
+          recordChatActivity('model_load', '프롬프트 처리 중...', true);
           return true;
         }
         if (type === 'prompt_processing.progress') {
           const pct = typeof parsed.progress === 'number' ? Math.round(parsed.progress * 100) : null;
           aiPhaseTitle = pct !== null ? `프롬프트 처리 중 (${pct}%)` : '프롬프트 처리 중';
           aiPhaseDetail = '';
+          recordChatActivity('prompt', `${aiPhaseTitle}...`, true);
           return true;
         }
         if (type === 'skill.applied') {
@@ -3208,12 +3382,14 @@ import { LocalAgreement } from './local-agreement.mjs';
             : [];
           aiPhaseTitle = '스킬 적용됨';
           aiPhaseDetail = names.join(', ');
+          recordChatActivity('skill', names.length ? `Skill: ${names.join(', ')}...` : 'Skill...', true);
           return true;
         }
         if (type === 'reasoning.start') {
           if (!aiReasoningStartMs) aiReasoningStartMs = Date.now();
           aiPhaseTitle = '생각 중';
           aiPhaseDetail = '';
+          recordChatActivity('reasoning', '생각 중...', true);
           return true;
         }
         if (type === 'reasoning.delta') {
@@ -3225,6 +3401,7 @@ import { LocalAgreement } from './local-agreement.mjs';
           aiPhaseTitle = sec > 0 ? `생각 중 (${sec}초)` : '생각 중';
           aiPhaseDetail = '';
           aiReasoningPreview = rawReasoning;
+          recordChatActivity('reasoning', '생각 중...', true);
           return true;
         }
         if (type === 'reasoning.end') {
@@ -3233,6 +3410,7 @@ import { LocalAgreement } from './local-agreement.mjs';
           aiPhaseTitle = sec > 0 ? `${sec}초 동안 생각함` : '생각 완료';
           aiPhaseDetail = '답변 작성 중';
           aiReasoningPreview = '';
+          recordChatActivity('reasoning', '답변 작성 중...', true);
           return true;
         }
         if (type.startsWith('tool_call.')) {
@@ -3240,23 +3418,32 @@ import { LocalAgreement } from './local-agreement.mjs';
           aiPhaseTitle = toolInfo.title;
           aiPhaseDetail = toolInfo.detail;
           aiReasoningPreview = '';
+          const rawTool = parsed.tool_name || parsed.tool || '';
+          if (type === 'tool_call.success' || type === 'tool_call.failure') {
+            recordChatActivity('tool', '답변 정리 중...', true);
+          } else {
+            recordChatActivity('tool', `${formatChatToolLabel(rawTool)}...`, true);
+          }
           return true;
         }
         if (type === 'generation.phase') {
           if (parsed.phase === 'thinking') {
             aiPhaseTitle = '생각 중';
+            recordChatActivity('phase', '생각 중...', true);
             return true;
           }
           if (parsed.phase === 'tool_call' && parsed.tool) {
             const toolInfo = formatToolStatusText({ ...parsed, type: 'tool_call.start' });
             aiPhaseTitle = toolInfo.title;
             aiPhaseDetail = toolInfo.detail;
+            recordChatActivity('tool', `${formatChatToolLabel(parsed.tool)}...`, true);
             return true;
           }
           if (parsed.phase === 'answering') {
             aiPhaseTitle = '답변 작성 중';
             aiPhaseDetail = '';
             aiReasoningPreview = '';
+            recordChatActivity('phase', '답변 작성 중...', true);
             return true;
           }
         }
@@ -3420,8 +3607,13 @@ import { LocalAgreement } from './local-agreement.mjs';
       }
       if(options.chatSession && requestChatScope===chatScope()){
         chatMemory.remember(requestChatScope,prompt,answerText);
-        answerAutoCloseEligible=true;startHintLifetime();
-        els.hintStatus.textContent='직접 질문 답변 완료 · 계속 듣는 중';
+        if(chatTurnId){
+          aiChatHistory.finishTurn(chatTurnId);
+          els.hintStatus.textContent='AI 채팅 응답 완료';
+        }else{
+          answerAutoCloseEligible=true;startHintLifetime();
+          els.hintStatus.textContent='직접 질문 답변 완료 · 계속 듣는 중';
+        }
       }
 
       // TTS Playback if enabled
@@ -3447,6 +3639,10 @@ import { LocalAgreement } from './local-agreement.mjs';
         els.chatOutput.textContent=translationPhoneText(translationDisplay);renderLiveHUD();return;
       }
       console.error('Chat error:', err);
+      if(activeMode==='chat' && options.chatTurnId){
+        aiChatHistory.finishTurn(options.chatTurnId,{error:failure});
+        renderLiveHUD();
+      }
       els.hintStatus.textContent=`AI 채팅 중단 · ${failure}`;
       if(!receivedVisibleAnswer){clearHintStack();hintLifetime.clear();answerAutoCloseEligible=false;answerTitle='AI 오류';answerVoicePrompt=options.wakeToken!==undefined?prompt:'';answerText=`AI 오류: ${failure}`;}
       els.chatOutput.textContent=receivedVisibleAnswer?`${answerText}\n\n응답 중단: ${failure}`:answerText;renderLiveHUD();
@@ -3716,9 +3912,18 @@ import { LocalAgreement } from './local-agreement.mjs';
       if(pendingAI.length>=8){els.chatOutput.textContent='대기 중인 질문이 많습니다. 답변 후 다시 보내주세요.';return;}
       els.chatInput.value='';
       if(processingAI)els.chatOutput.textContent='질문을 대기열에 추가했습니다.';
-      const chatSession=normalizeGlassesMode(config.glassesMode)==='ai';
+      const mode=normalizeGlassesMode(config.glassesMode);
+      const chatSession=mode==='ai' || mode==='chat';
+      let chatTurnId='';
       if(chatSession){pendingTrigger=false;tapQuestionAfterSequence=null;submittedVoiceSegment='';hintGate.reset();if(activeAIJob?.hint){activeAIJob.cancelReason='chat_priority';aiAbortController?.abort();}}
-      enqueueAI(newID(),prompt,'',config.glassesMode,config.translateTargetLang,chatSession?{directQuestion:true,chatSession:true,chatEpoch,forceSearch:directQuestionIntent(prompt).search}:{});
+      if(mode==='chat'){
+        chatTurnId=newID();
+        resetChatPendingSpeech();
+        aiChatHistory.startTurn(chatTurnId,prompt);
+        els.chatQuestion.textContent=prompt;
+        renderLiveHUD();
+      }
+      enqueueAI(newID(),prompt,'',mode,config.translateTargetLang,chatSession?{directQuestion:true,chatSession:true,chatTurnId,chatEpoch,forceSearch:directQuestionIntent(prompt).search}:{});
     });
     const viewport=window.visualViewport;
     if(viewport) {
@@ -3744,6 +3949,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     if (els.btnSaveSettings) els.btnSaveSettings.addEventListener('click', saveSettings);
     if (els.voiceBtn) els.voiceBtn.addEventListener('click', toggleVoiceRecording);
     if (els.modeBtnAi) els.modeBtnAi.addEventListener('click', () => setGlassesMode('ai', true));
+    if (els.modeBtnChat) els.modeBtnChat.addEventListener('click', () => setGlassesMode('chat', true));
     if (els.modeBtnTranslate) els.modeBtnTranslate.addEventListener('click', () => setGlassesMode('translate', true));
     if (els.glassesMode) {
       els.glassesMode.addEventListener('change', () => {
