@@ -38,35 +38,30 @@ function normalizeReasoningSegment(value = '') {
 }
 
 function detectRepeatedReasoningSection(text) {
-    const seen = new Map();
-    const addCandidate = (candidate) => {
-        const segment = normalizeReasoningSegment(candidate);
-        if (countRunes(segment) < 36) return null;
-        const key = segment.toLocaleLowerCase();
-        const nextCount = (seen.get(key) || 0) + 1;
-        seen.set(key, nextCount);
-        if (nextCount >= 4) {
-            return {
-                snippet: segment.slice(0, 160),
-                source: 'repeated-section'
-            };
+    const checkList = (items) => {
+        const seen = new Map();
+        for (const candidate of items) {
+            const segment = normalizeReasoningSegment(candidate);
+            if (countRunes(segment) < 36) continue;
+            const key = segment.toLocaleLowerCase();
+            const nextCount = (seen.get(key) || 0) + 1;
+            seen.set(key, nextCount);
+            if (nextCount >= 4) {
+                return {
+                    snippet: segment.slice(0, 160),
+                    source: 'repeated-section'
+                };
+            }
         }
         return null;
     };
 
-    for (const line of String(text || '').split(/\n+/)) {
-        const match = addCandidate(line);
-        if (match) return match;
-    }
+    const lineMatch = checkList(String(text || '').split(/\n+/));
+    if (lineMatch) return lineMatch;
 
     const normalized = normalizeReasoningSegment(text);
     const sentences = normalized.match(/[^.!?。！？]+[.!?。！？]+/g) || [];
-    for (const sentence of sentences) {
-        const match = addCandidate(sentence);
-        if (match) return match;
-    }
-
-    return null;
+    return checkList(sentences);
 }
 
 function detectReasoningLoop(text) {

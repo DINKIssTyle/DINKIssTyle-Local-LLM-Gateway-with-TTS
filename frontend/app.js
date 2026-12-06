@@ -610,7 +610,8 @@ async function throwIfReasoningRunawayRepetition(ctx) {
     if (!reasoningLoop) return;
 
     ctx.loopDetected = true;
-    const repetitionError = new Error(config.llmMode === 'stateful' && !ctx.options.repeatRecoveryApplied ? t('warning.repeatRetrying') : t('warning.repeatStopped'));
+    const canRetryRepetition = config.llmMode !== 'anthropic' && !ctx.options.repeatRecoveryApplied;
+    const repetitionError = new Error(canRetryRepetition ? t('warning.repeatRetrying') : t('warning.repeatStopped'));
     repetitionError.code = 'LMSTUDIO_RUNAWAY_REPETITION';
     repetitionError.phase = 'reasoning';
     repetitionError.snippet = reasoningLoop.snippet;
@@ -6820,6 +6821,16 @@ function buildChatPayload({ text, currentImage, temperatureOverride = null, repe
     if (resolvedTemperature !== null) {
         payload.temperature = resolvedTemperature;
     }
+    if (repeatPenaltyOverride !== null
+        && repeatPenaltyOverride !== undefined
+        && Number.isFinite(Number(repeatPenaltyOverride))
+        && Number(repeatPenaltyOverride) > 0
+        && config.llmMode !== 'anthropic') {
+        payload.presence_penalty = 0.6;
+        if (resolvedTemperature === null) {
+            payload.temperature = 0.75;
+        }
+    }
 
     const reasoningEffort = normalizeStandardReasoningEffort(reasoningSelection);
     if (reasoningEffort) {
@@ -6984,7 +6995,7 @@ async function sendMessage(options = {}) {
                 break;
             } catch (e) {
                 if (e?.code === 'LMSTUDIO_RUNAWAY_REPETITION'
-                    && config.llmMode === 'stateful'
+                    && config.llmMode !== 'anthropic'
                     && !repeatRecoveryApplied) {
                     retryOverrides = buildRepeatRecoveryOverrides();
                     repeatRecoveryApplied = true;
@@ -7039,7 +7050,9 @@ async function sendMessage(options = {}) {
             const errCard = window.DKSTCards?.createErrorRecoveryCard?.({
                 title: t('error.card.title'),
                 message: e.message || t('error.card.message'),
-                details: e.stack || e.message || '',
+                details: e?.code === 'LMSTUDIO_RUNAWAY_REPETITION'
+                    ? (e.snippet ? `Repeated snippet: ${e.snippet}` : (e.message || ''))
+                    : (e.stack || e.message || ''),
                 t,
                 onRetry: () => regenerateAssistantTurn(msgEl?.querySelector('.regenerate-btn') || msgEl),
                 onDismiss: (cardEl) => cardEl.remove()
@@ -7118,35 +7131,30 @@ function normalizeReasoningLoopSegment(value = '') {
 }
 
 function detectRepeatedReasoningSection(text = '') {
-    const seen = new Map();
-    const addCandidate = (candidate) => {
-        const segment = normalizeReasoningLoopSegment(candidate);
-        if (countReasoningRunes(segment) < 36) return null;
-        const key = segment.toLocaleLowerCase();
-        const nextCount = (seen.get(key) || 0) + 1;
-        seen.set(key, nextCount);
-        if (nextCount >= 4) {
-            return {
-                snippet: segment.slice(0, 160),
-                source: 'repeated-section'
-            };
+    const checkList = (items) => {
+        const seen = new Map();
+        for (const candidate of items) {
+            const segment = normalizeReasoningLoopSegment(candidate);
+            if (countReasoningRunes(segment) < 36) continue;
+            const key = segment.toLocaleLowerCase();
+            const nextCount = (seen.get(key) || 0) + 1;
+            seen.set(key, nextCount);
+            if (nextCount >= 4) {
+                return {
+                    snippet: segment.slice(0, 160),
+                    source: 'repeated-section'
+                };
+            }
         }
         return null;
     };
 
-    for (const line of String(text || '').split(/\n+/)) {
-        const match = addCandidate(line);
-        if (match) return match;
-    }
+    const lineMatch = checkList(String(text || '').split(/\n+/));
+    if (lineMatch) return lineMatch;
 
     const normalized = normalizeReasoningLoopSegment(text);
     const sentences = normalized.match(/[^.!?。！？]+[.!?。！？]+/g) || [];
-    for (const sentence of sentences) {
-        const match = addCandidate(sentence);
-        if (match) return match;
-    }
-
-    return null;
+    return checkList(sentences);
 }
 
 function detectRunawayRepetition(text = '') {
@@ -10082,4 +10090,224 @@ async function regenerateAssistantTurn(btnOrEl) {
     updateInlineComposerActionVisibility();
     await sendMessage();
 }
+
+/* Chat Export Modal Controller */
+const chatExportState = {
+    format: 'markdown',
+    theme: 'current',
+    scale: 2,
+    busy: false
+};
+
+function getExportDisplayModelName() {
+    const headerModelName = document.getElementById('header-model-name')?.textContent?.trim();
+    if (headerModelName && headerModelName !== 'Loading...' && headerModelName !== 'No Model Set') {
+        return headerModelName;
+    }
+    return String(config?.model || '').trim() || 'DKST LLM Chat';
+}
+
+function updateExportModalUI() {
+    const isImage = chatExportState.format !== 'markdown';
+    document.querySelectorAll('[data-export-format]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.exportFormat === chatExportState.format);
+    });
+    document.querySelectorAll('[data-export-theme]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.exportTheme === chatExportState.theme);
+    });
+    document.querySelectorAll('[data-export-scale]').forEach((btn) => {
+        btn.classList.toggle('is-active', Number(btn.dataset.exportScale) === chatExportState.scale);
+    });
+
+    const imageOptionsEl = document.getElementById('export-image-options');
+    if (imageOptionsEl) imageOptionsEl.hidden = !isImage;
+
+    const reasoningRowEl = document.getElementById('export-reasoning-option-row');
+    if (reasoningRowEl) reasoningRowEl.hidden = isImage;
+
+    const summaryEl = document.getElementById('export-chat-summary');
+    if (summaryEl && window.DKSTChatExport) {
+        const exportable = window.DKSTChatExport.filterExportableMessages(AppState.chat.messages);
+        const turns = exportable.filter((m) => m.role === 'user').length;
+        summaryEl.textContent = t('export.summary')
+            .replace('{messages}', String(exportable.length))
+            .replace('{turns}', String(turns));
+    }
+
+    const downloadBtn = document.getElementById('export-download-btn');
+    const copyBtn = document.getElementById('export-copy-btn');
+    if (downloadBtn) downloadBtn.disabled = chatExportState.busy;
+    if (copyBtn) copyBtn.disabled = chatExportState.busy;
+}
+
+function openExportModal() {
+    const exporter = window.DKSTChatExport;
+    if (!exporter) return;
+    const exportable = exporter.filterExportableMessages(AppState.chat.messages);
+    if (exportable.length === 0) {
+        showToast(t('export.empty'), true);
+        return;
+    }
+    triggerHaptic('light');
+    updateExportModalUI();
+    document.getElementById('export-chat-modal')?.classList.add('active');
+}
+
+function closeExportModal() {
+    if (chatExportState.busy) return;
+    document.getElementById('export-chat-modal')?.classList.remove('active');
+}
+
+function selectExportFormat(format) {
+    chatExportState.format = window.DKSTChatExport?.normalizeExportFormat(format) || 'markdown';
+    updateExportModalUI();
+}
+
+function setExportImageTheme(theme) {
+    chatExportState.theme = ['current', 'light', 'dark'].includes(theme) ? theme : 'current';
+    updateExportModalUI();
+}
+
+function setExportImageScale(scale) {
+    chatExportState.scale = Number(scale) === 1 ? 1 : 2;
+    updateExportModalUI();
+}
+
+function setExportBusy(isBusy) {
+    chatExportState.busy = Boolean(isBusy);
+    const downloadBtn = document.getElementById('export-download-btn');
+    const labelSpan = downloadBtn?.querySelector('span[data-i18n]');
+    if (labelSpan) {
+        labelSpan.textContent = isBusy ? t('export.working') : t('export.download');
+    }
+    updateExportModalUI();
+}
+
+async function runChatExport() {
+    const exporter = window.DKSTChatExport;
+    if (!exporter || chatExportState.busy) return;
+    const exportable = exporter.filterExportableMessages(AppState.chat.messages);
+    if (exportable.length === 0) {
+        showToast(t('export.empty'), true);
+        return;
+    }
+
+    const includeHeader = Boolean(document.getElementById('export-include-header')?.checked);
+    const includeReasoning = Boolean(document.getElementById('export-include-reasoning')?.checked);
+    const modelName = getExportDisplayModelName();
+    const exportedAt = new Date();
+
+    setExportBusy(true);
+    try {
+        if (chatExportState.format === 'markdown') {
+            const md = exporter.serializeChatToMarkdown(exportable, {
+                includeHeader,
+                includeReasoning,
+                modelName,
+                language: config?.language || 'ko',
+                exportedAt
+            });
+            const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+            exporter.triggerBlobDownload(blob, exporter.buildExportFilename('markdown', 0, 1, exportedAt));
+            showToast(t('export.success'));
+            setExportBusy(false);
+            closeExportModal();
+            return;
+        }
+
+        const pages = await exporter.renderChatToImageBlobs({
+            chatMessagesEl: chatMessages,
+            messages: exportable,
+            format: chatExportState.format,
+            theme: chatExportState.theme,
+            scale: chatExportState.scale,
+            includeHeader,
+            modelName,
+            exportedAt
+        });
+        for (let i = 0; i < pages.length; i++) {
+            exporter.triggerBlobDownload(pages[i].blob, pages[i].filename);
+            if (i < pages.length - 1) {
+                await new Promise((r) => setTimeout(r, 250));
+            }
+        }
+        showToast(pages.length > 1
+            ? t('export.successSplit').replace('{count}', String(pages.length))
+            : t('export.success'));
+        setExportBusy(false);
+        closeExportModal();
+    } catch (error) {
+        console.error('[Export] Failed:', error);
+        showToast(t('export.failed').replace('{error}', String(error?.message || error)), true);
+        setExportBusy(false);
+    }
+}
+
+async function copyChatExport() {
+    const exporter = window.DKSTChatExport;
+    if (!exporter || chatExportState.busy) return;
+    const exportable = exporter.filterExportableMessages(AppState.chat.messages);
+    if (exportable.length === 0) {
+        showToast(t('export.empty'), true);
+        return;
+    }
+
+    const includeHeader = Boolean(document.getElementById('export-include-header')?.checked);
+    const includeReasoning = Boolean(document.getElementById('export-include-reasoning')?.checked);
+    const modelName = getExportDisplayModelName();
+    const exportedAt = new Date();
+
+    setExportBusy(true);
+    try {
+        if (chatExportState.format === 'markdown') {
+            const md = exporter.serializeChatToMarkdown(exportable, {
+                includeHeader,
+                includeReasoning,
+                modelName,
+                language: config?.language || 'ko',
+                exportedAt
+            });
+            await exporter.copyTextToClipboard(md);
+            showToast(t('export.copied'));
+            setExportBusy(false);
+            closeExportModal();
+            return;
+        }
+
+        const pages = await exporter.renderChatToImageBlobs({
+            chatMessagesEl: chatMessages,
+            messages: exportable,
+            format: chatExportState.format,
+            theme: chatExportState.theme,
+            scale: chatExportState.scale,
+            includeHeader,
+            modelName,
+            exportedAt
+        });
+        if (!pages.length) throw new Error('No image generated');
+        const copied = await exporter.copyImageBlobToClipboard(pages[0].blob);
+        if (!copied) {
+            showToast(t('export.copyUnsupported'), true);
+            setExportBusy(false);
+            return;
+        }
+        showToast(t('export.copied'));
+        setExportBusy(false);
+        closeExportModal();
+    } catch (error) {
+        console.error('[Export] Copy failed:', error);
+        showToast(t('export.failed').replace('{error}', String(error?.message || error)), true);
+        setExportBusy(false);
+    }
+}
+
+document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+        const modal = document.getElementById('export-chat-modal');
+        if (modal && modal.classList.contains('active')) {
+            closeExportModal();
+        }
+    }
+});
+
 
