@@ -30,7 +30,15 @@ func runLocalJevDecision(query string, criteria map[string]string, instructions 
 		return jevReply{}, false
 	}
 	cfg := currentEmbeddingModelConfig()
-	if !cfg.Enabled || !cfg.UseJevDecisions || cfg.ModelID != jevModelID {
+	if !cfg.UseJevDecisions {
+		return jevReply{}, false
+	}
+	if isONNXRerankerInstalled() {
+		if reply, ok := onnxReranker.Choose(query, criteria, instructions); ok {
+			return reply, true
+		}
+	}
+	if !cfg.Enabled || cfg.ModelID != jevModelID {
 		return jevReply{}, false
 	}
 	rt := getEmbeddingRuntime()

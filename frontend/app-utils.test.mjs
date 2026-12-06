@@ -4,7 +4,7 @@ import test from 'node:test';
 globalThis.window = globalThis;
 await import('./app-utils.js');
 
-const { normalizeMarkdownForRender, selectRetrievalConversationContext } = globalThis.DKSTAppUtils;
+const { normalizeMarkdownForRender, selectRetrievalConversationContext, upsertChatMessageInArray } = globalThis.DKSTAppUtils;
 
 test('repairs punctuation-wrapped strong emphasis next to a Korean particle', () => {
     const source = "- **모델 공개**: **'Qwen3.8-Max'**를 공개했습니다.";
@@ -125,4 +125,44 @@ test('preserves inline HTML tags without splitting > into blockquotes across rep
     assert.match(rendered, /<strong>다만, 검색 결과는 매우 일반적이어서\.\.\.<\/strong>/);
     assert.doesNotMatch(rendered, /&lt;\/?strong/);
     assert.doesNotMatch(rendered, /<blockquote/i);
+});
+
+test('upsertChatMessageInArray keeps aborted user-only turns in place instead of teleporting them to the tail', () => {
+    const messages = [
+        { role: 'user', content: 'qwen 4 35b a3b 에 tts, stt 이런 기능도 있는지 확인해줘', turnId: 'turn-11' },
+        { role: 'user', content: 'qwen 4 를 물어본건데~', turnId: 'turn-12' },
+        { role: 'assistant', content: 'Qwen4-35B-A3B 자체에는 TTS/STT가 없어요.', turnId: 'turn-12' },
+        { role: 'user', content: '뉴욕에 최초로 사람들이 정착하기 시작한게 언제야?', turnId: 'turn-16' }
+    ];
+
+    // Simulate syncSnapshotUserMessages re-upserting all snapshot user turns in order.
+    upsertChatMessageInArray(messages, { role: 'user', content: 'qwen 4 35b a3b 에 tts, stt 이런 기능도 있는지 확인해줘', turnId: 'turn-11' }, { beforeTurnIds: ['turn-12', 'turn-16'] });
+    upsertChatMessageInArray(messages, { role: 'user', content: 'qwen 4 를 물어본건데~', turnId: 'turn-12' }, { beforeTurnIds: ['turn-16'] });
+    upsertChatMessageInArray(messages, { role: 'user', content: '뉴욕에 최초로 사람들이 정착하기 시작한게 언제야?', turnId: 'turn-16' }, { beforeTurnIds: [] });
+
+    assert.deepEqual(
+        messages.map((m) => `${m.turnId}:${m.role}`),
+        ['turn-11:user', 'turn-12:user', 'turn-12:assistant', 'turn-16:user']
+    );
+
+    // Next turn must see turn-12 (completed), never the aborted turn-11.
+    const selected = selectRetrievalConversationContext(messages);
+    assert.deepEqual(
+        selected.map((m) => `${m.turnId}:${m.role}`),
+        ['turn-12:user', 'turn-12:assistant', 'turn-16:user']
+    );
+});
+
+test('upsertChatMessageInArray inserts newly synced aborted user turn before subsequent turns via beforeTurnIds', () => {
+    const messages = [
+        { role: 'user', content: '왜 이름이 뉴욕이 되었어?', turnId: 'turn-19' },
+        { role: 'assistant', content: '요크 공작의 이름에서 유래했습니다.', turnId: 'turn-19' }
+    ];
+
+    upsertChatMessageInArray(messages, { role: 'user', content: 'qwen 이야기는 이제 주제에서 벗어났어 잊어', turnId: 'turn-18' }, { beforeTurnIds: ['turn-19'] });
+
+    assert.deepEqual(
+        messages.map((m) => `${m.turnId}:${m.role}`),
+        ['turn-18:user', 'turn-19:user', 'turn-19:assistant']
+    );
 });

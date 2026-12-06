@@ -27,7 +27,17 @@ const jevModelURL = "https://huggingface.co/litert-community/embeddinggemma-2-te
 const jevEmbeddingBackend = "mediapipe-256-v2"
 
 func installJevChoiceProvider(rt *embeddingRuntime, enabled bool) {
-	if !enabled || rt == nil || rt.modelID != jevModelID {
+	if !enabled {
+		mcp.SetMemoryChoiceProvider(nil)
+		return
+	}
+	if isONNXRerankerInstalled() {
+		mcp.SetMemoryChoiceProvider(func(query string, criteria map[string]string) (string, map[string]float64, error) {
+			return onnxReranker.ChooseWithScores(query, criteria)
+		})
+		return
+	}
+	if rt == nil || rt.modelID != jevModelID {
 		mcp.SetMemoryChoiceProvider(nil)
 		return
 	}

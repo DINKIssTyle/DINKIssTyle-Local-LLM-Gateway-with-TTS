@@ -36,9 +36,9 @@ func workflowToolDomain(name string) string {
 		return "drive"
 	case "search_web", "search_web_multi", "read_web_page", "read_buffered_source", "naver_search", "namu_wiki":
 		return "web"
-	case "search_memory", "read_memory", "read_memory_context":
+	case "search_memory", "read_memory", "read_memory_context", "read_user_document":
 		return "memory"
-	case "execute_command":
+	case "execute_command", "attach_image":
 		return "system"
 	default:
 		if strings.Contains(name, "transcript") {
@@ -65,22 +65,27 @@ var workflowDomainCues = map[string][]string{
 	"gmail":      {"이메일", "메일", "지메일", "gmail", "inbox", "받은편지", "받은 편지", "email"},
 	"calendar":   {"캘린더", "달력", "일정", "스케줄", "빈 시간", "비어 있는 시간", "calendar", "schedule", "free time"},
 	"drive":      {"드라이브", "구글 문서", "스프레드시트", "google drive", "gdrive", "google docs", "spreadsheet"},
-	"web":        {"배송", "택배", "트래킹", "송장", "운송장", "추적", "ups", "fedex", "usps", "dhl", "웹사이트", "사이트에서", "홈페이지", "주가", "환율", "운항", "항공편", "실시간", "웹 검색", "웹에서", "인터넷에서", "나무위키", "namuwiki", "위키", "wikipedia", "네이버", "naver", "track", "tracking", "delivery", "shipment", "package", "website", "flight status", "look up", "lookup"},
+	"web":        {"배송", "택배", "트래킹", "송장", "운송장", "추적", "ups", "fedex", "usps", "dhl", "웹사이트", "사이트에서", "홈페이지", "주가", "환율", "운항", "항공편", "항공권", "호텔", "여행", "실시간", "웹 검색", "웹에서", "인터넷에서", "나무위키", "namuwiki", "위키", "wikipedia", "네이버", "naver", "뉴스", "기사", "시세", "가격", "실적", "매출", "성장률", "스펙", "트렌드", "리뷰", "날씨", "기온", "예보", "track", "tracking", "delivery", "shipment", "package", "website", "flight status", "flight", "hotel", "travel", "news", "price", "revenue", "earnings", "spec", "weather", "forecast", "look up", "lookup"},
 	"memory":     {"기억", "메모리", "선호", "지난번에 말한", "예전에 말한", "저장해둔", "저장해 둔", "memory", "preference"},
 	"transcript": {"녹취", "회의록", "전사", "transcript", "recording"},
-	"system":     {"터미널", "명령어", "쉘", "파이썬", "python", "command", "shell", "script"},
+	"system":     {"터미널", "명령어", "쉘", "파이썬", "python", "command", "shell", "script", "차트", "그래프", "다이어그램", "플롯", "시각화", "코드", "파일", "로그", "폴더", "디렉토리", "통계", "chart", "graph", "plot", "diagram"},
 }
 
 var workflowChainConnectors = []string{
 	"확인해서", "확인하고", "확인한 뒤", "확인한 다음", "찾아서", "찾고", "찾은 뒤", "찾은 다음",
-	"검색해서", "검색하고", "검색한 뒤", "검색한 다음",
-	"읽어서", "읽고", "뽑아서", "추출해서", "조회해서", "조회하고", "비교해서", "참고해서", "바탕으로",
-	"and then", "and check", "and look up", "and lookup", "and track", "and compare", "and verify", "then check", "then look up", "then track",
+	"검색해서", "검색하고", "검색한 뒤", "검색한 다음", "조사해서", "조사하고", "분석해서", "분석하고",
+	"읽어서", "읽고", "뽑아서", "추출해서", "조회해서", "조회하고", "비교해서", "비교하고", "계산해서", "계산하고",
+	"참고해서", "바탕으로", "기반으로", "토대로", "그 다음", "그런 다음", "이후에", "다음에",
+	"and then", "and check", "and look up", "and lookup", "and track", "and compare", "and verify",
+	"and analyze", "and calculate", "then check", "then look up", "then track", "then analyze",
+	"then compare", "then summarize", "then calculate", "based on", "after that",
 }
 
 var workflowActionCues = []string{
-	"조회", "검색", "비교", "계산", "대조", "추적",
+	"조회", "검색", "비교", "계산", "대조", "추적", "조사", "분석", "검증",
+	"예산", "차트", "그래프", "시각화", "표로", "비교표", "계획", "전략", "리포트", "보고서",
 	"search", "track", "compare", "calculate", "verify", "look up", "lookup",
+	"analyze", "analysis", "research", "budget", "chart", "graph", "visualize", "table", "report",
 }
 
 var workflowBatchCues = []string{
@@ -89,8 +94,12 @@ var workflowBatchCues = []string{
 }
 
 var workflowBatchExtraIntentCues = []string{
-	"확인", "정리", "요약", "찾아", "알려",
-	"check", "find", "summarize", "list",
+	"확인", "정리", "요약", "찾아", "알려", "비교", "분석",
+	"check", "find", "summarize", "list", "compare", "analyze",
+}
+
+var workflowComparisonCues = []string{
+	"비교", "대조", "장단점", "차이점", "vs", "versus", "compare", "comparison", "pros and cons",
 }
 
 func hasMultiEntityBatchStructure(trimmed, lower string) bool {
@@ -109,12 +118,63 @@ func hasMultiEntityBatchStructure(trimmed, lower string) bool {
 		}
 		hasList = listLines >= 2
 	}
-	if !hasList {
+	if hasList {
+		for _, group := range [][]string{workflowBatchCues, workflowActionCues, workflowBatchExtraIntentCues} {
+			for _, cue := range group {
+				if strings.Contains(lower, cue) {
+					return true
+				}
+			}
+		}
 		return false
 	}
-	for _, group := range [][]string{workflowBatchCues, workflowActionCues, workflowBatchExtraIntentCues} {
-		for _, cue := range group {
-			if strings.Contains(lower, cue) {
+	// Explicit per-item iteration cue combined with a lookup/analysis intent
+	// (e.g. "오늘 주요 뉴스 3개 찾아서 각각 요약하고 분석해줘").
+	hasBatchCue := false
+	for _, cue := range workflowBatchCues {
+		if strings.Contains(lower, cue) {
+			hasBatchCue = true
+			break
+		}
+	}
+	if hasBatchCue {
+		for _, group := range [][]string{workflowActionCues, workflowBatchExtraIntentCues} {
+			for _, cue := range group {
+				if strings.Contains(lower, cue) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func hasComparisonWorkflowCue(lower string) bool {
+	hasCompare := false
+	for _, cue := range workflowComparisonCues {
+		if strings.Contains(lower, cue) {
+			hasCompare = true
+			break
+		}
+	}
+	if !hasCompare {
+		return false
+	}
+	// Require an additional research/synthesis/table/connector signal so bare
+	// conceptual questions like "A와 B 차이 알려줘" stay on fast single-turn chat.
+	for _, conn := range workflowChainConnectors {
+		if strings.Contains(lower, conn) {
+			return true
+		}
+	}
+	extraHits := 0
+	for _, cue := range workflowActionCues {
+		if cue == "비교" || cue == "대조" || cue == "compare" {
+			continue
+		}
+		if strings.Contains(lower, cue) {
+			extraHits++
+			if extraHits >= 1 {
 				return true
 			}
 		}
@@ -122,10 +182,37 @@ func hasMultiEntityBatchStructure(trimmed, lower string) bool {
 	return false
 }
 
+func workflowEvidenceMatchesQuestion(question, evidence string) bool {
+	if evidenceInQuestion(question, evidence) {
+		return true
+	}
+	normQ := strings.ToLower(strings.Join(strings.Fields(question), " "))
+	normE := strings.ToLower(normalizeEvidence(evidence))
+	if normE == "" {
+		return false
+	}
+	tokens := strings.FieldsFunc(normE, func(r rune) bool {
+		return r == ' ' || r == ',' || r == '.' || r == '!' || r == '?' || r == '/' || r == '(' || r == ')' || r == ':' || r == ';'
+	})
+	checked := 0
+	matched := 0
+	for _, tok := range tokens {
+		if len([]rune(tok)) < 2 {
+			continue
+		}
+		checked++
+		if strings.Contains(normQ, tok) {
+			matched++
+		}
+	}
+	return checked > 0 && matched*2 >= checked
+}
+
 // workflowInputCandidate is a lightweight, high-recall cheap-exit pre-filter that
-// skips trivial single-shot queries (0ms extra LLM latency) while letting both
-// cross-domain chains and structural multi-entity batch requests reach the LLM
-// intent router (routeWorkflowIntent) for self-judgment.
+// skips trivial single-shot queries (0ms extra LLM latency) while letting
+// cross-domain chains, structural multi-entity batch requests, and multi-step
+// research/comparison/analysis requests reach the LLM intent router
+// (routeWorkflowIntent) for self-judgment.
 func workflowInputCandidate(question string, tools []promptkit.ToolDefinition) bool {
 	trimmed := strings.TrimSpace(question)
 	if len([]rune(trimmed)) < 8 || isRecentInboxRequest(trimmed) {
@@ -139,27 +226,36 @@ func workflowInputCandidate(question string, tools []promptkit.ToolDefinition) b
 	if hasMultiEntityBatchStructure(trimmed, lower) {
 		return true
 	}
-	if len(activeDomains) < 2 {
-		return false
-	}
+
 	matchedDomains := 0
+	missingExplicitDomain := false
 	for domain, cues := range workflowDomainCues {
-		if !activeDomains[domain] {
-			continue
-		}
+		domainMatched := false
 		for _, cue := range cues {
 			if strings.Contains(lower, cue) {
-				matchedDomains++
+				domainMatched = true
 				break
 			}
 		}
+		if !domainMatched {
+			continue
+		}
+		if activeDomains[domain] {
+			matchedDomains++
+		} else if domain == "gmail" || domain == "calendar" || domain == "drive" || domain == "transcript" {
+			missingExplicitDomain = true
+		}
 	}
-	if matchedDomains >= 2 {
+	if len(activeDomains) >= 2 && matchedDomains >= 2 {
 		return true
 	}
-	if matchedDomains == 0 {
+	if missingExplicitDomain && len(activeDomains) < 2 {
 		return false
 	}
+	if hasComparisonWorkflowCue(lower) {
+		return true
+	}
+
 	hasConnector := false
 	for _, conn := range workflowChainConnectors {
 		if strings.Contains(lower, conn) {
@@ -197,14 +293,15 @@ func (m desktopTaskModel) routeWorkflowIntent(ctx context.Context, question, his
 		"expected_domains": map[string]any{"type": "array", "items": taskString()},
 		"reason":           taskString(),
 	})
-	prompt := `현재 요청이 다단계 도구 실행 계획이 필요한 작업이면 workflow, 그렇지 않으면 chat으로 스스로 판단해 분류한다.
+	prompt := `현재 요청이 다단계 도구 실행 계획이 필요한 복합 작업이면 workflow, 단일 응답이나 도구 1회 호출로 충분하면 chat으로 분류한다.
 규칙:
 - 단순 인사, 일반 설명, 개념 질문, 사용법, 번역, 계산 하나, 단일 대상 웹 검색, 단일 이메일 목록 확인, 단일 캘린더 조회, 단일 날씨 조회는 반드시 chat이다.
-- 다음 두 가지 중 하나에 해당하면 workflow다:
-  1) 연쇄 다단계 작업: 앞 단계의 도구 결과(예: 메일에서 찾은 트래킹 번호·항공편·일정, 녹취록에서 뽑은 항목, 메모리에서 찾은 조건)를 꺼내서 다음 도구(예: 웹 조회, 캘린더 대조, 비교 계산)로 이어서 처리해야 하는 경우.
-  2) 반복 다중 대상 조회 작업: 여러 대상(예: 3개 이상의 인물·항목·기업·장소 등)을 각각/한 명씩 개별 도구 호출로 조회·확인한 뒤 종합하거나 정리·비교해야 하는 경우.
-- 사용 가능한 도구 목록을 보고 실제 도구 호출이 여러 번 필요한지 판단한다. 확실하지 않으면 chat을 선택한다.
-- workflow이면 request_evidence에 현재 요청 원문 중 다단계 또는 다중 대상 지시 부분을 그대로 복사하고, expected_domains에 필요한 도메인 이름(예: gmail, web, calendar, drive, memory, transcript, system)을 나열한다. chat이면 request_evidence는 빈 문자열, expected_domains는 빈 배열로 둔다.
+- 다음 세 가지 중 하나에 해당하면 workflow다:
+  1) 연쇄 다단계 작업: 앞 단계의 도구 결과(예: 메일에서 찾은 트래킹 번호·항공편·일정, 녹취록에서 뽑은 항목, 메모리에서 찾은 조건, 웹에서 찾은 자료)를 꺼내서 다음 도구(예: 웹 조회, 캘린더 대조, 비교 계산, 코드/차트 생성)로 이어서 처리해야 하는 경우.
+  2) 반복 다중 대상 조회 작업: 여러 대상(예: 2개 이상의 인물·항목·기업·제품·장소 등)을 각각 개별 도구 호출로 조회·확인한 뒤 비교·분석·정리해야 하는 경우.
+  3) 복합 리서치·분석·계획 작업: 여행 예산·일정 산출(항공권+호텔+날씨 등 여러 항목 조회 후 계산), 여러 뉴스/지표 조사 후 전략·표 작성, 파일/로그 분석 후 시각화 등 2회 이상의 단계적 도구 실행과 종합이 필요한 경우.
+- 사용 가능한 도구 목록을 보고 실제 도구 호출이 2회 이상 단계적으로 필요한지 판단한다.
+- workflow이면 request_evidence에 현재 요청 원문 중 복합·다단계 지시 부분을 그대로 복사하고, expected_domains에 필요한 도메인 이름(예: gmail, web, calendar, drive, memory, transcript, system)을 나열한다. chat이면 request_evidence는 빈 문자열, expected_domains는 빈 배열로 둔다.
 예시:
 - "오늘 서울 날씨 알려줘" -> chat
 - "최진실 생년월일 나무위키에서 알려줘" -> chat
@@ -212,7 +309,10 @@ func (m desktopTaskModel) routeWorkflowIntent(ctx context.Context, question, his
 - "UPS가 뭐야?" -> chat
 - "이메일을 확인해서 ups 배송을 조회 해줘" -> workflow (expected_domains: ["gmail", "web"])
 - "어제 회의 녹취록에서 언급된 일정 뽑아서 캘린더에 겹치는지 확인해줘" -> workflow (expected_domains: ["transcript", "calendar"])
-- "최진실, 이영자, 엄정화, 김희선 각각 생년월일을 한명씩 나무위키에서 검색하고 정리해줘" -> workflow (expected_domains: ["web"])` +
+- "최진실, 이영자, 엄정화, 김희선 각각 생년월일을 한명씩 나무위키에서 검색하고 정리해줘" -> workflow (expected_domains: ["web"])
+- "엔비디아랑 AMD 최근 분기 실적 비교하고 성장률 분석해서 표로 정리해줘" -> workflow (expected_domains: ["web"])
+- "도쿄 2박 3일 항공권 시세, 호텔 가격, 현지 날씨 찾아서 예산 계산해줘" -> workflow (expected_domains: ["web"])
+- "파이썬으로 로그 파일 분석해서 에러 통계 내고 차트 그려줘" -> workflow (expected_domains: ["system"])` +
 		"\nAvailable non-desktop tool domains: " + strings.Join(domains, ", ") +
 		"\nAvailable non-desktop tools: " + strings.Join(toolNames, ", ") +
 		"\nCurrent request:\n" + question +
@@ -231,7 +331,7 @@ func (m desktopTaskModel) routeWorkflowIntent(ctx context.Context, question, his
 	if route.Mode != "workflow" || len(route.ExpectedDomains) == 0 {
 		return workflowIntent{}
 	}
-	if !evidenceInQuestion(question, route.RequestEvidence) {
+	if !workflowEvidenceMatchesQuestion(question, route.RequestEvidence) {
 		workflowTrace("workflow.route_rejected", "Workflow route evidence not found in request", map[string]any{"evidence": route.RequestEvidence})
 		return workflowIntent{}
 	}

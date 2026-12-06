@@ -158,6 +158,28 @@ func compileChatSkills(userText string, compactDiscovery bool, toolLists ...[]pr
 		baseCfg.CompactRest = true
 		baseCfg.FullSkillLimit = 2
 		discovered, _ := skillkit.Discover(baseCfg)
+		if len(availableTools) > 0 {
+			availSet := make(map[string]bool, len(availableTools))
+			for _, name := range availableTools {
+				if trimmed := strings.TrimSpace(name); trimmed != "" {
+					availSet[trimmed] = true
+				}
+			}
+			filteredDiscovered := make([]skillkit.Skill, 0, len(discovered))
+			for _, s := range discovered {
+				ok := true
+				for _, req := range s.RequiresTools {
+					if trimmed := strings.TrimSpace(req); trimmed != "" && !availSet[trimmed] {
+						ok = false
+						break
+					}
+				}
+				if ok {
+					filteredDiscovered = append(filteredDiscovered, s)
+				}
+			}
+			discovered = filteredDiscovered
+		}
 		narrowing := scoreChatSkillsWithJev(userText, discovered)
 		if narrowing.Evaluated {
 			baseCfg.PreferredNamespaces = narrowing.Scores

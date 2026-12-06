@@ -59,6 +59,7 @@ type App struct {
 	serverUILanguageMux sync.RWMutex
 	serverUILanguage    string
 
+	computerUseDisabled   bool
 	computerTaskPlanning  bool
 	multiStepTaskPlanning bool
 
@@ -318,9 +319,10 @@ func copyRecursive(src, dst string) error {
 // NewApp creates a new App instance
 func NewApp(assets embed.FS) *App {
 	a := &App{
-		authMgr:              NewAuthManager(GetResourcePath("users.json")),
-		assets:               assets,
-		computerTaskPlanning:  true,
+		authMgr:               NewAuthManager(GetResourcePath("users.json")),
+		assets:                assets,
+		computerUseDisabled:   true,
+		computerTaskPlanning:  false,
 		multiStepTaskPlanning: true,
 	}
 	globalApp = a

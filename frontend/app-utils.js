@@ -70,6 +70,68 @@
         global.DKSTHaptics?.trigger(type);
     }
 
+    function upsertChatMessageInArray(messages, entry, options = {}) {
+        const list = Array.isArray(messages) ? messages : [];
+        if (!entry?.role) return list;
+
+        const turnId = String(entry.turnId || '').trim();
+        let existingIndex = -1;
+        let existingEntry = null;
+        if (turnId) {
+            existingIndex = list.findIndex((item) => (
+                item?.role === entry.role
+                && String(item?.turnId || '').trim() === turnId
+            ));
+            if (existingIndex >= 0) {
+                existingEntry = list[existingIndex];
+                list.splice(existingIndex, 1);
+            }
+        }
+
+        const normalizedEntry = {
+            ...(existingEntry || {}),
+            ...entry,
+            turnId
+        };
+
+        const beforeTurnIds = Array.isArray(options?.beforeTurnIds)
+            ? options.beforeTurnIds.map((id) => String(id || '').trim()).filter(Boolean)
+            : [];
+        const findAnchorIndex = () => {
+            if (beforeTurnIds.length === 0) return -1;
+            const beforeSet = new Set(beforeTurnIds);
+            return list.findIndex((item) => beforeSet.has(String(item?.turnId || '').trim()));
+        };
+
+        let insertIndex = existingIndex >= 0 ? existingIndex : list.length;
+        if (turnId && normalizedEntry.role === 'user') {
+            const assistantIndex = list.findIndex((item) => (
+                item?.role === 'assistant'
+                && String(item?.turnId || '').trim() === turnId
+            ));
+            if (assistantIndex >= 0) {
+                insertIndex = assistantIndex;
+            } else if (existingIndex < 0) {
+                const anchorIndex = findAnchorIndex();
+                if (anchorIndex >= 0) insertIndex = anchorIndex;
+            }
+        } else if (turnId && normalizedEntry.role === 'assistant') {
+            const sameTurnIndexes = list
+                .map((item, index) => ({ item, index }))
+                .filter(({ item }) => String(item?.turnId || '').trim() === turnId)
+                .map(({ index }) => index);
+            if (sameTurnIndexes.length > 0) {
+                insertIndex = Math.max(...sameTurnIndexes) + 1;
+            } else if (existingIndex < 0) {
+                const anchorIndex = findAnchorIndex();
+                if (anchorIndex >= 0) insertIndex = anchorIndex;
+            }
+        }
+
+        list.splice(insertIndex, 0, normalizedEntry);
+        return list;
+    }
+
     function selectRetrievalConversationContext(messages) {
         const source = Array.isArray(messages) ? messages : [];
         let currentUserIndex = -1;
@@ -672,6 +734,7 @@
         renderLooseMarkdownToHtml,
         sanitizeRenderedMarkdownHtml,
         selectRetrievalConversationContext,
+        upsertChatMessageInArray,
         shouldFallbackToLooseMarkdown,
         syncHapticsPreference,
         triggerHaptic

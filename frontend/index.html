@@ -4290,8 +4290,9 @@
                     },
                     {
                         id: 'computer_use',
-                        name: currentServerLanguage === 'ko' ? '컴퓨터 제어 (macOS)' : 'Computer Use (macOS)',
-                        desc: currentServerLanguage === 'ko' ? '서버 Mac의 화면 보기, 앱 실행·전환, 마우스·키보드 조작. 화면 기록 및 손쉬운 사용 권한 필요' : 'View the server Mac, launch/switch apps, and use mouse/keyboard. Requires Screen Recording and Accessibility permissions'
+                        name: currentServerLanguage === 'ko' ? '컴퓨터 제어 (macOS · 일시 비활성화)' : 'Computer Use (macOS · Temporarily Disabled)',
+                        desc: currentServerLanguage === 'ko' ? '현재 서버에서 컴퓨터 유즈 도구와 스킬이 비활성화되어 있습니다.' : 'Computer Use tools and skill are currently disabled on the server.',
+                        forceDisabled: true
                     },
                     {
                         id: 'skill_creator',
@@ -4307,12 +4308,12 @@
 
                 const toolsContainer = document.getElementById('edit-user-tools-list');
                 toolsContainer.innerHTML = allTools.map(tool => {
-                    const isDisabled = disabledTools.includes(tool.id);
+                    const isDisabled = tool.forceDisabled || disabledTools.includes(tool.id);
                     const isChecked = !isDisabled; // Checked means ENABLED
                     return `
-                        <label style="display: flex; align-items: start; gap: 10px; cursor: pointer; padding: 4px 0;">
+                        <label style="display: flex; align-items: start; gap: 10px; cursor: ${tool.forceDisabled ? 'not-allowed' : 'pointer'}; opacity: ${tool.forceDisabled ? '0.55' : '1'}; padding: 4px 0;">
                             <input type="checkbox" class="tool-toggle" data-tool-id="${tool.id}" 
-                                   style="width: 16px; height: 16px; margin-top: 2px;" ${isChecked ? 'checked' : ''}>
+                                   style="width: 16px; height: 16px; margin-top: 2px;" ${isChecked ? 'checked' : ''} ${tool.forceDisabled ? 'disabled' : ''}>
                             <div>
                                 <div style="color: var(--text-color); font-size: 13px; font-weight: 500;">${tool.name}</div>
                                 <div style="color: var(--text-secondary); font-size: 11px;">${tool.desc}</div>

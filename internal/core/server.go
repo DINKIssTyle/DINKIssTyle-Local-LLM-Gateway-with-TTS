@@ -1572,7 +1572,7 @@ func buildRecentContextFromSnapshot(snapshot chatSessionUISnapshot, maxTurns int
 	for _, msg := range snapshot.Messages {
 		userText := cleanRecentContextText(msg.UserContent)
 		assistantText := cleanRecentContextText(msg.AssistantContent)
-		if userText == "" && assistantText == "" {
+		if userText == "" || assistantText == "" {
 			continue
 		}
 		turns = append(turns, recentContextTurn{
@@ -5694,6 +5694,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		body, _ = json.Marshal(routedBody)
 	}
 
+	if app.computerUseDisabled {
+		disabledTools = expandDisabledToolAliases(append(append([]string(nil), disabledTools...), "computer_use"))
+	}
 	toolExecCtx := toolruntime.ExecutionContext{
 		Google:                app.googleManager(),
 		Media:                 chatMedia,
@@ -5933,6 +5936,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			}
 		}
 	}
+	workflowTools := append([]promptkit.ToolDefinition(nil), promptTools...)
 
 	weatherQuestion := weatherFollowupQuestion(initialUserInputText, reqMap)
 	var skillCompilation skillkit.Compilation
@@ -6701,7 +6705,10 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			}
 		}
 	}
-	if !desktopHandled && app.multiStepTaskPlanning && enableTools && !glassesRequest && !bulkToolTestRequest && workflowInputCandidate(initialUserInputText, promptTools) {
+	if !desktopHandled && app.multiStepTaskPlanning && enableTools && !glassesRequest && !bulkToolTestRequest && !(turnGate.Evaluated && turnGate.DisableThinking) && workflowInputCandidate(initialUserInputText, workflowTools) {
+		workflowTrace("workflow.candidate_matched", "Request matched multi-step workflow candidate filter", map[string]any{
+			"tools": len(workflowTools),
+		})
 		history := []string{}
 		if messages, ok := reqMap["messages"].([]interface{}); ok {
 			for _, raw := range messages[max(0, len(messages)-8):] {
@@ -6724,7 +6731,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				procedure += "\n\nSelected skill " + skill.Namespace + ":\n" + skill.Instructions
 			}
 		}
-		workflowHandled, workflowAnswer := runWorkflowTask(chatCtx, desktopTaskModel{endpoint: endpoint, token: token, model: modelID, mode: llmMode, procedure: strings.TrimSpace(procedure)}, initialUserInputText, strings.Join(history, "\n"), promptTools, toolExecCtx, func(event string, payload map[string]interface{}) {
+		workflowHandled, workflowAnswer := runWorkflowTask(chatCtx, desktopTaskModel{endpoint: endpoint, token: token, model: modelID, mode: llmMode, procedure: strings.TrimSpace(procedure)}, initialUserInputText, strings.Join(history, "\n"), workflowTools, toolExecCtx, func(event string, payload map[string]interface{}) {
 			payload["type"] = event
 			appendChatEvent("assistant", event, payload)
 			if raw, err := json.Marshal(payload); err == nil {

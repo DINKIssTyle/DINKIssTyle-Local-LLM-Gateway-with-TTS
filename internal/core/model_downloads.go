@@ -247,6 +247,21 @@ func (a *App) getManagedModelDownloadPlan(key string) (ManagedModelStatus, []Dow
 			_, err := a.ExportEmbeddingModelManifest()
 			return err
 		}, nil
+	case onnxRerankerModelKey:
+		status := getONNXRerankerStatus()
+		installDir := getONNXRerankerInstallDir()
+		specs := []DownloadFileSpec{
+			{URL: onnxRerankerModelURL + "/resolve/main/onnx/" + onnxRerankerModelFile, DestPath: filepath.Join(installDir, onnxRerankerModelFile), Label: onnxRerankerModelFile},
+			{URL: onnxRerankerModelURL + "/resolve/main/" + onnxRerankerTokenizerFile, DestPath: filepath.Join(installDir, onnxRerankerTokenizerFile), Label: onnxRerankerTokenizerFile},
+		}
+		return status, specs, func() error {
+			if err := onnxReranker.Reload(); err != nil {
+				return fmt.Errorf("download succeeded but ONNX reranker init failed: %w", err)
+			}
+			cfg := currentEmbeddingModelConfig()
+			installJevChoiceProvider(getEmbeddingRuntime(), cfg.UseJevDecisions)
+			return nil
+		}, nil
 	case "stt:whisper-base":
 		status := getSTTModelStatusFor(defaultSTTModelID)
 		installDir := getWritableSTTAssetsDir("whisper-base")

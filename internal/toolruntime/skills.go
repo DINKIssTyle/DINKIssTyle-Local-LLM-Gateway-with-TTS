@@ -162,11 +162,24 @@ func registerSkillTools(registry *Registry) {
 	})
 }
 
+func skillDisabledByTools(s skillkit.Skill, disabled map[string]bool) bool {
+	if len(disabled) == 0 || len(s.RequiresTools) == 0 {
+		return false
+	}
+	for _, req := range s.RequiresTools {
+		if trimmed := strings.TrimSpace(req); trimmed != "" && disabled[trimmed] {
+			return true
+		}
+	}
+	return false
+}
+
 func handleListSkills(registry *Registry, execCtx ExecutionContext) (Result, error) {
 	skills, diagnostics := skillkit.Discover(skillkit.Config{
 		BuiltinDir: execCtx.BuiltinSkillsDir,
 		UserDir:    execCtx.UserSkillsDir,
 	})
+	disabled := stringSet(execCtx.DisabledTools)
 	sort.Slice(skills, func(i, j int) bool {
 		return skills[i].Namespace < skills[j].Namespace
 	})
@@ -183,6 +196,9 @@ func handleListSkills(registry *Registry, execCtx ExecutionContext) (Result, err
 	}
 	entries := make([]skillEntry, 0, len(skills))
 	for _, s := range skills {
+		if skillDisabledByTools(s, disabled) {
+			continue
+		}
 		entries = append(entries, skillEntry{
 			Namespace:     s.Namespace,
 			ID:            s.ID,
@@ -234,9 +250,13 @@ func handleReadSkill(execCtx ExecutionContext, args json.RawMessage) (Result, er
 		BuiltinDir: execCtx.BuiltinSkillsDir,
 		UserDir:    execCtx.UserSkillsDir,
 	})
+	disabled := stringSet(execCtx.DisabledTools)
 	var matched *skillkit.Skill
 	for i := range skills {
 		s := &skills[i]
+		if skillDisabledByTools(*s, disabled) {
+			continue
+		}
 		if strings.EqualFold(s.Namespace, target) {
 			matched = s
 			break

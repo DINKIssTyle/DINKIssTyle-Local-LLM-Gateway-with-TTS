@@ -221,6 +221,7 @@ func automaticMemorySubjects(input string) []string {
 			"이미지", "사진", "그림", "그려", "그려줘", "그려봐", "보내", "보내줘", "보내봐", "보낼", "보낼래",
 			"첨부", "첨부해", "첨부해줘", "채팅", "채팅창", "만들어", "만들어줘", "찾아서", "출력", "결과",
 			"파일", "링크", "도구", "설정", "메세지", "메시지", "응답", "답변", "중간", "화면", "스크린샷",
+			"실패", "실패했니", "실패했어", "성공", "성공했니", "성공했어", "안돼", "안되", "없는데",
 			"name", "names", "what", "when", "where", "your", "my", "the", "with", "please", "about", "tell", "history",
 			"search", "web", "find", "again", "retry", "check", "more", "details", "explain", "summary", "summarize", "yes", "ok", "okay",
 			"now", "just", "really", "still", "stop", "forget", "test", "thanks", "thank", "joke",

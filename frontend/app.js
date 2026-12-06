@@ -318,6 +318,7 @@ const {
     renderLooseMarkdownToHtml,
     sanitizeRenderedMarkdownHtml,
     selectRetrievalConversationContext,
+    upsertChatMessageInArray,
     shouldFallbackToLooseMarkdown
 } = appUtils;
 
@@ -2862,7 +2863,11 @@ function syncSnapshotUserMessages(session = AppState.session.currentCache) {
         if (assistantEl?.parentNode === chatMessages) {
             placeAssistantMessageForTurn(assistantEl, turnId);
         }
-        upsertChatMessageState({ role: 'user', content: userContent, turnId });
+        const beforeTurnIds = snapshotTurns
+            .slice(index + 1)
+            .map((nextTurn) => String(nextTurn?.turn_id || '').trim())
+            .filter(Boolean);
+        upsertChatMessageState({ role: 'user', content: userContent, turnId }, { beforeTurnIds });
     });
 }
 
@@ -4526,49 +4531,12 @@ function placeAssistantMessageForTurn(assistantEl, turnId = '') {
     return true;
 }
 
-function upsertChatMessageState(entry) {
+function upsertChatMessageState(entry, options = {}) {
     if (!entry?.role) return;
     if (!Array.isArray(AppState.chat.messages)) {
         AppState.chat.messages = [];
     }
-
-    const turnId = String(entry.turnId || '').trim();
-    let existingEntry = null;
-    if (turnId) {
-        const existingIndex = AppState.chat.messages.findIndex((item) => (
-            item?.role === entry.role
-            && String(item?.turnId || '').trim() === turnId
-        ));
-        if (existingIndex >= 0) {
-            existingEntry = AppState.chat.messages[existingIndex];
-            AppState.chat.messages.splice(existingIndex, 1);
-        }
-    }
-
-    const normalizedEntry = {
-        ...(existingEntry || {}),
-        ...entry,
-        turnId
-    };
-
-    let insertIndex = AppState.chat.messages.length;
-    if (turnId && normalizedEntry.role === 'user') {
-        const assistantIndex = AppState.chat.messages.findIndex((item) => (
-            item?.role === 'assistant'
-            && String(item?.turnId || '').trim() === turnId
-        ));
-        if (assistantIndex >= 0) insertIndex = assistantIndex;
-    } else if (turnId && normalizedEntry.role === 'assistant') {
-        const sameTurnIndexes = AppState.chat.messages
-            .map((item, index) => ({ item, index }))
-            .filter(({ item }) => String(item?.turnId || '').trim() === turnId)
-            .map(({ index }) => index);
-        if (sameTurnIndexes.length > 0) {
-            insertIndex = Math.max(...sameTurnIndexes) + 1;
-        }
-    }
-
-    AppState.chat.messages.splice(insertIndex, 0, normalizedEntry);
+    upsertChatMessageInArray(AppState.chat.messages, entry, options);
 }
 
 function hasAssistantSnapshotContent(assistantText = '', reasoningText = '', toolState = null) {

@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -172,6 +173,11 @@ func applyEmbeddingRuntimeConfig() error {
 	cfg := currentEmbeddingModelConfig()
 	status := getEmbeddingModelStatus(cfg)
 	assetsEnabled := globalApp == nil || globalApp.enableTTS
+	if assetsEnabled && isONNXRerankerInstalled() {
+		if err := onnxReranker.Load(); err != nil {
+			log.Printf("[ONNX-Reranker] Startup load warning: %v", err)
+		}
+	}
 	if assetsEnabled && status.Installed && cfg.Enabled {
 		if rt := getEmbeddingRuntime(); rt != nil && rt.modelID == cfg.ModelID && getEmbeddingRuntimeInfo().Ready && rt.IsUsable() {
 			installJevChoiceProvider(rt, cfg.UseJevDecisions)
@@ -235,6 +241,7 @@ func (a *App) GetManagedModels() []ManagedModelStatus {
 	items := []ManagedModelStatus{
 		getTTSModelStatus(),
 		getEmbeddingModelStatus(EmbeddingModelConfig{Provider: "local", ModelID: jevModelID, Enabled: currentEmbeddingModelConfig().Enabled}),
+		getONNXRerankerStatus(),
 		getSTTModelStatusFor(defaultSTTModelID),
 		getSTTModelStatusFor(mlxSTTModelID),
 		getSTTModelStatusFor(qwenSTTModelID),
