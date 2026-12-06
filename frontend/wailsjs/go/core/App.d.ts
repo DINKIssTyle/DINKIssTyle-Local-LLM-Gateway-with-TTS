@@ -3,6 +3,7 @@
 import {core} from '../models';
 import {mcp} from '../models';
 import {promptkit} from '../models';
+import {evenwebgateway} from '../models';
 import {googleintegration} from '../models';
 import {context} from '../models';
 
@@ -104,6 +105,8 @@ export function GetUserDisallowedCommands(arg1:string):Promise<Array<string>>;
 
 export function GetUserDisallowedDirectories(arg1:string):Promise<Array<string>>;
 
+export function GetUserEvenWebGatewayConfig(arg1:string):Promise<evenwebgateway.Config>;
+
 export function GetUserGoogleStatus(arg1:string):Promise<googleintegration.Status>;
 
 export function GetUserLLMConnections(arg1:string):Promise<Array<core.LLMConnection>>;
@@ -192,6 +195,8 @@ export function SetUserDisallowedCommands(arg1:string,arg2:Array<string>):Promis
 
 export function SetUserDisallowedDirectories(arg1:string,arg2:Array<string>):Promise<void>;
 
+export function SetUserEvenWebGatewayConfig(arg1:string,arg2:evenwebgateway.Config):Promise<void>;
+
 export function SetUserGoogleSettings(arg1:string,arg2:googleintegration.Settings):Promise<void>;
 
 export function SetUserLLMAPIKeys(arg1:string,arg2:Record<string, string>):Promise<void>;
@@ -217,6 +222,8 @@ export function StartServerWithCurrentConfig():Promise<void>;
 export function Startup(arg1:context.Context):Promise<void>;
 
 export function StopServer():Promise<void>;
+
+export function TestEvenWebGatewayConnection(arg1:string,arg2:string):Promise<evenwebgateway.HealthStatus>;
 
 export function UnloadModel(arg1:string):Promise<void>;
 

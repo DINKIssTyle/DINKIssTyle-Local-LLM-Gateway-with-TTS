@@ -1,21 +1,42 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {chatImageContainers, fitChatImage, splitChatImages} from './chat-images.mjs';
+import {chatImageContainers, fitChatImage, isSupportedChatImageType, splitChatImages} from './chat-images.mjs';
 
 const screenshot = suffix => '/api/computer/screenshots/0123456789ab-' + suffix.repeat(24) + '.png';
+const chatMedia = (suffix, ext = 'png') => '/api/chat-media/0123456789ab-' + suffix.repeat(24) + '.' + ext;
 
-test('extracts only protected Gateway screenshots, deduplicating and limiting the preview', () => {
+test('extracts only protected Gateway screenshots and chat-media images, deduplicating and limiting the preview', () => {
   const result = splitChatImages([
     'Answer',
     `![first](${screenshot('a')}) ![duplicate](${screenshot('a')})`,
-    `![second](${screenshot('b')}) ![third](${screenshot('c')})`,
+    `![second](${chatMedia('b', 'jpg')}) ![third](${chatMedia('c', 'webp')})`,
     '![external](https://example.invalid/x.png)',
     '![relative](/api/computer/screenshots/invalid.png)',
+    '![badmedia](/api/chat-media/invalid.jpg)',
   ].join('\n'));
-  assert.deepEqual(result.paths, [screenshot('a'), screenshot('b')]);
+  assert.deepEqual(result.paths, [screenshot('a'), chatMedia('b', 'jpg')]);
+  assert.deepEqual(result.captions, ['first', 'second']);
   assert.match(result.text, /^Answer/);
   assert.match(result.text, /https:\/\/example\.invalid/);
   assert.doesNotMatch(result.text, /third/);
+});
+
+test('supports all gateway chat-media extensions and MIME types', () => {
+  const exts = ['png', 'jpg', 'webp', 'gif', 'svg'];
+  for (const ext of exts) {
+    const path = chatMedia('d', ext);
+    const result = splitChatImages(`차트입니다\n\n![매출 차트](${path})`);
+    assert.deepEqual(result.paths, [path]);
+    assert.deepEqual(result.captions, ['매출 차트']);
+    assert.equal(result.text, '차트입니다');
+  }
+  assert.equal(isSupportedChatImageType('image/png'), true);
+  assert.equal(isSupportedChatImageType('image/jpeg; charset=binary'), true);
+  assert.equal(isSupportedChatImageType('image/webp'), true);
+  assert.equal(isSupportedChatImageType('image/gif'), true);
+  assert.equal(isSupportedChatImageType('image/svg+xml; charset=utf-8'), true);
+  assert.equal(isSupportedChatImageType('text/html'), false);
+  assert.equal(isSupportedChatImageType('application/octet-stream'), false);
 });
 
 test('letterboxes captures within SDK dimensions and centers one or two containers', () => {

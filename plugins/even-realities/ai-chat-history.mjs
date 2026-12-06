@@ -202,15 +202,13 @@ export class AIChatHistory {
     const lines = [];
     const userLines = formatRightAlignedHUDText(turn.question, this.width, this.userWidth);
     lines.push(...userLines);
-    lines.push('');
-
-    const statusLine = this.turnStatusLine(turn);
-    if (statusLine) {
-      lines.push(...wrapHUDLines(statusLine, this.width));
-    }
 
     if (turn.answer) {
+      lines.push('');
       lines.push(...wrapHUDLines(turn.answer, this.width));
+    } else if (turn.error) {
+      lines.push('');
+      lines.push(...wrapHUDLines(`오류: ${turn.error}`, this.width));
     }
     return lines;
   }

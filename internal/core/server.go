@@ -5699,6 +5699,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	}
 	toolExecCtx := toolruntime.ExecutionContext{
 		Google:                app.googleManager(),
+		EvenWebGateway:        app.evenWebGatewayManager(),
 		Media:                 chatMedia,
 		RequestID:             clientTurnID,
 		UserID:                userID,

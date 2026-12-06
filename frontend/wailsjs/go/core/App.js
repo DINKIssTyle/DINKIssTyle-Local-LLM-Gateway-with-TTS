@@ -198,6 +198,10 @@ export function GetUserDisallowedDirectories(arg1) {
   return window['go']['core']['App']['GetUserDisallowedDirectories'](arg1);
 }
 
+export function GetUserEvenWebGatewayConfig(arg1) {
+  return window['go']['core']['App']['GetUserEvenWebGatewayConfig'](arg1);
+}
+
 export function GetUserGoogleStatus(arg1) {
   return window['go']['core']['App']['GetUserGoogleStatus'](arg1);
 }
@@ -374,6 +378,10 @@ export function SetUserDisallowedDirectories(arg1, arg2) {
   return window['go']['core']['App']['SetUserDisallowedDirectories'](arg1, arg2);
 }
 
+export function SetUserEvenWebGatewayConfig(arg1, arg2) {
+  return window['go']['core']['App']['SetUserEvenWebGatewayConfig'](arg1, arg2);
+}
+
 export function SetUserGoogleSettings(arg1, arg2) {
   return window['go']['core']['App']['SetUserGoogleSettings'](arg1, arg2);
 }
@@ -424,6 +432,10 @@ export function Startup(arg1) {
 
 export function StopServer() {
   return window['go']['core']['App']['StopServer']();
+}
+
+export function TestEvenWebGatewayConnection(arg1, arg2) {
+  return window['go']['core']['App']['TestEvenWebGatewayConnection'](arg1, arg2);
 }
 
 export function UnloadModel(arg1) {

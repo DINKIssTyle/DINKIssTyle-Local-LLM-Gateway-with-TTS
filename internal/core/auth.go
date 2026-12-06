@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"dinkisstyle-chat/internal/evenwebgateway"
 	"dinkisstyle-chat/internal/mcp"
 	"dinkisstyle-chat/internal/toolruntime"
 
@@ -46,6 +47,7 @@ type UserSettings struct {
 	TTSConfig             *ServerTTSConfig           `json:"tts_config,omitempty"`
 	EmbeddingConfig       *EmbeddingModelConfig      `json:"embedding_config,omitempty"`
 	MemoryRetention       *mcp.MemoryRetentionConfig `json:"memory_retention,omitempty"`
+	EvenWebGateway        *evenwebgateway.Config     `json:"even_web_gateway,omitempty"`
 	DisabledTools         []string                   `json:"disabled_tools,omitempty"`
 	DisallowedCommands    []string                   `json:"disallowed_commands,omitempty"`
 	DisallowedDirectories []string                   `json:"disallowed_directories,omitempty"`
@@ -75,8 +77,9 @@ type AuthManager struct {
 }
 
 var disabledToolAliasGroups = map[string][]string{
-	"computer_use":  toolruntime.ComputerToolNames,
-	"skill_creator": toolruntime.SkillToolNames,
+	"computer_use":     toolruntime.ComputerToolNames,
+	"skill_creator":    toolruntime.SkillToolNames,
+	"even_web_gateway": toolruntime.EvenWebGatewayToolNames,
 	"personal_memory": {
 		"search_memory",
 		"read_memory",
@@ -684,6 +687,35 @@ func (am *AuthManager) GetUserDisabledTools(id string) ([]string, error) {
 		return []string{}, nil
 	}
 	return collapseDisabledToolsForUI(user.Settings.DisabledTools), nil
+}
+
+// GetUserEvenWebGatewayConfig returns a user's Even Web Gateway integration settings.
+func (am *AuthManager) GetUserEvenWebGatewayConfig(id string) (evenwebgateway.Config, error) {
+	am.mu.RLock()
+	defer am.mu.RUnlock()
+
+	user, exists := am.users[id]
+	if !exists {
+		return evenwebgateway.Config{}, fmt.Errorf("user not found")
+	}
+	if user.Settings.EvenWebGateway == nil {
+		return evenwebgateway.Config{}, nil
+	}
+	return evenwebgateway.NormalizeConfig(*user.Settings.EvenWebGateway), nil
+}
+
+// SetUserEvenWebGatewayConfig saves a user's Even Web Gateway integration settings.
+func (am *AuthManager) SetUserEvenWebGatewayConfig(id string, cfg evenwebgateway.Config) error {
+	am.mu.Lock()
+	defer am.mu.Unlock()
+
+	user, exists := am.users[id]
+	if !exists {
+		return fmt.Errorf("user not found")
+	}
+	normalized := evenwebgateway.NormalizeConfig(cfg)
+	user.Settings.EvenWebGateway = &normalized
+	return am.saveUsersLocked()
 }
 
 // generateToken creates a random session token

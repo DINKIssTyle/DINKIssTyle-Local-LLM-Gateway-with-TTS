@@ -21,8 +21,7 @@ import {hintPresentation,JEV_ONLY,normalizeHintBudget,requestHintJudgment,sugges
 import {DISPLAY_MENU_ID,LANGUAGE_MENU_ID,ROLE_MODEL_MENU_ID,SETTINGS_HUB_MENU_ID,SETTINGS_MENUS,displayHubPicker,languageHubPicker,roleModelHubPicker,roleModelSelectPicker,settingCurrentValue,settingsHubPicker,settingsMenuItems,settingsPickerPage} from './settings-menu.mjs';
 import {GlassesInputProcessor,normalizeGlassesInput,inputSegmentOptions,levelDb,GLASSES_THRESHOLDS} from './glasses-input.mjs';
 import {aiStatusIcon,normalizeAIHeaderLayout,normalizeAIIconPosition,aiIconPositionLabel} from './ai-status-icon.mjs';
-import {headerLayout,stackedHeaderLabel} from './header-layout.mjs';
-import {HudIconStore,microphoneIcon,hudIconPath,captureStatusIcon,iconHeaderMessage} from './hud-icons.mjs';
+import {headerLayout} from './header-layout.mjs';
 import {EnginePreparation,waitForPreparation} from './engine-preparation.mjs';
 import {HUDTransport} from './hud-transport.mjs';
 import {readFinalTranscription} from './stt-final-stream.mjs';
@@ -81,6 +80,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     headGestureEnabled:false,
     headGestureCalibration:null,
     glassesMode: 'ai',
+    chatInputMode: 'continuous',
     translateSourceLang: 'auto',
     translateTargetLang: 'ko',
     translateExcludeSelf: true,
@@ -122,6 +122,7 @@ import { LocalAgreement } from './local-agreement.mjs';
   const headDetector=new HeadGesture();
   let pendingSettings={}, resumeAfterSettings=false, recognitionEpoch=0;
   let settingsPicker=null, nativePickerKey='',nativeMenuSource='';
+  let chatLongPressListening = false;
   let pendingMicOpen = null;
   let micStopPromise = null;
   let micMayBeOpen = false;
@@ -136,7 +137,7 @@ import { LocalAgreement } from './local-agreement.mjs';
   let sendingHUD = false;
   const hudTransport = new HUDTransport({onReady:()=>{
     nativeBodyLayoutKey='';nativeHeaderLayoutKey='';nativePickerKey='';nativeHeadBlank=false;
-    lastHudIconKeys.clear();
+    lastNativeHeaderText='';
     if(displayReady)flushHUD();
   }});
   let isRecording = false;
@@ -166,6 +167,7 @@ import { LocalAgreement } from './local-agreement.mjs';
   let aiTranslatedCaption=null;
   let answerText = '';
   let answerImages = [];
+  let answerImagePreviewUrls = [];
   let answerImageRevision = 0;
   let answerImageScope = '';
   let answerTitle = '';
@@ -278,9 +280,41 @@ import { LocalAgreement } from './local-agreement.mjs';
     config.translationLayout=config.translationLayout==='subtitles'?'subtitles':'standard';config.subtitleLines=subtitleLineCount();
     els.translationLayout.value=config.translationLayout;els.subtitleLines.value=String(config.subtitleLines);els.subtitleLines.disabled=config.translationLayout!=='subtitles';
   }
+  function clearAnswerImages(){
+    answerImages=[];
+    for(const url of answerImagePreviewUrls){
+      try{URL.revokeObjectURL(url);}catch{}
+    }
+    answerImagePreviewUrls=[];
+    if(els.chatImages){
+      els.chatImages.innerHTML='';
+      els.chatImages.hidden=true;
+    }
+  }
+  function renderPhoneAnswerImages(blobs=[],captions=[]){
+    for(const url of answerImagePreviewUrls){
+      try{URL.revokeObjectURL(url);}catch{}
+    }
+    answerImagePreviewUrls=[];
+    if(!els.chatImages || typeof URL?.createObjectURL!=='function' || typeof document?.createElement!=='function')return;
+    els.chatImages.innerHTML='';
+    const valid=blobs.map((blob,index)=>({blob,caption:captions[index] || '첨부 이미지'})).filter(item=>item.blob);
+    if(!valid.length){els.chatImages.hidden=true;return;}
+    for(const item of valid){
+      const url=URL.createObjectURL(item.blob);
+      answerImagePreviewUrls.push(url);
+      const img=document.createElement('img');
+      img.src=url;
+      img.alt=item.caption;
+      img.className='chat-image-thumb';
+      els.chatImages.appendChild(img);
+    }
+    els.chatImages.hidden=false;
+  }
   function currentBodyLayout(){
-    if(answerImages.length && answerImageScope===chatScope() && answerText && !answerIsHint && !answerIsWakeInput && !hudImagesDisabled && normalizeGlassesMode(config.glassesMode)==='ai' && !subtitleOnly()){
-      return {key:`answer-images-${answerImageRevision}`,show:true,showTranscript:false,titleHeight:CHAT_IMAGE_HEIGHT,bodyHeight:288-27-CHAT_IMAGE_HEIGHT,contentLines:4,images:answerImages};
+    const mode=normalizeGlassesMode(config.glassesMode);
+    if(answerImages.length && answerImageScope===chatScope() && answerText && !answerIsHint && !answerIsWakeInput && !hudImagesDisabled && (mode==='ai' || mode==='chat') && !subtitleOnly()){
+      return {key:`answer-images-${mode}-${answerImageRevision}`,show:true,showTranscript:false,titleHeight:CHAT_IMAGE_HEIGHT,bodyHeight:288-27-CHAT_IMAGE_HEIGHT,contentLines:4,images:answerImages};
     }
     if(subtitleOnly())return {key:`subtitles-${subtitleLineCount()}`,show:true,showTranscript:false,hint:false,borderless:false,height:subtitleLineCount()*27,bodyHeight:subtitleLineCount()*27,titleHeight:0,contentLines:subtitleLineCount(),transcriptLines:0};if(hintStackActive())return stackedHintPresentation(hintStack,bottomCaptionHidden());return adaptiveHUD({mode:normalizeGlassesMode(config.glassesMode),title:answerTitle,hideTitle:answerIsWakeInput,borderless:answerIsWakeInput && wakeInputListening,text:aiPresentationText(),hideTranscript:bottomCaptionHidden()});}
   function aiVisibleLines(){return currentBodyLayout().contentLines || 6;}
@@ -293,6 +327,7 @@ import { LocalAgreement } from './local-agreement.mjs';
   const TRANSCRIPT_WIDTH_PX = 576;
   let aiPhaseTitle = '';
   let aiPhaseDetail = '';
+  let aiPhaseStartedAt = 0;
   let aiReasoningPreview = '';
   let aiReasoningStartMs = 0;
   let aiAnimStep = 0;
@@ -329,6 +364,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     btnSaveSettings: document.getElementById('btn-save-settings'),
     connectionStatus: document.getElementById('connection-status'),
     connectionText: document.getElementById('connection-text'),
+    themeToggle: document.getElementById('btn-theme-toggle'),
     hudScreen: document.getElementById('hud-screen'),
     hudStatus: document.getElementById('hud-status-text'),
     hudNotice: document.getElementById('hud-notice'),
@@ -347,6 +383,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     modeBtnAi: document.getElementById('mode-btn-ai'),
     modeBtnChat: document.getElementById('mode-btn-chat'),
     modeBtnTranslate: document.getElementById('mode-btn-translate'),
+    chatInputMode: document.getElementById('chat-input-mode'),
     modeDescription: document.getElementById('mode-description'),
     voiceMode: document.getElementById('voice-mode'),
     hintContextTokens:document.getElementById('hint-context-tokens'),
@@ -368,6 +405,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     chatInput: document.getElementById('chat-input'),
     chatQuestion: document.getElementById('chat-question'),
     chatOutput: document.getElementById('chat-output'),
+    chatImages: document.getElementById('chat-images'),
     triggerWord: document.getElementById('trigger-word'),
     useKws: document.getElementById('use-kws'),
     kwsModel: document.getElementById('kws-model'),
@@ -842,111 +880,104 @@ import { LocalAgreement } from './local-agreement.mjs';
     onBusy:busy=>{translating=busy || liveTranslationDraft;renderLiveHUD();}
   });
 
-  const hudIcons=new HudIconStore(),lastHudIconKeys=new Map();
-  let hudImagesDisabled=false,lastFallbackHeader='';
-  function hudMicrophoneState(){
-    const active=isRecording || capturePreparing || micMayBeOpen || pendingMicOpen || micCloseUncertain;
-    const source=active?(activeAudioInputSource===AudioInputSource.Phone?'phone':'glasses'):config.audioInputSource;
-    const on=isRecording && !capturePreparing && !pendingMicOpen && !micCloseUncertain;
-    return {source,on,key:microphoneIcon(source,on)};
+  let hudImagesDisabled=false,lastNativeHeaderText='';
+  function syncAIHeaderControls(){
+    config.aiHeaderLayout=normalizeAIHeaderLayout(config.aiHeaderLayout);
+    if(els.aiHeaderLayout)els.aiHeaderLayout.value=config.aiHeaderLayout;
   }
-  function syncAIHeaderControls(resetPosition=false){
-    config.aiHeaderLayout=normalizeAIHeaderLayout(config.aiHeaderLayout);config.aiIconPosition=normalizeAIIconPosition(config.aiIconPosition);
-    if(resetPosition)aiIconPositionApplied=config.aiIconPosition;
-    els.aiHeaderLayout.value=config.aiHeaderLayout;els.aiIconPosition.value=String(config.aiIconPosition);
-    els.aiIconPosition.disabled=config.aiHeaderLayout!=='status-icon' && config.translationLayout!=='subtitles';
-    const label=aiIconPositionLabel(config.aiIconPosition);els.aiIconPositionValue.textContent=label;
-    els.aiIconPosition.setAttribute?.('aria-valuetext',label);
+  function updateAIIconPosition(){
+    syncAIHeaderControls();
   }
-  function updateAIIconPosition(commit=false){
-    settingsEdited=true;aiIconPositionApplied ??= normalizeAIIconPosition(config.aiIconPosition);
-    config.aiIconPosition=normalizeAIIconPosition(els.aiIconPosition.value);syncAIHeaderControls();queueHudIcons();
-    clearTimeout(aiIconPositionTimer);
-    const apply=()=>{aiIconPositionTimer=null;aiIconPositionApplied=config.aiIconPosition;renderLiveHUD();persistSettings().catch(console.warn);};
-    if(commit)apply();else aiIconPositionTimer=setTimeout(apply,120);
+  function iconOnlyHeader(){return ['ai','chat'].includes(normalizeGlassesMode(config.glassesMode)) && normalizeAIHeaderLayout(config.aiHeaderLayout)==='status-icon';}
+  function currentPhaseElapsedSec(){
+    if(!(isThinking || processingAI || translating) || !aiPhaseStartedAt)return null;
+    const sec=Math.floor((Date.now()-aiPhaseStartedAt)/1000);
+    return sec>0?sec:null;
   }
-  function iconOnlyHeader(){return normalizeGlassesMode(config.glassesMode)==='ai' && normalizeAIHeaderLayout(config.aiHeaderLayout)==='status-icon';}
-  function compactAIStatus(){
-    const match=String(aiPhaseTitle).match(/\((\d+)%\)/);
-    return aiStatusIcon({error:!!captureFailure || micCloseUncertain || !!aiStatusError || (subtitleOnly() && !!translationFailure) || hudImagesDisabled || !hudTransport.connected,
-      preparing:capturePreparing || !!pendingMicOpen || !!micStopPromise,listening:captureListening(),audio:receivedCaptureAudio,
-      transcribing:draining || pendingClips.length>0 || previewBusy,
-      working:processingAI || isThinking || !!hintGate.inflight || (subtitleOnly() && translating),phase:aiPhaseTitle+' '+aiPhaseDetail,progress:match?Number(match[1]):null});
-  }
-  function hudCaptureIcon(){return captureStatusIcon({listening:captureListening() && receivedCaptureAudio,preparing:capturePreparing || !!pendingMicOpen || !!micStopPromise,transcribing:draining || pendingClips.length>0,error:!!captureFailure || micCloseUncertain});}
-  function visibleHeaderMessage(){return hudImagesDisabled?currentHUDHeader(true):iconHeaderMessage(currentHUDHeader(true));}
   function currentHeaderLayout(translate=normalizeGlassesMode(config.glassesMode)==='translate'){
-    const mode=normalizeGlassesMode(config.glassesMode);
-    const layout=headerLayout(translate,{mode,iconOnly:!translate && mode!=='chat' && iconOnlyHeader(),iconPosition:aiIconPositionApplied ?? config.aiIconPosition,trigger:triggerLabels()[0] || '',source:translationDirection.pair.split('>')[0] || config.translateSourceLang || 'auto',target:translationDirection.pair.split('>')[1] || config.translateTargetLang || 'ko'});
-    if(subtitleOnly())return {...layout,key:JSON.stringify(['subtitles',aiIconPositionApplied ?? config.aiIconPosition,hudImagesDisabled,normalizeHUDDimming(config)])};
-    // Recreate the header once when capture becomes ready, even on firmware
-    // that ignores blank partial updates. PCM/STT capture keeps running.
-    return {...layout,key:JSON.stringify([layout.key,!layout.iconOnly && captureListening() && receivedCaptureAudio,normalizeHUDDimming(config),iconOnlyHeader() && hudImagesDisabled])};
+    const layout=headerLayout(translate,{compact:!translate && iconOnlyHeader()});
+    if(subtitleOnly())return {compact:true,iconOnly:true,x:0,width:576,showStatus:false,key:JSON.stringify(['subtitles',normalizeHUDDimming(config)])};
+    return {...layout,key:JSON.stringify([layout.key,normalizeHUDDimming(config)])};
   }
   function nativeHUDNotice(){
-    if(iconOnlyHeader())return hudImagesDisabled?'!':' ';
-    const {source,on}=hudMicrophoneState(),translate=normalizeGlassesMode(config.glassesMode)==='translate';
-    const fallback=hudImagesDisabled?`[${translate?'번역':'AI'} ${source==='phone'?'폰':'안경'} ${on?'녹음':'꺼짐'}] `:'';
-    // A space explicitly clears the previous firmware text. An empty string
-    // can be interpreted by the host as an omitted update field.
-    return hudNoticeText(fallback+visibleHeaderMessage(),currentHeaderLayout(translate).width) || ' ';
+    const translate=normalizeGlassesMode(config.glassesMode)==='translate';
+    const width=currentHeaderLayout(translate).width;
+    return hudNoticeText(currentHUDHeader(),width) || ' ';
   }
   function queueHudIcons(force=false){
-    if(els.hudHeader)els.hudHeader.hidden=subtitleOnly();
-    if(subtitleOnly()){
-      for(const id of [2,5,6,7,8])pendingHUD.delete(id);
-      if(!displayReady || headPaused)return;
-      if(typeof bridge.updateImageRawData!=='function')hudImagesDisabled=true;
-      const state=compactAIStatus().key;
-      if(hudImagesDisabled){pendingHUD.delete(11);pendingHUD.set(3,{containerID:3,containerName:'notice',content:'!'});}
-      else if(force || lastHudIconKeys.get(11)!==`${state}:${hudTextBrightness(11)}`){lastHudIconKeys.set(11,`${state}:${hudTextBrightness(11)}`);pendingHUD.set(11,{containerID:11,containerName:'capture-state',icon:state});}
-      if(pendingHUD.size)flushHUD();return;
-    }
-
-    const mic=hudMicrophoneState(),translate=normalizeGlassesMode(config.glassesMode)==='translate';
-    if(els.hudMicIcon){els.hudMicIcon.src=hudIconPath(mic.key);els.hudMicIcon.alt=`${mic.source==='phone'?'휴대폰':'안경'} 마이크 ${mic.on?'켜짐':'꺼짐'}`;}
+    const translate=normalizeGlassesMode(config.glassesMode)==='translate';
     const layout=currentHeaderLayout(translate);
-    els.hudHeader?.classList.toggle('ai-icon-header',!!layout.iconOnly);
-    const ratio=normalizeAIIconPosition(config.aiIconPosition)/552;
-    els.hudHeader?.style.setProperty('--ai-icon-percent',ratio*100+'%');
-    els.hudHeader?.style.setProperty('--ai-icon-compensation',ratio*24+'px');
-    els.hudHeader?.setAttribute?.('aria-label',layout.iconOnly?compactAIStatus().label:'현재 시각과 안경 배터리');
-    els.hudModeLabel.textContent=layout.prefix.content;
-    els.hudTriggerKeyword.textContent=layout.wake?.content || '';els.hudTriggerKeyword.hidden=false;
-    const brightness=wakeBrightness();els.hudTriggerKeyword.style.opacity=String(hudLuminance(brightness));
-    els.hudHeaderMessage.textContent=visibleHeaderMessage();
-    els.hudHeaderMessage.style.opacity='1';
-    els.hudHeaderMessage.style.color=hudPreviewColor(hudTextBrightness(3));
-    if(els.hudMicIcon)els.hudMicIcon.style.opacity=String(hudLuminance(hudTextBrightness(5)));
-    const compact=layout.iconOnly?compactAIStatus():null;
-    const state=compact?.key || hudCaptureIcon(),modeIcon=translate?'mode-translate':'mode-ai';
-    for(const [element,key,label] of [[els.hudModeIcon,modeIcon,translate?'번역':'AI'],[els.hudStateIcon,state,compact?.label || ({'status-idle':'대기중','status-listening':'듣는중','status-transcribing':'전사 처리중'})[state]]])if(element){element.src=hudIconPath(key);element.alt=label;element.style.opacity=String(hudLuminance(hudTextBrightness(6)));}
+    const headerText=currentHUDHeader();
+    if(els.hudHeader){
+      els.hudHeader.hidden=subtitleOnly();
+      els.hudHeader.classList.toggle('ai-icon-header',!!layout.compact);
+      els.hudHeader.setAttribute?.('aria-label',layout.compact?headerText:'현재 시각과 안경 배터리');
+    }
+    if(els.hudHeaderMessage){
+      els.hudHeaderMessage.textContent=headerText;
+      els.hudHeaderMessage.style.opacity='1';
+      els.hudHeaderMessage.style.color=hudPreviewColor(hudTextBrightness(3));
+    }
+    if(els.hudNotice)els.hudNotice.textContent=headerText;
     if(!displayReady || headPaused)return;
-    if(!layout.iconOnly && (force || lastWakeBrightness!==brightness)){lastWakeBrightness=brightness;pendingHUD.set(8,{containerID:8,containerName:'wake-word',textColor:brightness});}
-    if(typeof bridge.updateImageRawData!=='function')hudImagesDisabled=true;
-    if(hudImagesDisabled){
-      const content=nativeHUDNotice();
-      if(content!==lastFallbackHeader){lastFallbackHeader=content;pendingHUD.set(3,{containerID:3,containerName:'notice',content});}
-      if(pendingHUD.size)flushHUD();
-      return;
+    const content=nativeHUDNotice();
+    if(force || content!==lastNativeHeaderText){
+      lastNativeHeaderText=content;
+      pendingHUD.set(3,{containerID:3,containerName:'notice',content});
+      flushHUD();
     }
-    const icons=layout.iconOnly?[[11,'capture-state',state]]:[[5,'mic-state',mic.key],[6,'mode-state',modeIcon],[11,'capture-state',state]];
-    for(const [id,name,key] of icons)if(force || lastHudIconKeys.get(id)!==`${key}:${hudTextBrightness(id)}`){
-      lastHudIconKeys.set(id,`${key}:${hudTextBrightness(id)}`);pendingHUD.set(id,{containerID:id,containerName:name,icon:key});
-    }
-    if(pendingHUD.size)flushHUD();
   }
 
   // --- Lifecycle & Initialization ---
   let nativeSettingsReady=false;
   let startupAuthenticatedScope='';
   const startupAuthScope=()=>JSON.stringify([config.serverUrl,config.authToken || '',config.apiKey || '']);
+  const normalizeChatInputMode = value => value === 'long-press' ? 'long-press' : 'continuous';
+  function isChatLongPressMode(mode = config.glassesMode) {
+    return normalizeGlassesMode(mode) === 'chat' && normalizeChatInputMode(config.chatInputMode) === 'long-press';
+  }
+  function shouldKeepMicOn() {
+    if (headPaused || !displayReady || !config.serverUrl || captureFailure) return false;
+    if (isChatLongPressMode() && !chatLongPressListening) return false;
+    return true;
+  }
+  function ensureAlwaysOnMic() {
+    if (!shouldKeepMicOn()) return;
+    if (isRecording || capturePreparing || pendingMicOpen || micBusy || micStopPromise || micCloseUncertain || pendingMicCloses.size) return;
+    toggleVoiceRecording().catch(console.warn);
+  }
+
   const startupSTT=new StartupSTT({
-    state:()=>({connected:displayReady,restored:nativeSettingsReady,authenticated:!!config.serverUrl && startupAuthenticatedScope===startupAuthScope(),busy:isRecording || capturePreparing || pendingMicOpen || micBusy || micStopPromise || micCloseUncertain || pendingMicCloses.size || headPaused}),
+    state:()=>({connected:displayReady,restored:nativeSettingsReady,authenticated:!!config.serverUrl && startupAuthenticatedScope===startupAuthScope(),busy:isRecording || capturePreparing || pendingMicOpen || micBusy || micStopPromise || micCloseUncertain || pendingMicCloses.size || headPaused || (isChatLongPressMode() && !chatLongPressListening)}),
     start:()=>toggleVoiceRecording({fromStartup:true})
   });
 
+  const THEME_MODES = ['auto', 'light', 'dark'];
+  const THEME_LABELS = { auto: '자동', light: '라이트', dark: '다크' };
+  let currentThemeMode = 'auto';
+  function applyPhoneTheme(mode = 'auto', persist = false) {
+    currentThemeMode = THEME_MODES.includes(mode) ? mode : 'auto';
+    const root = typeof document !== 'undefined' ? document.documentElement : null;
+    if (root) {
+      if (root.dataset) root.dataset.theme = currentThemeMode;
+      root.classList?.toggle?.('dark', currentThemeMode === 'dark');
+    }
+    if (els.themeToggle) {
+      els.themeToggle.textContent = THEME_LABELS[currentThemeMode];
+      els.themeToggle.setAttribute?.('aria-label', `테마: ${THEME_LABELS[currentThemeMode]}`);
+    }
+    if (persist) {
+      try { window.localStorage?.setItem('dkst_even_theme', currentThemeMode); } catch {}
+    }
+  }
+  function initPhoneTheme() {
+    let saved = 'auto';
+    try { saved = window.localStorage?.getItem('dkst_even_theme') || 'auto'; } catch {}
+    applyPhoneTheme(saved, false);
+  }
+
   async function init() {
+    initPhoneTheme();
     loadSettings();
     bindEvents();
     initEvenRealitiesBridge();
@@ -999,6 +1030,8 @@ import { LocalAgreement } from './local-agreement.mjs';
     if (els.optConciseMode) els.optConciseMode.checked = config.conciseMode !== false;
     if (els.optEnableTts) els.optEnableTts.checked = config.enableTTS !== false;
     config.glassesMode = normalizeGlassesMode(config.glassesMode);
+    config.chatInputMode = normalizeChatInputMode(config.chatInputMode);
+    if (els.chatInputMode) els.chatInputMode.value = config.chatInputMode;
     config.translateSourceLang = config.translateSourceLang || 'auto';
     config.translateTargetLang = config.translateTargetLang || 'ko';
     if (els.glassesMode) els.glassesMode.value = config.glassesMode;
@@ -1085,10 +1118,11 @@ import { LocalAgreement } from './local-agreement.mjs';
     answerHoldUntil = 0;
     stopAIAutoScroll();
     stopThinkingAnimation();
-    answerImages=[];
+    clearAnswerImages();
     if(!preserveDisplay){hintHistory.exit();clearHintStack();answerText = '';answerTitle='';answerVoicePrompt='';aiScrollOffset = 0;}
     aiPhaseTitle = '';
     aiPhaseDetail = '';
+    aiPhaseStartedAt = 0;
     aiReasoningPreview = '';
     if (isRecording) {
       audioBuffer = [];
@@ -1177,13 +1211,14 @@ import { LocalAgreement } from './local-agreement.mjs';
     config.hintSensitivity=els.hintSensitivity.value || 'balanced';
     config.hintWebSearch=els.hintWebSearch?.checked!==false;
     config.translationLayout=els.translationLayout.value==='subtitles'?'subtitles':'standard';config.subtitleLines=Number(els.subtitleLines.value);syncTranslationLayoutControls();
-    config.aiHeaderLayout=normalizeAIHeaderLayout(els.aiHeaderLayout.value);config.aiIconPosition=normalizeAIIconPosition(els.aiIconPosition.value);
+    config.aiHeaderLayout=normalizeAIHeaderLayout(els.aiHeaderLayout.value);if(els.aiIconPosition)config.aiIconPosition=normalizeAIIconPosition(els.aiIconPosition.value);
     config.hideTranscript=els.hideTranscript.checked===true;
     config.triggerTranscriptOnly=els.triggerTranscriptOnly.checked===true;
     config.hintCardCount=hintCardCount(els.hintCardCount.value);config.hintAutoClose=els.hintAutoClose.checked===true;config.hintSecondsPerLine=secondsPerHintLine(els.hintSecondsPerLine.value);
     hintGate.reset();
     config.enableTTS = els.optEnableTts.checked;
     if (els.glassesMode?.value) config.glassesMode = normalizeGlassesMode(els.glassesMode.value);
+    if (els.chatInputMode?.value) config.chatInputMode = normalizeChatInputMode(els.chatInputMode.value);
     if (els.translateSourceLang?.value) config.translateSourceLang = els.translateSourceLang.value;
     if (els.translateTargetLang?.value) config.translateTargetLang = els.translateTargetLang.value;
     config.voiceMode = 'continuous';
@@ -1343,18 +1378,18 @@ import { LocalAgreement } from './local-agreement.mjs';
   }
   function hudPage(translate,layout=currentHeaderLayout(translate),body=currentBodyLayout()){const page={
         containerTotalNum: 0,
-        imageObject:[{containerID:5,containerName:'mic-state',xPosition:layout.micIconX,yPosition:1,width:24,height:24},{containerID:6,containerName:'mode-state',xPosition:layout.modeIconX,yPosition:1,width:24,height:24},{containerID:11,containerName:'capture-state',xPosition:layout.stateIconX,yPosition:1,width:24,height:24}],
+        imageObject:[],
         textObject: [...nativeAITitles(translate,body),...(body.show?[{
           xPosition: 0, yPosition: 27+body.titleHeight, width: 576, height: body.cards?.length>1?body.cards[0].rows*27:body.bodyHeight,
           borderWidth: body.borderless?0:1, borderColor: 4, borderRadius: translate?4:0, paddingLength:body.borderless?0:(body.cards?.length>1?0:2),
           containerID: 1, containerName: 'gateway',
           content: lastAIHUDContent || '',
           isEventCapture: 1,
-        }]:[]), {
+        }]:[]), ...(layout.showStatus?[{
           xPosition: 400, yPosition: 0, width: 176, height: 27,
           paddingLength: 0, borderWidth: 0,
           containerID: 2, containerName: 'status', content: rightAlignedStatusText(glassesBattery), isEventCapture: 0,
-        }, {
+        }]:[]), {
           xPosition: layout.x, yPosition: 0, width: layout.width, height: 27,
           paddingLength: 0, borderWidth: 0,
           containerID: 3, containerName: 'notice', content: nativeHUDNotice(), isEventCapture:!body.show && !body.showTranscript?1:0,
@@ -1364,8 +1399,7 @@ import { LocalAgreement } from './local-agreement.mjs';
           containerID: 4, containerName: 'transcript',
           content: lastTranscriptHUDContent || '',
           isEventCapture: body.show?0:1,
-        }]:[]),{containerID:7,containerName:'mode-label',xPosition:layout.prefix.x,yPosition:0,width:layout.prefix.width,height:27,paddingLength:0,borderWidth:0,content:layout.prefix.content,isEventCapture:0},
-        {containerID:8,containerName:'wake-word',xPosition:layout.wake.x,yPosition:0,width:layout.wake.width,height:27,paddingLength:0,borderWidth:0,content:layout.wake.content,textColor:wakeBrightness(),isEventCapture:0}],
+        }]:[])],
         menuObject: {
           menuItems: [
             { itemID: 1, itemName: 'AI 모드' },
@@ -1376,29 +1410,18 @@ import { LocalAgreement } from './local-agreement.mjs';
         },
       };
       if(subtitleOnly()){
-        const x=normalizeAIIconPosition(aiIconPositionApplied ?? config.aiIconPosition),y=288-body.bodyHeight-27;
-        page.imageObject=hudImagesDisabled?[]:[{containerID:11,containerName:'capture-state',xPosition:x,yPosition:y,width:24,height:24}];
-        page.textObject=[...(hudImagesDisabled?[{containerID:3,containerName:'notice',xPosition:x,yPosition:y,width:24,height:27,paddingLength:0,borderWidth:0,content:'!',isEventCapture:0}]:[]),{containerID:1,containerName:'gateway',xPosition:0,yPosition:288-body.bodyHeight,width:576,height:body.bodyHeight,paddingLength:0,borderWidth:0,content:lastAIHUDContent || ' ',isEventCapture:1}];
-      }
-      if(layout.iconOnly){
-        page.imageObject=hudImagesDisabled?[]:page.imageObject.filter(c=>c.containerID===11);
-        page.textObject=page.textObject.filter(c=>![2,7,8].includes(c.containerID));
-        const notice=page.textObject.find(c=>c.containerID===3);
-        if(hudImagesDisabled){notice.xPosition=layout.stateIconX;notice.width=24;}
+        const y=288-body.bodyHeight-27;
+        page.imageObject=[];
+        page.textObject=[{containerID:3,containerName:'notice',xPosition:0,yPosition:y,width:576,height:27,paddingLength:0,borderWidth:0,content:nativeHUDNotice(),isEventCapture:0},{containerID:1,containerName:'gateway',xPosition:0,yPosition:288-body.bodyHeight,width:576,height:body.bodyHeight,paddingLength:0,borderWidth:0,content:lastAIHUDContent || ' ',isEventCapture:1}];
       }
       if(body.cards?.length>1){
         const older=body.cards[1];
         page.textObject.push({containerID:12,containerName:'hint-body-older',xPosition:0,yPosition:older.titleY+older.titleHeight,width:576,height:older.rows*27,paddingLength:0,borderWidth:1,borderColor:4,borderRadius:0,content:older.visibleText || ' ',isEventCapture:0});
-        if(!layout.iconOnly){
-          page.textObject=page.textObject.filter(c=>c.containerID!==7);
-          Object.assign(page.textObject.find(c=>c.containerID===8),stackedHeaderLabel(layout));
-        }
         const titles=page.textObject.filter(c=>c.containerID===9 || c.containerID===10);
         page.textObject=[...page.textObject.filter(c=>c.containerID!==9 && c.containerID!==10),...titles];
-
       }
       if(body.images){
-        page.imageObject=[...page.imageObject.filter(c=>c.containerID===11),...chatImageContainers(body.images.length)];
+        page.imageObject=[...chatImageContainers(body.images.length)];
       }
       page.containerTotalNum=page.textObject.length+page.imageObject.length;
       for(const container of page.textObject){
@@ -1592,12 +1615,20 @@ import { LocalAgreement } from './local-agreement.mjs';
           const mode = normalizeGlassesMode(config.glassesMode);
           if (mode === 'chat' && (processingAI || isThinking)) {
             chatEpoch++;aiAbortController?.abort();pendingAI.length=0;
+            chatLongPressListening=false;
             if(activeAIJob?.chatTurnId)aiChatHistory.finishTurn(activeAIJob.chatTurnId,{error:'취소됨'});
             renderLiveHUD();
-          } else if (isRecording || capturePreparing || pendingMicOpen || micCloseUncertain || pendingMicCloses.size) {
-            stopVoiceRecording().catch(console.warn);
+            if(isChatLongPressMode() && isRecording)stopVoiceRecording(false).catch(console.warn);
+          } else if (isChatLongPressMode()) {
+            if (!chatLongPressListening) {
+              chatLongPressListening = true;
+              if (!isRecording && !capturePreparing && !pendingMicOpen) {
+                toggleVoiceRecording().catch(console.warn);
+              }
+              renderLiveHUD();
+            }
           } else {
-            toggleVoiceRecording().catch(console.warn);
+            ensureAlwaysOnMic();
           }
         } else if (evType === (OsEventTypeList.SCROLL_TOP_EVENT ?? 1)) {
           const mode = normalizeGlassesMode(config.glassesMode);
@@ -1609,7 +1640,11 @@ import { LocalAgreement } from './local-agreement.mjs';
             }
           } else if (mode === 'chat') {
             stopAIAutoScroll();
-            aiChatHistory.scroll(-1, aiVisibleLines());
+            if (currentBodyLayout().images) {
+              aiScrollOffset = Math.max(0, aiScrollOffset - 1);
+            } else {
+              aiChatHistory.scroll(-1, aiVisibleLines());
+            }
             renderLiveHUD();
           } else if (hintHistory.active) {
             stopAIAutoScroll();
@@ -1653,7 +1688,12 @@ import { LocalAgreement } from './local-agreement.mjs';
             }
           } else if (mode === 'chat') {
             stopAIAutoScroll();
-            aiChatHistory.scroll(1, aiVisibleLines());
+            if (currentBodyLayout().images) {
+              const win = sliceHUDWindow(aiPresentationText(), aiScrollOffset, aiVisibleLines(), AI_BOX_WIDTH_PX);
+              aiScrollOffset = Math.min(win.maxOffset, aiScrollOffset + 1);
+            } else {
+              aiChatHistory.scroll(1, aiVisibleLines());
+            }
             renderLiveHUD();
           } else if (hintHistory.active) {
             stopAIAutoScroll();
@@ -1676,18 +1716,29 @@ import { LocalAgreement } from './local-agreement.mjs';
         } else if (evType === OsEventTypeList.CLICK_EVENT) {
           const mode = normalizeGlassesMode(config.glassesMode);
           if (mode === 'ai') { handleAIChatTap().catch(console.warn); return; }
-          const micActive = isRecording || capturePreparing || pendingMicOpen || micCloseUncertain || pendingMicCloses.size > 0;
-          if (!micActive) {
-            if (mode === 'chat' && (processingAI || isThinking)) return;
-            toggleVoiceRecording().catch(console.warn);
-            return;
-          }
           if (mode === 'chat') {
-            if (processingAI || isThinking) return;
-            toggleVoiceRecording().catch(console.warn);
+            if (isChatLongPressMode()) {
+              if (chatLongPressListening && isRecording) {
+                const flushed = segmenter?.flush?.();
+                if (flushed) {
+                  const id = activeUtterance?.id || newID();
+                  activeUtterance = null; abortPendingPreview();
+                  enqueueClip(flushed, true, recordingStarted + recordedBytes / 32, id);
+                }
+                return;
+              }
+            }
+            if (currentBodyLayout().images) {
+              clearAnswerImages();
+              aiScrollOffset = 0;
+              renderLiveHUD();
+              return;
+            }
+            if (isChatLongPressMode()) return;
+            ensureAlwaysOnMic();
             return;
           }
-          toggleVoiceRecording().catch(console.warn);
+          ensureAlwaysOnMic();
         }
       });
     }
@@ -1799,8 +1850,9 @@ import { LocalAgreement } from './local-agreement.mjs';
   function buildChatInputBarText() {
     if (captureFailure) return `> ${captureFailure.split('\n')[0]}`;
     if (processingAI || isThinking) return '> 처리 중... / 길게 탭해서 취소';
+    if (isChatLongPressMode() && !chatLongPressListening) return '> 대기 중... / 길게 눌러 입력';
     const micActive = isRecording || capturePreparing || pendingMicOpen;
-    if (!micActive) return '> 음성인식 Off / 탭해서 활성화';
+    if (!micActive) return '> 대기 중... / 탭해서 마이크 켜기';
     const draft = captionVisible(captionDraftAt) ? (captionStable + captionDraft).trim() : '';
     if (draft) return `> ${draft}`;
     if (capturePreparing || pendingMicOpen) return '> 마이크 준비 중...';
@@ -1844,8 +1896,7 @@ import { LocalAgreement } from './local-agreement.mjs';
       const previewBody=escapeHtml(aiFullText);
       const stackedMarkup=body.cards?.map((card,i)=>`<div class="hud-ai-box hud-hint-box" data-hint-card="${card.id}" style="flex:0 0 auto;--hud-content-lines:${card.rows}"><div class="hud-ai-header"><span id="${i?'hud-ai-badge-older':'hud-ai-badge'}" class="hud-ai-badge">${escapeHtml(card.title)}</span><span id="${i?'hud-ai-meta-older':'hud-ai-meta'}" class="hud-ai-meta">${card.remaining===null?'':`${card.remaining}초`}</span></div><div id="${i?'hud-ai-body-older':'hud-ai-body'}" class="hud-ai-body">${escapeHtml(card.text)}</div></div>`).join('');
       if(subtitleOnly()){
-        const state=compactAIStatus(),ratio=normalizeAIIconPosition(aiIconPositionApplied ?? config.aiIconPosition)/552;
-        els.hudScreen.innerHTML=`<div class="hud-subtitle-status" style="--subtitle-icon-percent:${ratio*100}%;--subtitle-icon-offset:${ratio*24}px"><img src="${hudIconPath(state.key)}" width="24" height="24" alt="${escapeHtml(state.label)}" style="opacity:${hudLuminance(hudTextBrightness(11))}"></div><div id="hud-ai-body" class="hud-subtitle-text" style="height:${subtitleLineCount()*27}px;flex:0 0 ${subtitleLineCount()*27}px">${escapeHtml(aiWindowText)}</div>`;
+        els.hudScreen.innerHTML=`<div class="hud-subtitle-status-text">${escapeHtml(currentHUDHeader())}</div><div id="hud-ai-body" class="hud-subtitle-text" style="height:${subtitleLineCount()*27}px;flex:0 0 ${subtitleLineCount()*27}px">${escapeHtml(aiWindowText)}</div>`;
       }
       else els.hudScreen.innerHTML =
         (stackedMarkup || (body.show?`<div class="hud-ai-box${body.hint?' hud-hint-box':''}${body.borderless?' hud-ai-borderless':''}"${!translateMode?` style="flex:0 0 auto;--hud-content-lines:${body.contentLines}"`:''}>` +
@@ -1935,7 +1986,7 @@ import { LocalAgreement } from './local-agreement.mjs';
         if(headPaused){
           if(!nativeHeadBlank){
             if(!await hudTransport.call(()=>bridge.rebuildPageContainer(blankHeadPage())))throw Error('빈 화면 전환 실패');
-            nativeHeadBlank=true;nativePickerKey='';nativeBodyLayoutKey='';nativeHeaderLayoutKey='';lastHudIconKeys.clear();
+            nativeHeadBlank=true;nativePickerKey='';nativeBodyLayoutKey='';nativeHeaderLayoutKey='';lastNativeHeaderText='';
           }
           pendingHUD.clear();if(!headPaused)continue;break;
         }
@@ -1969,18 +2020,15 @@ import { LocalAgreement } from './local-agreement.mjs';
           if(translate || !body.show || body.images || (!body.cards && !body.titleHeight))pendingHUD.delete(9);
           if(!(body.cards?.length>1)){pendingHUD.delete(10);pendingHUD.delete(12);}
           if(!body.showTranscript)pendingHUD.delete(4);
-          lastHudIconKeys.clear();pendingHUD.delete(5);pendingHUD.delete(6);pendingHUD.delete(11);queueHudIcons(true);
+          lastNativeHeaderText=page.textObject.find(c=>c.containerID===3)?.content || '';
           if(body.images){
-            pendingHUD.delete(5);pendingHUD.delete(6);
             chatImageContainers(body.images.length).forEach((container,index)=>{
               pendingHUD.set(container.containerID,{containerID:container.containerID,containerName:container.containerName,imageData:body.images[index]});
             });
           }
           continue;
         }
-        if(body.images){pendingHUD.delete(5);pendingHUD.delete(6);}
-        if(body.cards?.length>1 && !header.iconOnly)pendingHUD.delete(7);
-        if(subtitleOnly())for(const id of [...pendingHUD.keys()])if(![1,11,...(hudImagesDisabled?[3]:[])].includes(id))pendingHUD.delete(id);
+        if(subtitleOnly())for(const id of [...pendingHUD.keys()])if(![1,3].includes(id))pendingHUD.delete(id);
         if(!pendingHUD.size)break;
         const [id, update] = pendingHUD.has(1)?[1,pendingHUD.get(1)]:pendingHUD.entries().next().value;
         pendingHUD.delete(id);
@@ -1990,19 +2038,9 @@ import { LocalAgreement } from './local-agreement.mjs';
             if(result!=='success')throw Error(`이미지 전송 실패: ${result}`);
           }catch(error){
             if(!hudTransport.ready)throw error;
-            console.warn('Chat screenshot unavailable; showing text:',error);
-            answerImages=[];
+            console.warn('Chat image unavailable; showing text:',error);
+            clearAnswerImages();
             renderLiveHUD();
-          }
-        }else if(update.icon){
-          try{
-            const imageData=await hudIcons.load(update.icon,hudLuminance(hudTextBrightness(update.containerID)));
-            const result=await hudTransport.call(()=>bridge.updateImageRawData({containerID:update.containerID,containerName:update.containerName,imageData}));
-            if(result!=='success')throw Error(`아이콘 전송 실패: ${result}`);
-          }catch(error){
-            if(!hudTransport.ready)throw error;
-            console.warn('HUD image unavailable; keeping text updates:',error);
-            hudImagesDisabled=true;pendingHUD.delete(5);pendingHUD.delete(6);pendingHUD.delete(11);queueHudIcons();
           }
         }else{
           const {auditHints:shownHints=[],translationPaint:paint,...payload}=update;sendingHintMeta=shownHints;sendingPaint=paint?.content===payload.content?paint:null;
@@ -2026,7 +2064,7 @@ import { LocalAgreement } from './local-agreement.mjs';
   function renderHUDStatus() {
     const date=new Date();
     const text = hudStatusText(glassesBattery,date);
-    els.hudStatus.textContent = text;
+    if(els.hudStatus)els.hudStatus.textContent = text;
     if (displayReady && !iconOnlyHeader() && !subtitleOnly() && text !== lastStatus) {
       pendingHUD.set(2, {containerID: 2, containerName: 'status', content: rightAlignedStatusText(glassesBattery,date)});
       flushHUD();
@@ -2034,45 +2072,54 @@ import { LocalAgreement } from './local-agreement.mjs';
     lastStatus = text;
   }
 
-  function currentTranslationHeader(messageOnly=false){
-    return translationHeaderText({messageOnly,imageIcons:true,source:translationDirection.pair.split('>')[0] || config.translateSourceLang || 'auto',target:translationDirection.pair.split('>')[1] || config.translateTargetLang,
+  function currentTranslationHeader(){
+    const micOn=captureListening();
+    return translationHeaderText({
+      compact:subtitleOnly(),
+      source:translationDirection.pair.split('>')[0] || config.translateSourceLang || 'auto',
+      target:translationDirection.pair.split('>')[1] || config.translateTargetLang,
+      micOn,
       running:isRecording || capturePreparing || processingAI || isThinking || translating,
-      listening:captureListening(),detail:captureStatus(),
-      phase:(isThinking || processingAI)?aiPhaseTitle:'',phaseDetail:(isThinking || processingAI)?aiPhaseDetail:'',translating,
-      error:captureFailure || micCloseUncertain?'오류':translationFailure});
+      listening:micOn,
+      detail:captureStatus() || (draining || pendingClips.length?'전사 중...':''),
+      phase:(isThinking || processingAI)?aiPhaseTitle:'',
+      translating,
+      elapsedSec:currentPhaseElapsedSec(),
+      error:captureFailure || micCloseUncertain?'오류':translationFailure
+    });
   }
   function captureListening(){return (config.audioInputSource!=='glasses' || hudTransport.connected) && isRecording && !capturePreparing && !pendingMicOpen && !micCloseUncertain && !micStopPromise;}
   function captureStatus(){
     if(config.audioInputSource==='glasses' && !hudTransport.connected)return '안경 연결 대기';
-    if(micStopPromise || pendingMicCloses.size)return '마이크 정지중';
-    if(pendingMicOpen)return '마이크 연결중';
-    if(capturePreparing)return '음성 엔진 준비중';
-    if(!captureListening())return '대기중';
-    if(!receivedCaptureAudio)return '오디오 수신 대기';
-    if(activeFinalClip?.busyAttempts)return '전사 처리 대기';
+    if(micStopPromise || pendingMicCloses.size)return '마이크 정지 중...';
+    if(pendingMicOpen)return '마이크 연결 중...';
+    if(capturePreparing)return '음성 엔진 준비 중...';
+    if(!captureListening())return '';
+    if(!receivedCaptureAudio)return '듣는 중';
+    if(activeFinalClip?.busyAttempts)return '전사 처리 중...';
     return '';
   }
-  function setHUDNotice(message) {
+  function setHUDNotice() {
     queueHudIcons();
-    message=currentHUDHeader();
-    if(els.hudNotice.textContent===message)return;
-    els.hudNotice.textContent = message;
-    if(iconOnlyHeader() || subtitleOnly())return;
-    // The left header is bounded so a long wake word cannot wrap into the body.
-    const content = nativeHUDNotice();
-    if (displayReady) {
-      pendingHUD.set(3, {containerID:3,containerName:'notice',content});
-      flushHUD();
-    }
   }
-  function currentHUDHeader(messageOnly=false){
+  function currentHUDHeader(){
     const mode=normalizeGlassesMode(config.glassesMode);
-    if(mode==='translate')return currentTranslationHeader(messageOnly);
+    if(mode==='translate')return currentTranslationHeader();
+    const micOn=captureListening();
     const error=micCloseUncertain?'마이크 종료 확인 실패':captureFailure?'전사 오류':'';
-    const detail=captureStatus() || (pendingTrigger?'질문 대기':draining || pendingClips.length?'전사 처리':'');
-    return modeHeaderText({mode,messageOnly,imageIcons:true,hint:config.aiHintMode!==false,listening:captureListening(),
+    const detail=captureStatus() || (pendingTrigger?'질문 대기':draining || pendingClips.length?'전사 중...':'');
+    return modeHeaderText({
+      mode,
+      compact:iconOnlyHeader(),
+      micOn,
+      listening:micOn,
       running:isRecording || capturePreparing || processingAI || isThinking || draining || pendingClips.length>0,
-      phase:(isThinking || processingAI)?aiPhaseTitle:'',phaseDetail:(isThinking || processingAI)?aiPhaseDetail:'',error,detail,trigger:triggerLabels()[0] || ''});
+      phase:(isThinking || processingAI)?aiPhaseTitle:'',
+      elapsedSec:currentPhaseElapsedSec(),
+      error,
+      detail,
+      trigger:triggerLabels()[0] || ''
+    });
   }
   function triggerLabels() {
     const seen = new Set();
@@ -2086,13 +2133,13 @@ import { LocalAgreement } from './local-agreement.mjs';
   function renderLiveHUD(overridePageInfo) {
     updateCaptionExpiry();
     if(headPaused){
-      els.hudScreen.innerHTML='<div class="hud-head-paused">화면/STT 일시정지 · 고개 제스처 또는 재개 버튼으로 다시 켜기</div>';
+      if(els.hudScreen)els.hudScreen.innerHTML='<div class="hud-head-paused">화면/STT 일시정지 · 고개 제스처 또는 재개 버튼으로 다시 켜기</div>';
       els.headResume.hidden=false;flushHUD();return;
     }
     queueHudIcons();
     if(subtitleOnly()){const text=subtitleWindow();renderHUDContainers(text,text,'','','',1);return;}
     const chromeTranslateMode=normalizeGlassesMode(config.glassesMode)==='translate' && config.chromeTranslation!==false;
-    const notice=currentHUDHeader();if(els.hudNotice.textContent!==notice)setHUDNotice(notice);
+    const notice=currentHUDHeader();if(!els.hudNotice || els.hudNotice.textContent!==notice)setHUDNotice(notice);
     const triggerQuestion=normalizeGlassesMode(config.glassesMode)==='ai' && config.triggerTranscriptOnly?triggerTranscriptText():'';
     const transcriptRaw=visibleAITranslation() || triggerQuestion || buildTranscriptSectionText();
     const body=currentBodyLayout();
@@ -2102,6 +2149,12 @@ import { LocalAgreement } from './local-agreement.mjs';
 
 
     if(normalizeGlassesMode(config.glassesMode)==='chat'){
+      if(body.images && answerText){
+        const win=sliceHUDWindow(aiPresentationText(),aiScrollOffset,aiVisibleLines(),AI_BOX_WIDTH_PX);
+        const ratio=win.maxOffset>0?win.offsetLine/win.maxOffset:0;
+        renderHUDContainers(answerText,win.visibleText,'이미지 · 탭하여 닫기','',overridePageInfo || `P ${win.page}/${win.totalPages}`,ratio);
+        return;
+      }
       const chatInputSlice=sliceHUDWindow(buildChatInputBarText(),Infinity,2,TRANSCRIPT_WIDTH_PX);
       const chatBottomNative=`${horizontalHUDRule(TRANSCRIPT_WIDTH_PX)}\n${chatInputSlice.visibleText || '> 듣는 중...'}`;
       if(aiChatHistory.length){
@@ -2351,7 +2404,12 @@ import { LocalAgreement } from './local-agreement.mjs';
     renderLiveHUD();persistSettings().catch(console.warn);
   }
   function dismissAIWindow(cardID){
-    if(normalizeGlassesMode(config.glassesMode)!=='ai' || !answerText)return false;
+    const mode=normalizeGlassesMode(config.glassesMode);
+    if(mode==='chat'){
+      if(!answerImages.length)return false;
+      clearAnswerImages();aiScrollOffset=0;renderLiveHUD();return true;
+    }
+    if(mode!=='ai' || !answerText)return false;
     hintHistory.exit();
     const stacked=hintStackActive();
     cancelCurrentVoiceQuestion();
@@ -2361,6 +2419,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     aiAbortedByModeSwitch=true;if(activeAIJob?.hint)activeAIJob.cancelReason='user_dismissed';aiAbortController?.abort();hintLifetime.clear();
     clearTimeout(answerTimer);stopAIAutoScroll();
     if(stacked){hintStack.remove(typeof cardID==='string'?cardID:undefined);return true;}
+    clearAnswerImages();
     clearHintStack();answerText=answerTitle=answerVoicePrompt='';answerAutoCloseEligible=false;aiScrollOffset=0;answerHoldUntil=0;
     renderLiveHUD();return true;
   }
@@ -2369,6 +2428,7 @@ import { LocalAgreement } from './local-agreement.mjs';
   function fitHintContent(text){return limitHUDResponse(text.replace(/\s*[\r\n\u2028\u2029]\s*/gu,' '));}
   function syncCaptureSettings(){
     els.aiForeignTranslation.checked=config.aiForeignTranslation;
+    if(els.chatInputMode)els.chatInputMode.value=normalizeChatInputMode(config.chatInputMode);
     syncModeUI();syncGlassesInputUI();
     els.audioInputSource.value=config.audioInputSource;
     els.sttEngine.value=config.sttEngine;
@@ -2380,8 +2440,17 @@ import { LocalAgreement } from './local-agreement.mjs';
     if(!Object.entries(patch).some(([key,value])=>JSON.stringify(value)!==JSON.stringify(pendingSettings[key] ?? config[key])))return inputSwitchPromise;
     // These controls affect only future PCM frames or translation requests.
     // Reopening STT here flushes a segment and competes with its finalization.
-    if(!inputSwitchPromise && Object.keys(patch).every(key=>['glassesInput','translationEngine'].includes(key))){
+    if(!inputSwitchPromise && Object.keys(patch).every(key=>['glassesInput','translationEngine','chatInputMode'].includes(key))){
       Object.assign(config,patch);settingsEdited=true;config.chromeTranslation=config.translationEngine!=='llm';
+      if(patch.chatInputMode){
+        config.chatInputMode=normalizeChatInputMode(config.chatInputMode);
+        chatLongPressListening=false;
+        if(isChatLongPressMode()){
+          if(isRecording)stopVoiceRecording(false).catch(console.warn);
+        }else{
+          ensureAlwaysOnMic();
+        }
+      }
       if(patch.glassesInput){
         activeGlassesInput=normalizeGlassesInput(config.glassesInput);
         activeInputProcessor.configure(activeGlassesInput);
@@ -2415,15 +2484,19 @@ import { LocalAgreement } from './local-agreement.mjs';
           if(starting)await starting.catch(()=>{});
           if(micMayBeOpen || pendingMicOpen || micCloseUncertain || pendingMicCloses.size)throw Error('기존 마이크 종료를 확인한 뒤 다시 변경해 주세요.');
           const next=pendingSettings;pendingSettings={};
+          const wasChatLongPress=isChatLongPressMode();
           const preserveDisplay=config.glassesMode==='translate' && (!next.glassesMode || next.glassesMode==='translate');
           Object.assign(config,next);config.chromeTranslation=config.translationEngine!=='llm';
+          config.chatInputMode=normalizeChatInputMode(config.chatInputMode);
+          chatLongPressListening=false;
           recognitionEpoch++;
           resetQueuesForModeSwitch(config.glassesMode,true,preserveDisplay);
           syncCaptureSettings();await persistSettings();
           // Translation preparation may fall back to LLM; STT readiness is checked before opening.
           await prepareSelectedTranslation().catch(()=>{});
           if(Object.keys(pendingSettings).length)continue;
-          if(resumeAfterSettings)await toggleVoiceRecording({fromSourceSwitch:true});
+          if(isChatLongPressMode())autoPrepareEngines();
+          else if(resumeAfterSettings || (wasChatLongPress && shouldKeepMicOn()))await toggleVoiceRecording({fromSourceSwitch:true});
           else autoPrepareEngines();
         }while(Object.keys(pendingSettings).length);
       }catch(error){pendingSettings={};syncCaptureSettings();els.hintStatus.textContent=`설정 변경 실패 · ${error.message}`;setVoiceHint(`설정 변경 실패 · ${error.message}`);}
@@ -2446,11 +2519,12 @@ import { LocalAgreement } from './local-agreement.mjs';
     config.hintContextTokens=normalizeHintBudget(els.hintContextTokens.value);
     config.hintSensitivity=els.hintSensitivity.value || 'balanced';
     config.hintWebSearch=els.hintWebSearch?.checked!==false;
-    config.aiHeaderLayout=normalizeAIHeaderLayout(els.aiHeaderLayout.value);config.aiIconPosition=normalizeAIIconPosition(els.aiIconPosition.value);
+    config.aiHeaderLayout=normalizeAIHeaderLayout(els.aiHeaderLayout.value);if(els.aiIconPosition)config.aiIconPosition=normalizeAIIconPosition(els.aiIconPosition.value);
     config.hideTranscript=els.hideTranscript.checked===true;
     config.triggerTranscriptOnly=els.triggerTranscriptOnly.checked===true;
     config.hintCardCount=hintCardCount(els.hintCardCount.value);config.hintAutoClose=els.hintAutoClose.checked===true;config.hintSecondsPerLine=secondsPerHintLine(els.hintSecondsPerLine.value);
     if (els.glassesMode?.value) config.glassesMode = normalizeGlassesMode(els.glassesMode.value);
+    if (els.chatInputMode?.value) config.chatInputMode = normalizeChatInputMode(els.chatInputMode.value);
     if (els.translateSourceLang?.value) config.translateSourceLang = els.translateSourceLang.value;
     if (els.translateTargetLang?.value) config.translateTargetLang = els.translateTargetLang.value;
     config.voiceMode = 'continuous';
@@ -2925,6 +2999,10 @@ import { LocalAgreement } from './local-agreement.mjs';
           aiChatHistory.startTurn(chatTurnId,prompt);
           els.chatQuestion.textContent=prompt;
           els.hintStatus.textContent='AI 채팅 · 대화 히스토리에 추가됨';
+          if(isChatLongPressMode()){
+            chatLongPressListening=false;
+            stopVoiceRecording(false).catch(console.warn);
+          }
           renderLiveHUD();
           enqueueAI(clip.segmentId,prompt,'','chat',clipTargetLang,{directQuestion:true,forceSearch:directIntent.search,chatSession:true,chatTurnId,traceId:clip.segmentId,chatEpoch});
           continue;
@@ -3118,12 +3196,13 @@ import { LocalAgreement } from './local-agreement.mjs';
         if(job.hint && !hintGate.relevant(job,job.hintPlan?.topic)){auditHint(job,'skipped',{reason:hintGate.rejectionReason(job)});hintGate.complete(job);continue;}
         if(job.hint && !hintGate.beginGeneration(job)){auditHint(job,'skipped',{reason:hintGate.rejectionReason(job)});hintGate.complete(job);continue;}
         activeAIJob=job;
-        answerImages=[];
+        clearAnswerImages();
         if(job.traceId)voiceLatency.mark(job.traceId,'chat_start');
         if(translationStale(job) || job.chatEpoch && job.chatEpoch!==chatEpoch){finishWakeJob(job.wakeToken);continue;}
         if(job.mode==='translate')translationFailure='';
         aiScrollOffset = 0;
-        aiPhaseTitle = job.mode === 'translate' ? '번역 및 답변 생성 중' : '생각 중';
+        aiPhaseStartedAt = Date.now();
+        aiPhaseTitle = job.mode === 'translate' ? (job.replyOnly ? '예상답변 생성 중' : '번역 중') : '생각 중';
         aiPhaseDetail = '';
         aiReasoningPreview = '';
         if(!job.hint && !captureFailure)setHUDNotice(isRecording ? 'AI 답변 중 · 전사 계속' : '녹음 정지 · AI 답변 중');
@@ -3134,6 +3213,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     } finally {
       activeAIJob=null;
       processingAI = false;
+      aiPhaseStartedAt = 0;
       stopThinkingAnimation();
       if (!aiAbortedByModeSwitch) {
         const win = sliceHUDWindow(aiPresentationText(), 0, aiVisibleLines(), AI_BOX_WIDTH_PX);
@@ -3574,18 +3654,21 @@ import { LocalAgreement } from './local-agreement.mjs';
         if(hintGate.identicalCue(hintText,visibleHintTexts)){hintSkipReason='already_visible';els.hintStatus.textContent='동일한 힌트가 이미 표시됨 · 현재 카드 유지';return;}
         if(controller.signal.aborted)return;
       }
-      if(activeMode==='ai' && !options.hint){
-        const {text, paths}=splitChatImages(extractVisibleAndReasoning(rawAnswer).visibleText);
+      if((activeMode==='ai' || activeMode==='chat') && !options.hint){
+        const {text, paths, captions=[]}=splitChatImages(extractVisibleAndReasoning(rawAnswer).visibleText);
         if(paths.length){
           if(controller.signal.aborted || requestChatScope!==chatScope())return;
           deadline.touch();
           const imageServer=config.serverUrl,imageHeaders=getAuthHeaders();
-          const settled=await Promise.allSettled(paths.map(path=>fetchChatImage(gatewayFetch,imageServer,path,imageHeaders,controller.signal)));
+          const previewBlobs=new Array(paths.length).fill(null);
+          const settled=await Promise.allSettled(paths.map((path,index)=>fetchChatImage(gatewayFetch,imageServer,path,imageHeaders,controller.signal,{onBlob:blob=>{previewBlobs[index]=blob;}})));
           if(controller.signal.aborted || requestChatScope!==chatScope() || options.chatEpoch && options.chatEpoch!==chatEpoch)return;
           answerImages=settled.filter(result=>result.status==='fulfilled').map(result=>result.value);
           answerImageScope=requestChatScope;
           answerImageRevision++;
-          rawAnswer=answerImages.length ? (text || '화면 캡처') : [text,'화면 캡처를 불러오지 못했습니다.'].filter(Boolean).join('\n');
+          renderPhoneAnswerImages(previewBlobs,captions);
+          const fallbackLabel=captions.find(Boolean) || '이미지';
+          rawAnswer=answerImages.length ? (text || fallbackLabel) : [text,'이미지를 불러오지 못했습니다.'].filter(Boolean).join('\n');
         }
       }
       if(options.hint){
@@ -3951,6 +4034,20 @@ import { LocalAgreement } from './local-agreement.mjs';
     if (els.modeBtnAi) els.modeBtnAi.addEventListener('click', () => setGlassesMode('ai', true));
     if (els.modeBtnChat) els.modeBtnChat.addEventListener('click', () => setGlassesMode('chat', true));
     if (els.modeBtnTranslate) els.modeBtnTranslate.addEventListener('click', () => setGlassesMode('translate', true));
+    if (els.chatInputMode) {
+      els.chatInputMode.addEventListener('change', () => {
+        settingsEdited = true;
+        config.chatInputMode = normalizeChatInputMode(els.chatInputMode.value);
+        chatLongPressListening = false;
+        if (isChatLongPressMode()) {
+          if (isRecording) stopVoiceRecording(false).catch(console.warn);
+        } else {
+          ensureAlwaysOnMic();
+        }
+        renderLiveHUD();
+        persistSettings().catch(console.warn);
+      });
+    }
     if (els.glassesMode) {
       els.glassesMode.addEventListener('change', () => {
         settingsEdited = true;
@@ -4001,7 +4098,15 @@ import { LocalAgreement } from './local-agreement.mjs';
     els.hintAutoClose.addEventListener('change',updateHintLifetimeSettings);
     els.hintSecondsPerLine.addEventListener('change',updateHintLifetimeSettings);
     els.triggerTranscriptOnly.addEventListener('change',setTriggerTranscriptOnly);
-    els.hudScreen.addEventListener('click',event=>{const card=event.target?.closest?.('.hud-ai-box');if(card)dismissAIWindow(card.dataset?.hintCard);});
+    if (els.themeToggle) {
+      els.themeToggle.addEventListener('click', () => {
+        const next = THEME_MODES[(THEME_MODES.indexOf(currentThemeMode) + 1) % THEME_MODES.length];
+        applyPhoneTheme(next, true);
+      });
+    }
+    if (els.hudScreen) {
+      els.hudScreen.addEventListener('click',event=>{const card=event.target?.closest?.('.hud-ai-box');if(card)dismissAIWindow(card.dataset?.hintCard);});
+    }
     for(const el of [els.translationLayout,els.subtitleLines])el.addEventListener('change',()=>{
       settingsEdited=true;
       const entering=config.translationLayout!=='subtitles' && els.translationLayout.value==='subtitles';
@@ -4012,8 +4117,10 @@ import { LocalAgreement } from './local-agreement.mjs';
       config.translationLayout=els.translationLayout.value;config.subtitleLines=Number(els.subtitleLines.value);syncTranslationLayoutControls();syncAIHeaderControls();renderLiveHUD();persistSettings().catch(console.warn);
     });
     els.aiHeaderLayout.addEventListener('change',()=>{settingsEdited=true;config.aiHeaderLayout=normalizeAIHeaderLayout(els.aiHeaderLayout.value);syncAIHeaderControls();renderLiveHUD();persistSettings().catch(console.warn);});
-    els.aiIconPosition.addEventListener('input',()=>updateAIIconPosition());
-    els.aiIconPosition.addEventListener('change',()=>updateAIIconPosition(true));
+    if (els.aiIconPosition) {
+      els.aiIconPosition.addEventListener('input',()=>updateAIIconPosition());
+      els.aiIconPosition.addEventListener('change',()=>updateAIIconPosition(true));
+    }
     els.hudDimLevel.addEventListener('input',updateHUDDimming);
     for(const el of [els.hudDimEnabled,els.hudFullTranscript,els.hudFullAI])el.addEventListener('change',updateHUDDimming);
     els.hideTranscript.addEventListener('change',()=>setTranscriptHidden(els.hideTranscript.checked));

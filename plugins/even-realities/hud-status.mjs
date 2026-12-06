@@ -32,46 +32,37 @@ export function hudNoticeText(message,width=396) {
   return chars.slice(0,lo).join('').trimEnd()+'…';
 }
 
-export function modeHeaderText({mode='ai',hint=true,source='en',target='ko',running=false,listening=running,phase='',phaseDetail='',translating=false,error='',detail='',trigger='',imageIcons=false,messageOnly=false}={}){
-  detail=error || detail || (listening?'듣는중':'-');
-  if(!error && translating)detail='번역 처리';
-  else if(!error && phase){
+export function modeHeaderText({mode='ai',source='auto',target='ko',running=false,listening=running,micOn,phase='',translating=false,error='',detail='',trigger='',compact=false,elapsedSec=null}={}){
+  const isMicOn=typeof micOn==='boolean'?micOn:!!listening;
+  const micGlyph=isMicOn?'●':'○';
+  const explicitSec=Number.isFinite(Number(elapsedSec)) && Number(elapsedSec)>0?` ${Math.round(Number(elapsedSec))}초`:'';
+  let status=error || '';
+  if(!status && translating){
+    status=`번역 중...${explicitSec}`;
+  }else if(!status && phase){
     const cleanPhase=String(phase).replace(/[.…]+\s*$/u,'').trim();
-    const match=cleanPhase.match(/(\d{1,3})%/u);
-    const pct=match?` ${Math.min(100,Number(match[1]))}%`:'';
+    const pctMatch=cleanPhase.match(/(\d{1,3})%/u);
+    const pct=pctMatch?` ${Math.min(100,Number(pctMatch[1]))}%`:'';
     const secMatch=cleanPhase.match(/(\d+)\s*초/u);
-    const sec=secMatch?` ${secMatch[1]}초`:'';
-    if(/프롬프트/u.test(cleanPhase))detail='프롬프트 처리'+pct;
-    else if(/모델.*(?:로딩|로드)/u.test(cleanPhase))detail='모델 로딩'+pct;
-    else if(/번역/u.test(cleanPhase))detail='번역 처리';
-    else if(/네이버\s*검색/u.test(cleanPhase))detail='네이버 검색중';
-    else if(/나무위키/u.test(cleanPhase))detail='나무위키 검색중';
-    else if(/웹\s*페이지\s*읽/u.test(cleanPhase))detail='웹페이지 읽는중';
-    else if(/소스\s*읽/u.test(cleanPhase))detail='소스 읽는중';
-    else if(/메모리\s*검색|기억/u.test(cleanPhase))detail='기억 조회중';
-    else if(/메모리\s*읽/u.test(cleanPhase))detail='메모리 읽는중';
-    else if(/메모리\s*삭제/u.test(cleanPhase))detail='메모리 삭제중';
-    else if(/명령어\s*실행/u.test(cleanPhase))detail='명령어 실행중';
-    else if(/시간/u.test(cleanPhase))detail='시간 확인';
-    else if(/위치/u.test(cleanPhase))detail='위치 확인';
-    else if(/스킬/u.test(cleanPhase))detail=phaseDetail?`스킬: ${phaseDetail}`:'스킬 적용';
-    else if(/도구\s*실행\s*실패/u.test(cleanPhase))detail='도구 실패';
-    else if(/도구\s*실행.*완료/u.test(cleanPhase))detail='도구 완료';
-    else if(/도구\s*실행\s*중/u.test(cleanPhase))detail=cleanPhase.replace(/^도구\s*실행\s*중\s*/u,'도구: ') || '도구 실행중';
-    else if(/웹|검색/u.test(cleanPhase))detail='웹검색중';
-    else if(/생각/u.test(cleanPhase))detail=/완료|동안/u.test(cleanPhase)?'생각 완료':'생각중'+sec;
-    else if(/답변.*(?:작성|생성)/u.test(cleanPhase))detail='답변 생성';
-    else if(/지식|정보/u.test(cleanPhase))detail='정보 조회중';
-    else detail=cleanPhase;
-    if(phaseDetail && /검색중|읽는중|조회중|실행중/u.test(detail)){
-      const compactDetail=String(phaseDetail).replace(/^(?:검색어|페이지 열기|소스 읽기|메모리 검색|명령어 실행)\s*:\s*/u,'').replace(/\s+/gu,' ').trim();
-      if(compactDetail)detail+=` (${compactDetail.slice(0,18)}${compactDetail.length>18?'…':''})`;
-    }
+    const sec=explicitSec || (secMatch?` ${secMatch[1]}초`:'');
+    if(/예상\s*답변|긍정.*부정|답변\s*예시/u.test(cleanPhase))status=`예상답변 생성 중...${sec}`;
+    else if(/번역/u.test(cleanPhase))status=`번역 중...${sec}`;
+    else if(/생각/u.test(cleanPhase))status=/완료|동안/u.test(cleanPhase)?'생각 완료':`생각 중...${sec}`;
+    else if(/프롬프트/u.test(cleanPhase))status=`처리 중...${pct || sec}`;
+    else if(/모델.*(?:로딩|로드)/u.test(cleanPhase))status=`모델 로딩...${pct || sec}`;
+    else if(/웹|네이버|나무위키|검색|소스|메모리|기억|명령어|시간|위치|스킬|도구|지식|정보|답변.*(?:작성|생성)|처리/u.test(cleanPhase))status=`처리 중...${sec}`;
+    else status=cleanPhase+sec;
+  }else if(!status){
+    status=detail || (isMicOn?'듣는 중':'음성인식 꺼짐');
   }
-  if(messageOnly)return `| ${detail}`;
-  const runIcon=imageIcons?'':running?'●':'○';
-  const label=mode==='translate'?`[번역] ${String(source).toUpperCase()}→${String(target).toUpperCase()}`:mode==='chat'?'[채팅]':(trigger?`[AI ${imageIcons?'':'▶'}${trigger}]`:'[AI]');
-  return `${label}${runIcon?' '+runIcon:''} | ${detail}`;
+  if(compact)return `${micGlyph} ${status}`;
+  const normalized=normalizeGlassesMode(mode);
+  const label=normalized==='translate'
+    ?`[${String(source || 'auto').toUpperCase()} ⇔ ${String(target || 'ko').toUpperCase()}]`
+    :normalized==='chat'
+      ?'[CHAT]'
+      :(trigger?`[AI ${trigger}]`:'[AI]');
+  return `${label} ${micGlyph} ${status}`;
 }
 
 export function translationHeaderText(options={}){

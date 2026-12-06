@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const src = fs.readFileSync('plugin.js','utf8').replace(/^import .*\n/gm, '').replace('  function enqueueClip(', `  window.__queueTest={ai(){resetQueuesForModeSwitch('ai');config.glassesMode='ai';captureFailure='';isRecording=true;segmenter=new SpeechSegmenter();},resetCaptureBuffer(){resetQueuesForModeSwitch(config.glassesMode,true,true);renderLiveHUD();},ensureModel:ensureModelLoaded,gateway:gatewayFetch,refreshIcons(){queueHudIcons(true);},headerMode(mode){config.glassesMode=mode;renderLiveHUD();},iconPhase(phase,error=''){aiPhaseTitle=phase;aiPhaseDetail='';aiStatusError=error;processingAI=!!phase;renderLiveHUD();},microphone:toggleVoiceRecording,dismiss:dismissAIWindow,headIMU:handleHeadIMU,headWait(){return headTransition?.catch(()=>{});},headState(){return {paused:headPaused,imu:headImuActive,phase:headCalibrationPhase,uncertain:micCloseUncertain};},audit:hintAudit,metrics:translationMetrics,queryChat:queryDKSTChat,forceRebuild(render=true){nativeBodyLayoutKey='';if(render)renderLiveHUD();},previewDuringSave(id){activeUtterance={id,agreement:new LocalAgreement()};pendingPreview={bytes:new Uint8Array(6400),sessionId,segmentId:id,engine:activeSttEngine,revision:1,startedAt:new Date().toISOString(),endedAt:new Date().toISOString(),mode:'translate',sourceLang:'en',targetLang:'ko'};drainPreview();},stack:hintStack,addHint(title,text,auditMeta){displayHintCard({topic:title,kind:'key',evidence:title,auditMeta},text);},reviseTranscript:reconcileHintTranscript,lifetime:hintLifetime,showHint(title,text,transcript){answerAutoCloseEligible=!!text;answerVoicePrompt='';answerTitle=title;answerText=text;captionFinal=transcript;captionStable=captionDraft='';startHintLifetime();renderLiveHUD();},enableIcons(){hudImagesDisabled=false;lastHudIconKeys.clear();},sttPayload,settings:applyLiveSettings,preview:observeAIPreview,hintGate,liveTranslations,translationHistory,enqueueClip,drainAI,drainClips,stopVoiceRecording,reset(){resetQueuesForModeSwitch('translate');config.glassesMode='translate';},state(){return{received:receivedCaptureAudio,bytes:recordedBytes,captureStatus:captureStatus(),answer:answerText,title:answerTitle,ids:pendingClips.map(c=>c.segmentId),failure:captureFailure,recording:isRecording,engine:activeSttEngine,mode:config.glassesMode,active:activeUtterance?.id,previewBusy};},record(){isRecording=true;segmenter=new SpeechSegmenter();}};
+const src = fs.readFileSync('plugin.js','utf8').replace(/^import .*\n/gm, '').replace('  function enqueueClip(', `  window.__queueTest={ai(){resetQueuesForModeSwitch('ai');config.glassesMode='ai';captureFailure='';isRecording=true;segmenter=new SpeechSegmenter();},resetCaptureBuffer(){resetQueuesForModeSwitch(config.glassesMode,true,true);renderLiveHUD();},ensureModel:ensureModelLoaded,gateway:gatewayFetch,refreshIcons(){queueHudIcons(true);},headerMode(mode){config.glassesMode=mode;renderLiveHUD();},iconPhase(phase,error=''){aiPhaseTitle=phase;aiPhaseDetail='';aiStatusError=error;processingAI=!!phase;renderLiveHUD();},microphone:toggleVoiceRecording,dismiss:dismissAIWindow,headIMU:handleHeadIMU,headWait(){return headTransition?.catch(()=>{});},headState(){return {paused:headPaused,imu:headImuActive,phase:headCalibrationPhase,uncertain:micCloseUncertain};},audit:hintAudit,metrics:translationMetrics,queryChat:queryDKSTChat,forceRebuild(render=true){nativeBodyLayoutKey='';if(render)renderLiveHUD();},previewDuringSave(id){activeUtterance={id,agreement:new LocalAgreement()};pendingPreview={bytes:new Uint8Array(6400),sessionId,segmentId:id,engine:activeSttEngine,revision:1,startedAt:new Date().toISOString(),endedAt:new Date().toISOString(),mode:'translate',sourceLang:'en',targetLang:'ko'};drainPreview();},stack:hintStack,addHint(title,text,auditMeta){displayHintCard({topic:title,kind:'key',evidence:title,auditMeta},text);},reviseTranscript:reconcileHintTranscript,lifetime:hintLifetime,showHint(title,text,transcript){answerAutoCloseEligible=!!text;answerVoicePrompt='';answerTitle=title;answerText=text;captionFinal=transcript;captionStable=captionDraft='';startHintLifetime();renderLiveHUD();},enableIcons(){hudImagesDisabled=false;lastNativeHeaderText='';},sttPayload,settings:applyLiveSettings,preview:observeAIPreview,hintGate,liveTranslations,translationHistory,enqueueClip,drainAI,drainClips,stopVoiceRecording,reset(){resetQueuesForModeSwitch('translate');config.glassesMode='translate';},state(){return{received:receivedCaptureAudio,bytes:recordedBytes,captureStatus:captureStatus(),answer:answerText,title:answerTitle,ids:pendingClips.map(c=>c.segmentId),failure:captureFailure,recording:isRecording,engine:activeSttEngine,mode:config.glassesMode,active:activeUtterance?.id,previewBusy};},record(){isRecording=true;segmenter=new SpeechSegmenter();}};
   function enqueueClip(`);
 const elements = new Map();
 function element(id) {
@@ -238,16 +238,12 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.deepEqual(normalizeModels({models:[{name:{bad:true}},{id:'[object Object]'}]}),[]);
  vm.runInNewContext(src,context);
  await tick();
- assert.equal(startup.containerTotalNum,8,'waiting has three header images without reserving an empty AI box');
- assert.equal(startup.imageObject.length,3);
- assert.ok(element('hud-state-icon').src.endsWith('status-idle.png'));assert.ok(element('hud-mode-icon').src.endsWith('mode-ai.png'));
- assert.equal(startup.imageObject.find(c=>c.containerID===5).width,24);
- const hp=startup.textObject.find(c=>c.containerID===7),hw=startup.textObject.find(c=>c.containerID===8),hm=startup.imageObject.find(c=>c.containerID===5),hn=startup.textObject.find(c=>c.containerID===3);
- assert.equal(startup.textObject.find(c=>c.containerID===8).textColor,1);
+ assert.equal(startup.containerTotalNum,3,'waiting uses pure text header (status, notice, transcript) with 0 header images');
+ assert.equal(startup.imageObject.length,0,'header must not use bitmap images');
+ const hn=startup.textObject.find(c=>c.containerID===3);
  assert.equal(element('hud-transcript-body').style.color,'rgb(0, 64, 26)');assert.equal(element('hud-transcript-body').style.textShadow,'none');
- for(const id of [2,3,4,7])assert.equal(startup.textObject.find(c=>c.containerID===id).textColor,1,'secondary HUD content must start dim');
- assert.equal(element('hud-trigger-keyword').style.opacity,'0.25');
- assert.equal(hp.content,'[');assert.ok(hw.xPosition>=hp.xPosition+hp.width);assert.ok(hm.xPosition>=hw.xPosition+hw.width);assert.ok(hn.xPosition>=hm.xPosition+hm.width);assert.equal(hn.content,' ');
+ for(const id of [2,3,4])assert.equal(startup.textObject.find(c=>c.containerID===id).textColor,1,'secondary HUD content must start dim');
+ assert.equal(hn.xPosition,0);assert.equal(hn.width,396);assert.match(hn.content,/\[AI.*\] ○/);
  assert.ok(!startup.textObject.some(c=>c.containerID===1));
  const txArea=startup.textObject.find(c=>c.containerName==='transcript');
  assert.equal(txArea.yPosition,27);assert.equal(txArea.height,81);assert.equal(txArea.isEventCapture,1);
@@ -279,51 +275,37 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  // Optional AI header: exactly one right-edge image, with no stale text updates.
  const layoutMicCalls=audioCalls.length;
  element('ai-header-layout').value='status-icon';element('ai-header-layout').handlers.change();
- for(let i=0;i<150 && nativePage.imageObject.length!==1;i++)await new Promise(resolve=>setTimeout(resolve,20));
- assert.equal(nativePage.imageObject.length,1);assert.equal(nativePage.imageObject[0].containerID,11);assert.equal(nativePage.imageObject[0].xPosition,552);
- assert.ok(!nativePage.textObject.some(c=>[2,7,8].includes(c.containerID)),'compact header removes clock, prefix and wake word');
- assert.equal(nativePage.textObject.find(c=>c.containerID===3).content,' ');
+ for(let i=0;i<150 && nativePage.textObject.some(c=>c.containerID===2);i++)await new Promise(resolve=>setTimeout(resolve,20));
+ assert.equal(nativePage.imageObject.length,0,'compact text header uses 0 images');
+ assert.ok(!nativePage.textObject.some(c=>c.containerID===2),'compact header hides clock|battery');
+ assert.equal(nativePage.textObject.find(c=>c.containerID===3).width,576);
+ assert.match(nativePage.textObject.find(c=>c.containerID===3).content,/^[○●] /);
  assert.ok(element('hud-status-row').classList.contains('ai-icon-header'));
  assert.equal(JSON.parse(nativeSaved).aiHeaderLayout,'status-icon');
- assert.equal(element('ai-icon-position').disabled,false);
- for(const [position,x,label] of [[0,0,'좌 · 0px'],[123,123,'123px'],[124,124,'124px'],[276,276,'중앙 · 276px'],[400,400,'400px'],[552,552,'우 · 552px']]){
-  element('ai-icon-position').value=String(position);element('ai-icon-position').handlers.input();
-  for(let i=0;i<150 && nativePage.imageObject[0]?.xPosition!==x;i++)await new Promise(resolve=>setTimeout(resolve,20));
-  assert.equal(nativePage.imageObject[0].xPosition,x);
-  assert.equal(element('hud-status-row').style['--ai-icon-percent'],position/552*100+'%');
-  assert.equal(element('hud-status-row').style['--ai-icon-compensation'],position/552*24+'px');
-  assert.equal(element('ai-icon-position-value').textContent,label);
-  assert.equal(JSON.parse(nativeSaved).aiIconPosition,position);
-  const notice=nativePage.textObject.find(c=>c.containerID===3);
-  assert.ok(notice.xPosition+notice.width<=x || notice.xPosition>=x+24,'blank touch container must leave the icon unobscured');
- }
 
- const beforeDragRebuilds=rebuilds.length,beforeDragSaved=nativeSaved;
- for(let x=100;x<=277;x++){element('ai-icon-position').value=String(x);element('ai-icon-position').handlers.input();}
- assert.equal(nativeSaved,beforeDragSaved,'rapid dragging does not write native storage for each pixel');
- element('ai-icon-position').handlers.change();
- for(let i=0;i<150 && nativePage.imageObject[0]?.xPosition!==277;i++)await new Promise(resolve=>setTimeout(resolve,20));
- assert.equal(nativePage.imageObject[0].xPosition,277);assert.equal(JSON.parse(nativeSaved).aiIconPosition,277);
- assert.ok(rebuilds.length<=beforeDragRebuilds+1,'a rapid drag commits one coalesced native layout');
+ context.window.__queueTest.headerMode('chat');
+ for(let i=0;i<150 && nativePage.textObject.some(c=>c.containerID===2);i++)await new Promise(resolve=>setTimeout(resolve,20));
+ assert.equal(nativePage.imageObject.length,0);
+ assert.ok(!nativePage.textObject.some(c=>c.containerID===2),'chat mode also supports compact text header');
+ assert.ok(element('hud-status-row').classList.contains('ai-icon-header'));
 
  context.window.__queueTest.headerMode('translate');
- for(let i=0;i<150 && nativePage.imageObject.length!==3;i++)await new Promise(resolve=>setTimeout(resolve,20));
- assert.ok(nativePage.textObject.some(c=>c.containerID===2),'translation retains clock and full header with compact preference saved');
+ for(let i=0;i<150 && !nativePage.textObject.some(c=>c.containerID===2);i++)await new Promise(resolve=>setTimeout(resolve,20));
+ assert.equal(nativePage.imageObject.length,0);
+ assert.ok(nativePage.textObject.some(c=>c.containerID===2),'translation retains clock and full text header with compact preference saved');
  assert.ok(!element('hud-status-row').classList.contains('ai-icon-header'));
  context.window.__queueTest.headerMode('ai');
- for(let i=0;i<150 && nativePage.imageObject.length!==1;i++)await new Promise(resolve=>setTimeout(resolve,20));
- assert.equal(nativePage.imageObject.length,1);
+ for(let i=0;i<150 && nativePage.textObject.some(c=>c.containerID===2);i++)await new Promise(resolve=>setTimeout(resolve,20));
+ assert.equal(nativePage.imageObject.length,0);
 
- for(const [phase,key] of [['생각 중','status-thinking'],['프롬프트 처리 중 (32%)','status-prompt-2'],['프롬프트 처리 중','status-prompt-unknown'],['답변 작성 중','mode-ai']]){
+ for(const [phase,pattern] of [['생각 중',/생각 중\.\.\./],['프롬프트 처리 중 (32%)',/처리 중\.\.\. 32%/],['답변 작성 중',/처리 중\.\.\./]]){
   context.window.__queueTest.iconPhase(phase);for(let i=0;i<3;i++)await tick();
-  assert.ok(element('hud-state-icon').src.endsWith('/'+key+'.png'));assert.equal(nativePage.imageObject.length,1);
+  assert.match(element('hud-header-message').textContent,pattern);assert.equal(nativePage.imageObject.length,0);
  }
- context.window.__queueTest.iconPhase('생각 중','synthetic failure');assert.ok(element('hud-state-icon').src.endsWith('/status-warning.png'));
  context.window.__queueTest.iconPhase('');
  element('ai-header-layout').value='standard';element('ai-header-layout').handlers.change();
- for(let i=0;i<150 && nativePage.imageObject.length!==3;i++)await new Promise(resolve=>setTimeout(resolve,20));
- assert.equal(nativePage.imageObject.length,3);assert.ok(nativePage.textObject.some(c=>c.containerID===2));
- assert.equal(element('ai-icon-position').disabled,true);
+ for(let i=0;i<150 && !nativePage.textObject.some(c=>c.containerID===2);i++)await new Promise(resolve=>setTimeout(resolve,20));
+ assert.equal(nativePage.imageObject.length,0);assert.ok(nativePage.textObject.some(c=>c.containerID===2));
  assert.equal(audioCalls.length,layoutMicCalls,'layout changes must not restart microphones');
  assert.ok(!element('hud-status-row').classList.contains('ai-icon-header'));
  // Native instance resolution is shared across callers and all LLM roles.
@@ -362,13 +344,11 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.equal(context.window.__queueTest.state().recording,true,'first login automatically starts STT after bridge/settings readiness');
  assert.deepEqual(audioCalls[0],[true,'glasses']);
  assert.equal(audioCalls.filter(call=>call[0]===true).length,1,'startup checks must open the microphone once');
- // Emulate a device whose partial header updates ignore blank strings.
- nativePage.textObject.find(c=>c.containerID===3).content='| 오디오 수신 대기';
+ // First PCM updates pure-text header to listening state without images.
  handler({audioEvent:{audioPcm:Array(9600).fill(2)}});
  assert.equal(context.window.__queueTest.state().received,true);
- assert.ok(element('hud-state-icon').src.endsWith('status-listening.png'));
- for(let i=0;i<150 && nativePage.textObject.find(c=>c.containerID===3)?.content.includes('오디오 수신 대기');i++)await new Promise(resolve=>setTimeout(resolve,20));
- assert.equal(nativePage.textObject.find(c=>c.containerID===3).content,' ','first PCM must recreate a blank header even when blank partial updates are ignored');
+ for(let i=0;i<150 && !nativePage.textObject.find(c=>c.containerID===3)?.content.includes('● 듣는 중');i++)await new Promise(resolve=>setTimeout(resolve,20));
+ assert.match(nativePage.textObject.find(c=>c.containerID===3).content,/● 듣는 중/);
 
  context.window.__queueTest.microphone(); await tick();await tick();
  const stt=requests.find(r=>r.url.endsWith('/api/stt/transcribe'));
@@ -383,21 +363,16 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  context.window.__queueTest.microphone(); await tick();await tick();
  const speech=Buffer.alloc(3200);for(let i=0;i<speech.length;i+=2)speech.writeInt16LE(5000,i);
  function utterance(speakerRole){for(let i=0;i<6;i++)handler({audioEvent:{audioPcm:speech,speakerRole}});for(let i=0;i<9;i++)handler({audioEvent:{audioPcm:Buffer.alloc(3200),speakerRole}});}
- // Brightness controls update text and bitmap luminance without cycling capture.
+ // Brightness controls update text luminance without cycling capture or sending header images.
  const micCallsBeforeDim=audioCalls.length;
  element('hud-dim-level').value='0';element('hud-dim-level').handlers.input();
  for(let i=0;i<150 && nativePage.textObject.find(c=>c.containerID===2)?.textColor!==0;i++)await new Promise(resolve=>setTimeout(resolve,20));
  assert.equal(nativePage.textObject.find(c=>c.containerID===2).textColor,0,'lowest SDK level is sent as zero rather than omitted');
  assert.equal(element('hud-dim-value').textContent,'최저');
- for(let i=0;i<150 && !imageUpdates.some(u=>u.containerID===5 && u.imageData.every(byte=>byte===0x11));i++)await new Promise(resolve=>setTimeout(resolve,20));
- assert.ok(imageUpdates.some(u=>u.containerID===5 && u.imageData.every(byte=>byte===0x11)),'lowest icon uses the faintest non-black Gray4 value');
 
  element('hud-dim-level').value='2';element('hud-dim-level').handlers.input();
  for(let i=0;i<150 && nativePage.textObject.find(c=>c.containerID===2)?.textColor!==2;i++)await new Promise(resolve=>setTimeout(resolve,20));
  assert.equal(nativePage.textObject.find(c=>c.containerID===2).textColor,2);
- assert.equal(element('hud-mic-icon').style.opacity,'0.5');
- for(let i=0;i<150 && !imageUpdates.some(u=>u.containerID===5 && u.imageData.every(byte=>byte===0x88));i++)await new Promise(resolve=>setTimeout(resolve,20));
- assert.ok(imageUpdates.some(u=>u.containerID===5 && u.imageData.every(byte=>byte===0x88)),'slider also changes the actual microphone bitmap');
  assert.equal(element('hud-dim-value').textContent,'50%');
  element('hud-full-transcript').checked=true;element('hud-full-transcript').handlers.change();
  for(let i=0;i<150 && nativePage.textObject.find(c=>c.containerID===4)?.textColor!==4;i++)await new Promise(resolve=>setTimeout(resolve,20));
@@ -406,7 +381,7 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  element('hud-dim-enabled').checked=false;element('hud-dim-enabled').handlers.change();
  for(let i=0;i<150 && nativePage.textObject.find(c=>c.containerID===2)?.textColor!==4;i++)await new Promise(resolve=>setTimeout(resolve,20));
  assert.equal(nativePage.textObject.find(c=>c.containerID===2).textColor,4);
- assert.equal(element('hud-mic-icon').style.opacity,'1');assert.equal(element('hud-dim-level').disabled,true);
+ assert.equal(element('hud-dim-level').disabled,true);
  element('hud-dim-level').value='1';element('hud-full-transcript').checked=false;element('hud-dim-enabled').checked=true;element('hud-dim-enabled').handlers.change();
  for(let i=0;i<150 && nativePage.textObject.find(c=>c.containerID===2)?.textColor!==1;i++)await new Promise(resolve=>setTimeout(resolve,20));
  assert.equal(nativePage.textObject.find(c=>c.containerID===2).textColor,1);
@@ -419,9 +394,6 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).length,originalChatCount);
  nextRejected=false;
  holdChat=true;nextTranscript='이븐 오늘 일정을 요약해줘';utterance();await tick();await tick();await tick();
- assert.equal(element('hud-trigger-keyword').style.opacity,'1','voice trigger brightens only its header text');
- for(let i=0;i<150 && nativePage.textObject.find(c=>c.containerID===8)?.textColor!==4;i++)await new Promise(resolve=>setTimeout(resolve,20));
- assert.equal(nativePage.textObject.find(c=>c.containerID===8).textColor,4);
  for(let i=0;i<150 && nativePage.textObject.find(c=>c.containerID===4)?.textColor!==1;i++)await new Promise(resolve=>setTimeout(resolve,20));
  assert.equal(nativePage.textObject.find(c=>c.containerID===4).textColor,1,'transcript stays at the selected dim level unless exempted');
  assert.equal(element('hud-transcript-body').style.color,'rgb(0, 64, 26)');
@@ -434,9 +406,6 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.equal(requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length,finalsBeforeAIWait+1,'ASR must continue while the LLM is waiting');
  assert.match(element('transcript-log').textContent,/AI 응답 중에도/);
  releaseChat();await tick();await tick();await tick();
- assert.equal(element('hud-trigger-keyword').style.opacity,'0.25','response completion restores dim wake text');
- for(let i=0;i<150 && nativePage.textObject.find(c=>c.containerID===8)?.textColor!==1;i++)await new Promise(resolve=>setTimeout(resolve,20));
- assert.equal(nativePage.textObject.find(c=>c.containerID===8).textColor,1);
  for(let i=0;i<150 && nativePage.textObject.find(c=>c.containerID===4)?.textColor!==1;i++)await new Promise(resolve=>setTimeout(resolve,20));
  assert.equal(nativePage.textObject.find(c=>c.containerID===4).textColor,1,'after the answer, ordinary transcription returns to dim');
  assert.equal(element('hud-transcript-body').style.color,'rgb(0, 64, 26)');
@@ -446,7 +415,6 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  for(let i=0;i<15;i++)handler({audioEvent:{audioPcm:speech}});
  await tick();await tick();
  assert.ok(requests.some(r=>r.url.endsWith('/api/stt/preview')));
- assert.equal(element('hud-trigger-keyword').style.opacity,'1','preview wake immediately activates trigger display');
  assert.match(element('hud-screen').innerHTML,/이븐: 임시로 인식한 문장_/,'wake input shows live STT with cursor immediately');
  assert.match(element('hud-screen').innerHTML,/hud-ai-borderless/,'listening wake input has no box border');
  for(let i=0;i<150 && nativePage.textObject.find(c=>c.containerID===1)?.borderWidth!==0;i++)await new Promise(resolve=>setTimeout(resolve,20));
@@ -464,7 +432,7 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  for(let i=0;i<9;i++)handler({audioEvent:{audioPcm:Buffer.alloc(3200)}});
  await tick();await tick();
  assert.match(element('transcript-log').textContent,/확정된 실제 문장/);
- assert.match(element('hud-notice').textContent,/\[AI [^\]]+\] \| 듣는중/);
+ assert.match(element('hud-notice').textContent,/\[AI [^\]]+\] ● 듣는 중/);
  // An in-flight draft completed after endpointing must not repaint the final.
  holdPreview=true;nextTranscript='늦게 도착한 가짜 초안';
  for(let i=0;i<15;i++)handler({audioEvent:{audioPcm:speech}});
@@ -493,9 +461,9 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  const opensBeforeWarmup=audioCalls.filter(call=>call[0]).length;
  holdWarmup=true;context.window.__queueTest.microphone();await tick();await tick();
  assert.ok(releaseWarmup);
- assert.match(element('hud-notice').textContent,/준비중/);assert.doesNotMatch(element('hud-notice').textContent,/듣는중/);
+ assert.match(element('hud-notice').textContent,/준비 중/);assert.doesNotMatch(element('hud-notice').textContent,/듣는 중/);
  context.window.__queueTest.microphone();await tick();await tick();
- assert.match(element('hud-notice').textContent,/\|/);
+ assert.match(element('hud-notice').textContent,/[○●]/);
  releaseWarmup();await tick();await tick();
  assert.equal(audioCalls.filter(call=>call[0]).length,opensBeforeWarmup);
  const normalAudioControl=bridge.audioControl;
@@ -507,7 +475,7 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.equal(audioCalls.at(-1)[0],false,'stop must reach native MIC before open reply arrives');
  releaseOpen(true);await tick();await tick();await tick();
  assert.equal(audioCalls.at(-1)[0],false,'delayed MIC open must be closed again');
- assert.match(element('hud-notice').textContent,/\|/);
+ assert.match(element('hud-notice').textContent,/[○●]/);
  // Stop must bypass any pending preview inference.
  bridge.audioControl=normalAudioControl;element('voice-mode').value='continuous';
  // PCM can arrive before the SDK's open acknowledgement. Do not overwrite
@@ -534,7 +502,7 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  const opensBeforeStop=audioCalls.filter(call=>call[0]).length;
  context.window.__queueTest.microphone();await tick();await tick();
  assert.equal(audioCalls.at(-1)[0],false,'MIC stop must not wait for inference');
- assert.match(element('hud-notice').textContent,/\|/);
+ assert.match(element('hud-notice').textContent,/[○●]/);
  releasePreview();await tick();await tick();
  assert.equal(audioCalls.filter(call=>call[0]).length,opensBeforeStop);
  // A failed close is visible; the next tap retries close instead of reopening.
@@ -547,7 +515,7 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.match(element('hud-notice').textContent,/종료 확인 실패/);
  rejectClose=false;context.window.__queueTest.microphone();await tick();await tick();
  assert.equal(audioCalls.filter(call=>call[0]).length,opensBeforeRetry);
- assert.match(element('hud-notice').textContent,/\|/);
+ assert.match(element('hud-notice').textContent,/[○●]/);
  bridge.audioControl=normalAudioControl;
  // Text entry uses the same AI queue and chooses the effective account protocol.
  llmMode='stateful';
@@ -567,7 +535,6 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  }})}};
  element('chat-input').value='완료 신호 확인';element('text-chat-form').handlers.submit({preventDefault(){}});for(let i=0;i<8;i++)await tick();
  assert.equal(element('chat-output').textContent,'완료 신호에서 즉시 표시하는 답변');assert.equal(terminalReads,1);
- assert.equal(element('hud-trigger-keyword').style.opacity,'0.25','typed chat does not activate the voice trigger indicator');
  assert.match(element('hud-screen').innerHTML,/hud-ai-box/);
  assert.match(element('hud-screen').innerHTML,/hud-transcript-box/);
  assert.doesNotMatch(element('hud-screen').innerHTML,/검색 출처|kma\.go\.kr/);
@@ -693,13 +660,11 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.equal(nativePage.textObject.some(c=>c.containerID===9),false,'native wake input omits the title container');
  assert.equal(nativePage.textObject.find(c=>c.containerID===1).yPosition,27,'native question begins immediately below the status header');
  assert.match(element('hud-notice').textContent,/질문 대기/);
- assert.equal(element('hud-trigger-keyword').style.opacity,'1','wake-only acknowledgement stays bright while waiting for the question');
  chatReply=sseReply('data: '+JSON.stringify({type:'message.delta',content:'쿠푸왕의 피라미드에 대한 답변입니다.'})+'\n\n');
  nextTranscript='피라미드는 누가 만들었나요';utterance();await tick();await tick();await tick();
  let privateChat=JSON.parse(requests.filter(r=>r.url.endsWith('/api/chat')).at(-1).opts.body);
  assert.equal(privateChat.glasses_hint,undefined);assert.equal(privateChat.glasses_client,undefined);assert.ok(privateChat.input.endsWith('피라미드는 누가 만들었나요'));
  assert.doesNotMatch(privateChat.input,/질문의 내용에 바로 답변합니다/,'ambient answers are not private chat memory');
- assert.equal(element('hud-trigger-keyword').style.opacity,'0.25','the armed next question dims again when answered');
  const afterPrivate=requests.filter(r=>r.url.endsWith('/api/chat')).length;
  nextTranscript='일상 대화를 이어서 듣는 중입니다';utterance();await tick();await tick();await tick();
  assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).length,afterPrivate,'one armed question must return to hints afterward');
@@ -724,19 +689,15 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.doesNotMatch(privateChat.input,/취소할 오래된 질문/);assert.match(element('chat-output').textContent,/새 질문에 대한 정상 답변/);
  // A cancelled voice response must not dim a newer wake-only state, and stopping that wait cancels it.
  holdChat=true;chatReply=null;nextTranscript='이븐 취소할 음성 질문';utterance();await tick();await tick();await tick();
- assert.equal(element('hud-trigger-keyword').style.opacity,'1');
  nextTranscript='이븐';utterance();await tick();await tick();await tick();await tick();
- assert.equal(element('hud-trigger-keyword').style.opacity,'1','old cancelled response must not override new question-wait brightness');
  await context.window.__queueTest.stopVoiceRecording(false);await tick();
- assert.equal(element('hud-trigger-keyword').style.opacity,'0.25','cancelled question wait returns to dim');
  context.window.__queueTest.microphone();await tick();await tick();await tick();
  chatReply={ok:false,status:503,text:async()=>'simulated voice LLM error'};
  nextTranscript='이븐 오류 테스트 질문';utterance();await tick();await tick();await tick();await tick();
- assert.equal(element('hud-trigger-keyword').style.opacity,'0.25','failed voice response must not leave a stuck bright trigger');
  // Switch to Translate mode via menu item 2
  handler({menuItemClickEvent:{itemID:2}});await tick();
  assert.equal(element('glasses-mode').value,'translate');
- assert.ok(element('hud-mode-icon').src.endsWith('mode-translate.png'));assert.equal(element('hud-trigger-keyword').hidden,false);
+ assert.match(element('hud-header-message').textContent,/\[.* ⇔ .*\]/);
  await new Promise(r=>setTimeout(r,800));
  const beforeSelf=requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length;
  utterance('self');await tick();await tick();
@@ -855,7 +816,7 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
    return{done:true};
  }})}};
  nextTranscript='進行状況を確認します';utterance('other');await tick();await tick();await tick();
- assert.equal(element('hud-notice').textContent,'[번역] JA→KO | 프롬프트 처리 32%');
+ assert.equal(element('hud-notice').textContent,'[JA ⇔ KO] ● 처리 중... 32%');
  assert.match(element('hud-screen').innerHTML,/진행률 표시 중에도 유지되는 번역/);assert.doesNotMatch(element('hud-screen').innerHTML,/프롬프트 처리/);
  releaseProgress();await tick();await tick();await tick();
  // Live Chrome hypotheses reach the translation box before the final endpoint.
@@ -958,7 +919,7 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  for(let i=0;i<4;i++)handler({audioEvent:{audioPcm:speech,speakerRole:'other'}});
  await tick();await tick();await tick();await tick();
  assert.equal(queue.state().ids.length,2,'both archive clips remain preserved while storage is held');
- assert.ok(element('hud-state-icon').src.endsWith('status-transcribing.png'));
+ assert.match(element('hud-header-message').textContent,/전사/);
  assert.equal(requests.filter(r=>r.url.endsWith('/api/stt/preview')).length,duringArchive,'same-engine previews wait instead of interrupting native finalization');
  releaseFinal();await tick();await tick();await tick();
  assert.equal(queue.state().ids.length,0);
@@ -1106,12 +1067,12 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
    }})}};
    element('chat-input').value='다음 질문';element('text-chat-form').handlers.submit({preventDefault(){}});
    await tick();await tick();await tick();
-   assert.equal(element('hud-notice').textContent,`${label==='AI'?'[AI 이븐]':'[번역] JA→KO'} | 프롬프트 처리 32%`);
+   assert.equal(element('hud-notice').textContent,`${label==='AI'?'[AI 이븐]':'[JA ⇔ KO]'} ○ 처리 중... 32%`);
    assert.match(element('hud-screen').innerHTML,/이전 답변 유지 확인/);
    assert.doesNotMatch(element('hud-screen').innerHTML,/프롬프트 처리|생각 중/);
    finish();await tick();await tick();await tick();
    assert.match(element('hud-screen').innerHTML,/새 답변/);
-   assert.equal(element('hud-notice').textContent,`${label==='AI'?'[AI 이븐]':'[번역] JA→KO'} | 대기중`);
+   assert.equal(element('hud-notice').textContent,`${label==='AI'?'[AI 이븐]':'[JA ⇔ KO]'} ○ 음성인식 꺼짐`);
  }
  // Apple uses native prepare/STT and local translation without Whisper warmup.
  await queue.stopVoiceRecording(false);
@@ -1280,7 +1241,7 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  const autoSourceStart=requests.length;
  element('translate-target-lang').value='ko';await element('translate-target-lang').handlers.change();await tick();await tick();
  assert.ok(requests.slice(autoSourceStart).some(r=>r.url.endsWith('/api/stt/apple/prepare') && JSON.parse(r.opts.body).language==='en'),'automatic source must be prepared again when target changes its inferred language');
- assert.match(element('hud-notice').textContent,/^\[번역\] AUTO→KO /,'header must show the selected automatic source, not the engine fallback language');
+ assert.match(element('hud-notice').textContent,/^\[AUTO ⇔ KO\] /,'header must show the selected automatic source, not the engine fallback language');
  const modeAutoStart=requests.length;
  handler({menuItemClickEvent:{itemID:1}});await tick();await tick();
  assert.ok(requests.slice(modeAutoStart).some(r=>r.url.endsWith('/api/stt/apple/prepare') && JSON.parse(r.opts.body).language==='ko'),'AI mode prepares the user language');
@@ -1334,7 +1295,7 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.equal(element('glasses-input-settings').hidden,true);
  context.window.__queueTest.microphone();await tick();await tick();await tick();
  assert.deepEqual(audioCalls.filter(call=>call[0]).at(-1),[true,'phone']);
- assert.ok(element('hud-mic-icon').src.endsWith('phone-mic-on.png'),'image must reflect the confirmed phone microphone, not AI processing');
+ assert.match(element('hud-header-message').textContent,/●/);
  assert.equal(element('audio-input-source').disabled,false);
  element('audio-input-source').value='glasses';await element('audio-input-source').handlers.change();
  assert.equal(element('audio-input-source').value,'glasses','active source changes close and reopen the microphone');
@@ -1360,18 +1321,15 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.deepEqual(audioCalls.filter(call=>call[0]).at(-1),[true,'glasses']);
  assert.equal(audioCalls.slice(switchCalls).filter(call=>call[0]).length,1,'repeated menu taps must not race or open two microphones');
  assert.match(element('transcript-log').textContent,/메뉴 전환 전에 녹음한 음성/,'switch must flush the old recording into transcript storage');
- assert.ok(element('hud-mic-icon').src.endsWith('glasses-mic-on.png'));
+ assert.match(element('hud-header-message').textContent,/●/);
  await queue.stopVoiceRecording(false);await tick();nextPreviewText=null;
  assert.equal(audioCalls.at(-1)[0],false);assert.equal(element('audio-input-source').disabled,false);
  const idleSourceOpens=audioCalls.filter(call=>call[0]).length;
  handler({menuItemClickEvent:{itemID:3}});await tick();await tick();
  assert.equal(element('audio-input-source').value,'phone');assert.equal(queue.state().recording,false,'idle menu switch must not start recording');
  assert.equal(audioCalls.filter(call=>call[0]).length,idleSourceOpens);
- assert.ok(element('hud-mic-icon').src.endsWith('phone-mic-off.png'));
- assert.ok(imageUpdates.some(u=>u.containerID===5 && u.imageData.length===288));
- assert.ok(imageUpdates.some(u=>u.containerID===6 && u.imageData.length===288));
- for(let i=0;i<150 && !imageUpdates.some(u=>u.containerID===11 && u.imageData.length===288);i++)await new Promise(resolve=>setTimeout(resolve,20));
- assert.ok(imageUpdates.some(u=>u.containerID===11 && u.imageData.length===288));
+ assert.match(element('hud-header-message').textContent,/○ 음성인식 꺼짐/);
+ assert.equal(imageUpdates.filter(u=>[5,6,11].includes(u.containerID)).length,0,'header must send 0 bitmap icon updates');
  // A native open acknowledgement without PCM must show phone/iOS guidance.
  const beforeNoAudioTimer=context.setTimeout;let noPhoneAudio;
  context.setTimeout=(fn,ms)=>ms===6000?(noPhoneAudio=fn,beforeNoAudioTimer(()=>{},60000)):beforeNoAudioTimer(fn,ms);
@@ -1446,14 +1404,14 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  for(let i=0;i<100 && rebuilds.at(-1)?.textObject?.[0]?.content!=='화면 표시';i++)await new Promise(resolve=>setTimeout(resolve,20));
  assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemCount,4);
  assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemName[0],'전사문 숨기기 - 3줄');
- assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemName[1],'AI모드 상단 레이아웃 - 기본');
+ assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemName[1],'상단 레이아웃 - 기본');
  assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemName[2],'번역모드 레이아웃 - 기본');
  assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemName[3],'자막 표시 줄 수 - 2줄');
  handler({listEvent:{containerID:30,eventType:0,currentSelectItemIndex:1}});
  for(let i=0;i<100 && rebuilds.at(-1)?.listObject?.[0]?.itemContainer?.itemName?.[1]!=='AI모드 상단 레이아웃 - 간결';i++)await new Promise(resolve=>setTimeout(resolve,20));
  assert.equal(JSON.parse(nativeSaved).aiHeaderLayout,'status-icon');
  handler({listEvent:{containerID:30,eventType:0,currentSelectItemIndex:1}});
- for(let i=0;i<100 && rebuilds.at(-1)?.listObject?.[0]?.itemContainer?.itemName?.[1]!=='AI모드 상단 레이아웃 - 기본';i++)await new Promise(resolve=>setTimeout(resolve,20));
+ for(let i=0;i<100 && rebuilds.at(-1)?.listObject?.[0]?.itemContainer?.itemName?.[1]!=='상단 레이아웃 - 기본';i++)await new Promise(resolve=>setTimeout(resolve,20));
  handler({listEvent:{containerID:30,eventType:0,currentSelectItemIndex:2}});
  for(let i=0;i<100 && rebuilds.at(-1)?.listObject?.[0]?.itemContainer?.itemName?.[2]!=='번역모드 레이아웃 - 간결';i++)await new Promise(resolve=>setTimeout(resolve,20));
  assert.equal(JSON.parse(nativeSaved).translationLayout,'subtitles');
@@ -1474,15 +1432,16 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  handler({menuItemClickEvent:{itemID:12}});
  for(let i=0;i<100 && rebuilds.at(-1)?.textObject?.[0]?.content!=='설정';i++)await new Promise(resolve=>setTimeout(resolve,20));
  assert.equal(rebuilds.at(-1).textObject[0].content,'설정');
- assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemCount,4);
- assert.ok(rebuilds.at(-1).listObject[0].itemContainer.itemName[0].startsWith('번역 엔진 - '));
- assert.ok(rebuilds.at(-1).listObject[0].itemContainer.itemName[3].startsWith('안경 입력 증폭 - '));
- handler({listEvent:{containerID:30,eventType:0,currentSelectItemIndex:3}});
+ assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemCount,5);
+ assert.ok(rebuilds.at(-1).listObject[0].itemContainer.itemName[0].startsWith('채팅 듣기 방식 - '));
+ assert.ok(rebuilds.at(-1).listObject[0].itemContainer.itemName[1].startsWith('번역 엔진 - '));
+ assert.ok(rebuilds.at(-1).listObject[0].itemContainer.itemName[4].startsWith('안경 입력 증폭 - '));
+ handler({listEvent:{containerID:30,eventType:0,currentSelectItemIndex:4}});
  for(let i=0;i<100 && rebuilds.at(-1)?.textObject?.[0]?.content!=='안경 입력 증폭';i++)await new Promise(resolve=>setTimeout(resolve,20));
  assert.equal(rebuilds.at(-1).textObject[0].content,'안경 입력 증폭');
  handler({listEvent:{containerID:30,eventType:0,currentSelectItemIndex:2}});
  for(let i=0;i<100 && rebuilds.at(-1)?.textObject?.[0]?.content!=='설정';i++)await new Promise(resolve=>setTimeout(resolve,20));
- assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemName[3],'안경 입력 증폭 - 2배');
+ assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemName[4],'안경 입력 증폭 - 2배');
  assert.equal(JSON.parse(nativeSaved).glassesInput.gain,2);
  handler({menuItemClickEvent:{itemID:90}});await tick();
  // Role-based LLM model menu (Level 2 roles -> Level 3 model select -> apply & return to Level 2).
@@ -1773,12 +1732,9 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  await queue.stopVoiceRecording(false);
  // Keep persisted settings expected by the restore tests below.
  await queue.settings({audioInputSource:'phone',sttEngine:'apple',translationEngine:'apple'});
- const originalImageUpdate=bridge.updateImageRawData;
- bridge.updateImageRawData=async()=> 'sendFailed';
  queue.refreshIcons();
- for(let i=0;i<100 && !updates.some(u=>u.containerID===3 && /^\[(?:AI|번역) 폰 꺼짐\]/u.test(u.content || ''));i++)await new Promise(resolve=>setTimeout(resolve,20));
- assert.ok(updates.some(u=>u.containerID===3 && /^\[(?:AI|번역) 폰 꺼짐\]/u.test(u.content || '')),'image failure must retain text updates with explicit source/mic state');
- bridge.updateImageRawData=originalImageUpdate;
+ await tick();
+ assert.match(nativePage.textObject.find(c=>c.containerID===3).content,/[○●] /,'header uses pure text without relying on bitmap image updates');
 
  // AI uses its content height; transcription stays at most three rows with blank space below.
  const adaptiveSnapshots=[];
@@ -1861,7 +1817,6 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.equal(queue.lifetime.active,false,'timer must not run while AI is generating its answer');
  releaseChat();for(let i=0;i<10;i++)await tick();
  assert.equal(queue.lifetime.active,true,'completed typed AI answer starts the common timer');
- assert.equal(element('hud-trigger-keyword').style.opacity,'0.25','typed AI answer never activates voice wake brightness');
  const typedTick=hintJobs.at(-1);hintClock+=100000;typedTick();assert.equal(queue.state().answer,'');
  element('hint-auto-close').checked=false;await element('hint-auto-close').handlers.change();
  queue.showHint('제목','유지할 힌트','전사');assert.equal(queue.lifetime.active,false);assert.ok(!element('hud-screen').innerHTML.includes('초</span>'));
@@ -1994,11 +1949,9 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.match(element('transcript-log').textContent,/평소에 말한 일반 대화/);assert.match(element('hud-screen').innerHTML,/hud-transcript-body[^>]*>평소에 말한 일반 대화/,'wake option must not hide ordinary speech when transcript hiding is off');
  nextTranscript='이븐';queue.enqueueClip(Buffer.alloc(6400),true,Date.now(),'wake-awaiting');for(let i=0;i<8;i++)await tick();
  assert.ok(element('hud-screen').innerHTML.includes('hud-transcript-box'),'ordinary transcript remains visible even before a wake question');
- assert.equal(element('hud-trigger-keyword').style.opacity,'1');
- handler({sysEvent:{eventType:0}});await tick();assert.equal(queue.state().recording,true);assert.equal(element('hud-trigger-keyword').style.opacity,'0.25','tap cancels question waiting');assert.equal(queue.state().answer,'');
+ handler({sysEvent:{eventType:0}});await tick();assert.equal(queue.state().recording,true);assert.equal(queue.state().answer,'');
  holdChat=true;chatReply=null;nextTranscript='이븐 피라미드를 누가 지었나요';queue.enqueueClip(Buffer.alloc(6400),true,Date.now(),'wake-with-question');for(let i=0;i<10;i++)await tick();
  assert.match(element('hud-screen').innerHTML,/피라미드를 누가 지었나요/);assert.ok(!element('hud-screen').innerHTML.includes('이븐 피라미드를'));
- assert.equal(element('hud-trigger-keyword').style.opacity,'1');
  releaseChat();for(let i=0;i<10;i++)await tick();
  assert.equal(queue.state().title,'피라미드를 누가 지었나요');
  assert.match(element('hud-screen').innerHTML,/hud-transcript-body">이븐 피라미드를 누가 지었나요/,'finished wake request returns to the normal transcript');
@@ -2042,7 +1995,6 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  queue.preview({mode:'ai',segmentId:'preview-wake'},{text:'이븐 새로운 질문입니다'},{stable:'이븐 새로운 질문입니다'});
  for(let i=0;i<8;i++)await tick();
  assert.match(queue.state().answer,/이븐: 새로운 질문입니다/, 'preview wake must immediately display trigger word input box');
- assert.equal(element('hud-trigger-keyword').style.opacity,'1','preview wake must brighten wake keyword immediately');
  assert.equal(requests.slice(previewWakeStart).filter(r=>r.url.endsWith('/api/config')).length,0);
  assert.equal(requests.slice(previewWakeStart).filter(r=>r.url.endsWith('/api/chat')).length,0,'preview must never send an unconfirmed voice question');
  nextTranscript='이븐 새로운 질문입니다';queue.enqueueClip(Buffer.alloc(6400),true,Date.now(),'preview-wake');
@@ -2080,11 +2032,11 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.notEqual(nativePage.textObject.find(c=>c.containerID===12).content,olderBefore,'older body must receive independent scroll updates');
  assert.equal(nativePage.textObject.find(c=>c.containerID===1).content,topBeforeOlderScroll);
  element('ai-header-layout').value='status-icon';await element('ai-header-layout').handlers.change();
- for(let i=0;i<100 && nativePage.textObject.some(c=>c.containerID===8);i++)await new Promise(r=>setTimeout(r,10));
+ for(let i=0;i<100 && nativePage.textObject.some(c=>c.containerID===2);i++)await new Promise(r=>setTimeout(r,10));
  assert.ok(nativePage.textObject.some(c=>c.containerID===12));assert.ok(nativePage.textObject.length<=8);
  element('ai-header-layout').value='standard';await element('ai-header-layout').handlers.change();
- for(let i=0;i<100 && !nativePage.textObject.some(c=>c.containerID===8);i++)await new Promise(r=>setTimeout(r,10));
- assert.equal(nativePage.textObject.length,8);assert.ok(!nativePage.textObject.some(c=>c.containerID===7),'dense full header merges bracket and wake label');
+ for(let i=0;i<100 && !nativePage.textObject.some(c=>c.containerID===2);i++)await new Promise(r=>setTimeout(r,10));
+ assert.ok(nativePage.textObject.length<=8);assert.equal(nativePage.imageObject.length,0);
  queue.addHint('세 번째 제목','교체된 새 본문');assert.deepEqual(Array.from(queue.stack.cards,c=>c.title),['[정보] 세 번째 제목','[정보] 두 번째 제목']);
  const cardMicCalls=audioCalls.length;handler({textEvent:{eventType:0}});await tick();
  assert.equal(queue.stack.cards.length,1);assert.match(queue.state().title,/두 번째 제목/);assert.equal(queue.state().recording,true);assert.equal(audioCalls.length,cardMicCalls,'tap closes a visible hint without muting');
@@ -2125,31 +2077,26 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  element('trigger-transcript-only').checked=true;await element('trigger-transcript-only').handlers.change();
  element('hint-auto-close').checked=true;await element('hint-auto-close').handlers.change();element('hint-seconds-per-line').value='2.5';await element('hint-seconds-per-line').handlers.change();
  element('head-gesture-enabled').checked=true;await element('head-gesture-enabled').handlers.change();await queue.stopVoiceRecording(false);
- // Subtitle-only translation uses bottom rows and the shared AI icon position.
+ // Subtitle-only translation uses bottom rows and a pure-text status row directly above.
  queue.enableIcons();queue.headerMode('translate');queue.translationHistory.reset();
  element('translation-layout').value='subtitles';await element('translation-layout').handlers.change();
- assert.equal(element('ai-icon-position').disabled,false,'subtitle icon position remains editable with standard AI header');
  for(const rows of [1,2,3,4,5]) {
    queue.translationHistory.reset();queue.translationHistory.update('subtitles',Array.from({length:8},(_,i)=>`번역 자막 ${i+1}`).join('\n'));
    element('subtitle-lines').value=String(rows);await element('subtitle-lines').handlers.change();
-   for(let i=0;i<100 && (nativePage.textObject[0]?.height!==rows*27 || nativePage.textObject.length!==1);i++)await new Promise(r=>setTimeout(r,10));
-   assert.deepEqual(Array.from(nativePage.textObject,c=>c.containerID),[1]);
-   const caption=nativePage.textObject[0];assert.equal(caption.borderWidth,0);assert.equal(caption.paddingLength,0);
+   for(let i=0;i<100 && (nativePage.textObject.find(c=>c.containerID===1)?.height!==rows*27 || nativePage.textObject.length!==2);i++)await new Promise(r=>setTimeout(r,10));
+   assert.deepEqual(Array.from(nativePage.textObject,c=>c.containerID),[3,1]);
+   const statusRow=nativePage.textObject.find(c=>c.containerID===3);
+   const caption=nativePage.textObject.find(c=>c.containerID===1);assert.equal(caption.borderWidth,0);assert.equal(caption.paddingLength,0);
    assert.equal(caption.yPosition+caption.height,288);assert.equal(caption.height,rows*27);
    assert.equal(caption.content.split('\n').length,rows);assert.ok(caption.content.endsWith('번역 자막 8'));
-   assert.deepEqual(Array.from(nativePage.imageObject,c=>c.containerID),[11]);
-   assert.equal(nativePage.imageObject[0].yPosition+27,caption.yPosition);
+   assert.equal(nativePage.imageObject.length,0,'subtitle mode uses 0 header images');
+   assert.equal(statusRow.yPosition+27,caption.yPosition);
    assert.equal(element('hud-status-row').hidden,true);assert.equal(element('hud-page-indicator').hidden,true);
    assert.doesNotMatch(element('hud-screen').innerHTML,/예상 답변|hud-ai-box|hud-transcript-box/);
  }
- for(const x of [0,276,552]){
-   element('ai-icon-position').value=String(x);await element('ai-icon-position').handlers.change();
-   for(let i=0;i<100 && nativePage.imageObject[0]?.xPosition!==x;i++)await new Promise(r=>setTimeout(r,10));
-   assert.equal(nativePage.imageObject[0].xPosition,x,'translation uses the shared AI slider');
- }
  queue.translationHistory.reset();queue.translationHistory.update('short-subtitle','한 줄 자막');queue.headerMode('translate');
- for(let i=0;i<100 && !nativePage.textObject[0].content.endsWith('한 줄 자막');i++)await new Promise(r=>setTimeout(r,10));
- assert.equal(nativePage.textObject[0].content,'한 줄 자막','a new subtitle page starts at its first row');
+ for(let i=0;i<100 && !nativePage.textObject.find(c=>c.containerID===1)?.content.endsWith('한 줄 자막');i++)await new Promise(r=>setTimeout(r,10));
+ assert.equal(nativePage.textObject.find(c=>c.containerID===1).content,'한 줄 자막','a new subtitle page starts at its first row');
  assert.equal(JSON.parse(nativeSaved).translationLayout,'subtitles');assert.equal(JSON.parse(nativeSaved).subtitleLines,5);
  // Rolling context survives history pruning (30-row memory cap).
  element('subtitle-lines').value='4';await element('subtitle-lines').handlers.change();queue.translationHistory.reset();
@@ -2157,17 +2104,17 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
    queue.translationHistory.update('page-'+i,'자막 '+i,{final:true});queue.headerMode('translate');
    const count=Math.min(i,4);
    const expected=Array.from({length:count},(_,j)=>'자막 '+(i-count+1+j)).join('\n');
-   for(let n=0;n<100 && nativePage.textObject[0].content!==expected;n++)await new Promise(r=>setTimeout(r,5));
-   assert.equal(nativePage.textObject[0].content,expected,'only the oldest row scrolls away, including after history pruning');
+   for(let n=0;n<100 && nativePage.textObject.find(c=>c.containerID===1)?.content!==expected;n++)await new Promise(r=>setTimeout(r,5));
+   assert.equal(nativePage.textObject.find(c=>c.containerID===1).content,expected,'only the oldest row scrolls away, including after history pruning');
  }
  // A single newly wrapped syllable must not replace all of the readable context.
  element('subtitle-lines').value='2';await element('subtitle-lines').handlers.change();queue.translationHistory.reset();
  queue.translationHistory.update('orphan-ending','이전 줄입니다.\n안녕하세');queue.headerMode('translate');
- for(let i=0;i<100 && nativePage.textObject[0].content!=='이전 줄입니다.\n안녕하세';i++)await new Promise(r=>setTimeout(r,5));
- assert.equal(nativePage.textObject[0].content,'이전 줄입니다.\n안녕하세');
+ for(let i=0;i<100 && nativePage.textObject.find(c=>c.containerID===1)?.content!=='이전 줄입니다.\n안녕하세';i++)await new Promise(r=>setTimeout(r,5));
+ assert.equal(nativePage.textObject.find(c=>c.containerID===1).content,'이전 줄입니다.\n안녕하세');
  queue.translationHistory.update('orphan-ending','이전 줄입니다.\n안녕하세\n요.',{final:true});queue.headerMode('translate');
- for(let i=0;i<100 && nativePage.textObject[0].content!=='안녕하세\n요.';i++)await new Promise(r=>setTimeout(r,5));
- assert.equal(nativePage.textObject[0].content,'안녕하세\n요.','overflowing sentence ending retains the preceding line');
+ for(let i=0;i<100 && nativePage.textObject.find(c=>c.containerID===1)?.content!=='안녕하세\n요.';i++)await new Promise(r=>setTimeout(r,5));
+ assert.equal(nativePage.textObject.find(c=>c.containerID===1).content,'안녕하세\n요.','overflowing sentence ending retains the preceding line');
  const subtitleChatStart=requests.filter(r=>r.url.endsWith('/api/chat')).length;
  for(const engine of ['llm','apple','chrome'])queue.liveTranslations.onFinal({id:'subtitle-'+engine,prompt:'Synthetic subtitle.',context:'',source:'en',target:'ko',engine,token:queue.liveTranslations.token},{ok:true,text:'자막 번역'});
  await tick();await tick();
@@ -2320,13 +2267,36 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  for(let i=0;i<20;i++)await tick();
  assert.ok(!nativePage.imageObject.some(container=>container.containerID===13),'dismissing the answer removes its screenshot');
  console.log('PASS: authenticated chat screenshot attachment renders in a validated Gray4 HUD container');
+ await queue.settings({glassesMode:'chat',connectionMode:'sse'});
+ const chatMediaPath='/api/chat-media/0123456789ab-aabbccddeeff001122334455.jpg';
+ const chatMediaRequested=[];
+ context.fetchChatImage=async(_fetch,server,path,headers)=>{chatMediaRequested.push({server,path,headers});return frame;};
+ const chatMediaStart=imageUpdates.length;
+ chatReply={ok:true,body:{getReader(){
+  let sent=false;
+  return {read:async()=>sent?{done:true}:(sent=true,{done:false,value:Buffer.from('data: '+JSON.stringify({type:'request.complete',final_assistant_content:'차트 분석 결과입니다.\n\n![매출 차트]('+chatMediaPath+')'})+'\n\n')})};
+ }}};
+ await queue.queryChat('매출 차트 보여줘','','chat');
+ for(let i=0;i<30 && !imageUpdates.slice(chatMediaStart).some(update=>update.containerID===13);i++)await tick();
+ assert.deepEqual(chatMediaRequested.map(shot=>shot.path),[chatMediaPath]);
+ assert.match(chatMediaRequested[0].headers.Authorization,/^Bearer /);
+ const chatMediaContainer=nativePage.imageObject.find(container=>container.containerID===13);
+ assert.equal(chatMediaContainer.xPosition,144);
+ assert.equal(chatMediaContainer.width,288);
+ assert.equal(chatMediaContainer.height,144);
+ assert.equal(nativePage.textObject.find(container=>container.containerID===1).yPosition,171);
+ assert.equal(imageUpdates.slice(chatMediaStart).find(update=>update.containerID===13).imageData, frame);
+ handler({sysEvent:{eventType:0}});
+ for(let i=0;i<20;i++)await tick();
+ assert.ok(!nativePage.imageObject.some(container=>container.containerID===13),'tapping in chat mode dismisses the image back to chat history');
+ await queue.settings({glassesMode:'ai',connectionMode:'sse'});
+ console.log('PASS: chat mode renders /api/chat-media/ images in Even SDK Gray4 container and tap dismisses back to chat history');
  const restoredPrepareStart=requests.length;
  nativeSaved=JSON.stringify({...JSON.parse(nativeSaved),aiHeaderLayout:'status-icon',aiIconPosition:276,translationLayout:'subtitles',subtitleLines:3});
  elements.clear();
  vm.runInNewContext(src,context);await tick();await tick();
  assert.equal(element('server-url').value,'https://192.168.1.4:2806');
  assert.equal(element('ai-header-layout').value,'status-icon','AI header choice restores with native settings');
- assert.equal(element('ai-icon-position').value,'276','saved center position restores');
  assert.equal(element('translation-layout').value,'subtitles');assert.equal(element('subtitle-lines').value,'3','subtitle settings restore');
  assert.equal(element('head-gesture-enabled').checked,true);assert.equal(context.window.__queueTest.headState().imu,true,'saved head gesture starts IMU after startup');
  assert.match(element('login-status-label').textContent,/인증됨/,'new WebView with empty browser storage must restore native login');
@@ -2343,7 +2313,6 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  elements.clear();vm.runInNewContext(src,context);await tick();await tick();
  assert.equal(element('translation-layout').value,'standard');assert.equal(element('subtitle-lines').value,'2');
  assert.equal(element('ai-header-layout').value,'standard','missing layout preference defaults to existing full header');
- assert.equal(element('ai-icon-position').value,'552','missing position defaults to the original right edge');
  assert.equal(element('translation-engine').value,'llm','legacy native preferences must preserve LLM translation after asynchronous restore');
  assert.equal(element('chrome-translation').checked,false);
  assert.equal(element('audio-input-source').value,'glasses','legacy settings default to glasses');

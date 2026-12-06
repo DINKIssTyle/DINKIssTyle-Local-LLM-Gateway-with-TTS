@@ -1,656 +1,399 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="ko" data-theme="auto">
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
-    <title>
-      DKST AI Gateway for Even Realities G2
-    </title>
-    <link rel="stylesheet" href="style.css?v=2.24.63">
+    <title>DKST AI Gateway for Even Realities G2</title>
+    <link rel="stylesheet" href="style.css?v=2.24.67">
   </head>
   <body>
     <div class="plugin-container">
-      <!-- Header -->
+      <!-- Top NavHeader -->
       <header class="header">
         <div class="brand">
-          <div class="brand-icon">
-            ER
-          </div>
+          <div class="brand-icon">ER</div>
           <div>
-            <div class="brand-title">
-              DKST Gateway
-            </div>
-            <div style="font-size: 11px; color: var(--text-secondary);">
-              Even Realities G2 · <span id="plugin-build-version">2.24.63</span>
-            </div>
+            <div class="brand-title">DKST Gateway</div>
+            <div class="brand-sub">Even Realities G2 · <span id="plugin-build-version">2.24.67</span></div>
           </div>
         </div>
-        <div id="connection-status" class="status-badge disconnected">
-          <span class="status-dot">
-          </span>
-          <span id="connection-text">
-            연결 대기
-          </span>
+        <div class="header-actions">
+          <button id="btn-theme-toggle" type="button" class="theme-btn" title="테마 변경 (자동 · 라이트 · 다크)">자동</button>
+          <div id="connection-status" class="status-badge disconnected">
+            <span class="status-dot"></span>
+            <span id="connection-text">연결 대기</span>
+          </div>
         </div>
       </header>
-      <div class="mode-switcher-card">
+
+      <!-- Mode SegmentedControl -->
+      <section class="mode-switcher-card">
         <div class="mode-switcher" role="tablist" aria-label="안경 동작 모드">
-          <button id="mode-btn-ai" type="button" class="mode-btn active" data-mode="ai" role="tab" aria-selected="true">
-            AI 모드
-          </button>
-          <button id="mode-btn-chat" type="button" class="mode-btn" data-mode="chat" role="tab" aria-selected="false">
-            AI 채팅
-          </button>
-          <button id="mode-btn-translate" type="button" class="mode-btn" data-mode="translate" role="tab" aria-selected="false">
-            번역 모드
-          </button>
+          <button id="mode-btn-ai" type="button" class="mode-btn active" data-mode="ai" role="tab" aria-selected="true">AI 모드</button>
+          <button id="mode-btn-chat" type="button" class="mode-btn" data-mode="chat" role="tab" aria-selected="false">AI 채팅</button>
+          <button id="mode-btn-translate" type="button" class="mode-btn" data-mode="translate" role="tab" aria-selected="false">번역 모드</button>
         </div>
-        <div id="mode-description" class="mode-description">
-          대화 중 필요한 정보와 AI 답변을 표시합니다.
-        </div>
-        <p id="hint-status" class="setting-status" role="status">
-          대기 중
-        </p>
-      </div>
-      <!-- HUD Live Preview -->
-      <div class="hud-card">
-        <div class="hud-label">
-          <span>
-            안경 화면 미리보기
-          </span>
-          <span id="hud-page-indicator">
-            P 1/1
-          </span>
-        </div>
-        <div id="hud-status-row" class="hud-status" aria-label="현재 시각과 안경 배터리">
-          <div class="hud-notice-group">
-            <span id="hud-mode-label">
-              [
-            </span>
-            <img id="hud-mode-icon" class="hud-icon" src="assets/hud-icons/mode-ai.png" width="24" height="24" alt="AI">
-            <span id="hud-trigger-keyword">
-              이븐]
-            </span>
-            <img id="hud-mic-icon" class="hud-icon" src="assets/hud-icons/glasses-mic-off.png" width="24" height="24" alt="안경 마이크 꺼짐">
-            <img id="hud-state-icon" class="hud-icon" src="assets/hud-icons/status-idle.png" width="24" height="24" alt="대기중">
-            <span id="hud-header-message">
-              | -
-            </span>
-            <span id="hud-notice" hidden aria-hidden="true">
-              대기
-            </span>
-          </div>
-          <span id="hud-status-text">
-            --:-- | --
-          </span>
-        </div>
-        <div id="hud-screen" class="hud-screen">
-          <div class="hud-ai-box">
-            <div class="hud-ai-header">
-              <span id="hud-ai-badge" class="hud-ai-badge">
-                AI 응답
-              </span>
-              <span id="hud-ai-meta" class="hud-ai-meta">
-                대기
-              </span>
-            </div>
-            <div id="hud-ai-body" class="hud-ai-body">
-              AI 대기 중 · 호출어로 부르거나 텍스트로 질문하세요.
-            </div>
-          </div>
-          <div class="hud-transcript-box">
-            <div class="hud-transcript-label">
-              전사
-            </div>
-            <div id="hud-transcript-body" class="hud-transcript-body">
-              안경 터치 패드를 탭하거나 음성 버튼을 눌러 말씀하세요.
-              <span class="hud-cursor">
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
+        <div id="mode-description" class="mode-description">대화 중 필요한 정보를 표시합니다. 호출어로 AI에게 질문하세요.</div>
+        <p id="hint-status" class="setting-status" role="status">대기 중</p>
+      </section>
+
+      <!-- Quick Translation Controls (shown in Translate Mode) -->
       <div id="translation-quick-controls" class="translation-quick-controls" hidden aria-label="번역 기본 설정"></div>
+
+      <!-- Manual Microphone Control -->
       <div class="voice-action-box">
-        <button id="voice-btn" class="mic-btn" title="음성 입력 시작">
-          <span class="material-icons-round">
-            ●
-          </span>
-        </button>
-        <div id="action-hint" class="action-hint">
-          눌러서 음성 입력을 시작하세요
-        </div>
+        <button id="voice-btn" type="button" class="mic-btn" title="음성 입력 시작">●</button>
+        <div id="action-hint" class="action-hint">눌러서 음성 입력을 시작하세요</div>
       </div>
+
+      <!-- Direct Text Chat Card -->
       <form id="text-chat-form" class="settings-card">
-        <div class="section-title">
-          AI에게 질문
-        </div>
+        <div class="section-title">AI에게 질문</div>
         <div class="form-group">
-          <label for="chat-input">
-            질문
-          </label>
-          <textarea id="chat-input" rows="3" maxlength="8000" placeholder="질문을 입력하세요">
-          </textarea>
+          <label for="chat-input">질문</label>
+          <textarea id="chat-input" rows="3" maxlength="8000" placeholder="질문을 입력하세요"></textarea>
         </div>
-        <button id="btn-send-chat" type="submit" class="btn btn-primary">
-          전송
-        </button>
-        <div id="chat-question" class="chat-question">
-        </div>
-        <div id="chat-output" class="chat-output" role="status" aria-live="polite">
-          답변이 여기에 표시됩니다.
-        </div>
+        <button id="btn-send-chat" type="submit" class="btn btn-primary">전송</button>
+        <div id="chat-question" class="chat-question"></div>
+        <div id="chat-output" class="chat-output" role="status" aria-live="polite">답변이 여기에 표시됩니다.</div>
+        <div id="chat-images" class="chat-images" hidden></div>
       </form>
+
       <div class="settings-heading">
-        <h1>
-          설정
-        </h1>
-        <p>
-          항목을 펼쳐 변경한 뒤 아래에서 저장하세요.
-        </p>
+        <h1>설정</h1>
+        <p>항목을 펼쳐 변경한 뒤 아래에서 저장하세요.</p>
       </div>
+
       <input type="hidden" id="voice-mode" value="continuous">
       <select hidden id="glasses-mode">
-        <option value="ai" selected>
-          AI 모드 · 자동 힌트 + 호출어로 AI 채팅
-        </option>
-        <option value="chat">
-          AI 채팅 · 웹 채팅형 대화 히스토리
-        </option>
-        <option value="translate">
-          번역 모드 · 실시간 번역 + 긍정/부정 답변 표시
-        </option>
+        <option value="ai" selected>AI 모드 · 자동 힌트 + 호출어로 AI 채팅</option>
+        <option value="chat">AI 채팅 · 웹 채팅형 대화 히스토리</option>
+        <option value="translate">번역 모드 · 실시간 번역 + 긍정/부정 답변 표시</option>
       </select>
+
+      <!-- 1. 서버 연결 -->
       <details id="settings-connection" class="settings-section">
         <summary>
           <span>
-            <strong>
-              서버 연결
-            </strong>
-            <span class="settings-summary">
-              주소 · 로그인
-            </span>
+            <strong>서버 연결</strong>
+            <span class="settings-summary">서버 주소 · 로그인 · API 키</span>
           </span>
         </summary>
         <div class="settings-section-body">
           <div class="form-group">
-            <label for="server-url">
-              서버 주소
-            </label>
+            <label for="server-url">서버 주소</label>
             <div class="input-row">
               <input type="url" id="server-url" placeholder="https://your-server.local:8080" value="">
-              <button id="btn-test-connection" class="btn btn-secondary">
-                테스트
-              </button>
+              <button id="btn-test-connection" type="button" class="btn btn-secondary">테스트</button>
             </div>
-            <p class="setting-help">
-              게이트웨이가 실행 중인 컴퓨터의 주소를 입력하세요.
-            </p>
+            <p class="setting-help">게이트웨이가 실행 중인 컴퓨터의 주소를 입력하세요.</p>
           </div>
           <div class="form-group">
-            <span class="field-label">
-              계정
-            </span>
+            <span class="field-label">계정</span>
             <div class="input-row">
               <input type="text" id="auth-username" aria-label="아이디" autocomplete="username" placeholder="아이디">
               <input type="password" id="auth-password" aria-label="비밀번호" autocomplete="current-password" placeholder="비밀번호">
             </div>
             <div class="input-row">
-              <button id="btn-login" class="btn btn-primary">
-                <span class="material-icons-round">
-                  →
-                </span>
-                로그인
-              </button>
-              <span id="login-status-label" class="setting-status">
-                로그인 필요
-              </span>
+              <button id="btn-login" type="button" class="btn btn-primary">로그인</button>
+              <span id="login-status-label" class="setting-status">로그인 필요</span>
             </div>
           </div>
           <details class="settings-advanced">
-            <summary>
-              API 키로 연결
-            </summary>
+            <summary>API 키로 연결</summary>
             <div class="form-group">
-              <label for="api-key">
-                API 키
-              </label>
+              <label for="api-key">API 키</label>
               <input type="password" id="api-key" placeholder="Bearer 토큰 또는 사용자 API 키">
-              <p class="setting-help">
-                계정 대신 API 키를 사용하는 경우에만 입력하세요.
-              </p>
+              <p class="setting-help">계정 대신 API 키를 사용하는 경우에만 입력하세요.</p>
             </div>
           </details>
         </div>
       </details>
+
+      <!-- 2. 음성 입력 · STT -->
       <details id="settings-audio" class="settings-section" open>
         <summary>
           <span>
-            <strong>
-              음성 입력
-            </strong>
-            <span class="settings-summary">
-              마이크 · 음성 인식 · 감도
-            </span>
+            <strong>음성 입력 · STT</strong>
+            <span class="settings-summary">마이크 · STT 엔진 · 압축 · 감도</span>
           </span>
         </summary>
         <div class="settings-section-body">
           <div class="form-group">
-            <label for="audio-input-source">
-              오디오 입력 소스
-            </label>
+            <label for="audio-input-source">오디오 입력 소스</label>
             <select id="audio-input-source">
-              <option value="glasses">
-                안경 · G2 마이크
-              </option>
-              <option value="phone">
-                디바이스 · 휴대폰 마이크
-              </option>
+              <option value="glasses">안경 · G2 마이크</option>
+              <option value="phone">디바이스 · 휴대폰 마이크</option>
             </select>
-            <p class="setting-help">
-              안경 또는 휴대폰 마이크를 선택하세요. 변경하면 녹음을 잠시 멈추고 다시 시작합니다.
-            </p>
+            <p class="setting-help">안경 또는 휴대폰 마이크를 선택하세요. 변경하면 녹음을 잠시 멈추고 다시 시작합니다.</p>
           </div>
           <div class="form-group">
-            <label for="stt-engine">
-              음성 인식 엔진
-            </label>
+            <label for="stt-engine">음성 인식 엔진</label>
             <select id="stt-engine">
-              <option value="whisper">
-                Whisper
-              </option>
-              <option id="stt-option-qwen" value="qwen3-asr" disabled>
-                Qwen3-ASR 로컬 STT · Apple Silicon
-              </option>
-              <option value="chrome-online">
-                Chrome 온라인 STT · Google로 음성 전송
-              </option>
-              <option id="stt-option-apple" value="apple" disabled>
-                Apple 로컬 STT · macOS 26+
-              </option>
+              <option value="whisper">Whisper</option>
+              <option id="stt-option-qwen" value="qwen3-asr" disabled>Qwen3-ASR 로컬 STT · Apple Silicon</option>
+              <option value="chrome-online">Chrome 온라인 STT · Google로 음성 전송</option>
+              <option id="stt-option-apple" value="apple" disabled>Apple 로컬 STT · macOS 26+</option>
             </select>
-            <p class="setting-help">
-              Qwen3-ASR은 서버의 에셋 관리자에서 모델을 설치한 뒤 사용합니다. Chrome 온라인 STT는 음성을 Google로 전송합니다. Apple 엔진은 지원되는 서버에서만 사용할 수 있습니다.
-            </p>
+            <p class="setting-help">Qwen3-ASR은 서버의 에셋 관리자에서 모델을 설치한 뒤 사용합니다. Chrome 온라인 STT는 음성을 Google로 전송합니다. Apple 엔진은 지원되는 서버에서만 사용할 수 있습니다.</p>
           </div>
           <div class="form-group">
             <label class="setting-toggle">
               <input type="checkbox" id="stt-fallback" checked>
-              <span>
-                연결 실패 시 Whisper 사용
-              </span>
+              <span>연결 실패 시 Whisper 사용</span>
             </label>
           </div>
           <div class="engine-actions">
-            <button id="prepare-chrome-stt" type="button" class="btn btn-secondary">
-              STT 엔진 준비
-            </button>
-            <p id="stt-engine-status" class="setting-status" role="status">
-              자동으로 준비됩니다. 연결이 안 되면 다시 준비하세요.
-            </p>
+            <button id="prepare-chrome-stt" type="button" class="btn btn-secondary">STT 엔진 준비</button>
+            <p id="stt-engine-status" class="setting-status" role="status">자동으로 준비됩니다. 연결이 안 되면 다시 준비하세요.</p>
             <pre id="stt-last-error" class="setting-status stt-last-error" role="status" hidden></pre>
+          </div>
+          <div class="form-group">
+            <label for="audio-codec">오디오 전송 압축</label>
+            <select id="audio-codec">
+              <option value="pcm" selected>무압축 (PCM16 · 기본)</option>
+              <option value="adpcm">압축 (IMA-ADPCM · 데이터 약 1/4)</option>
+            </select>
+            <p class="setting-help">IMA-ADPCM을 선택하면 KWS와 STT 업로드 데이터량을 약 4분의 1로 줄입니다.</p>
           </div>
           <div id="glasses-input-settings" class="glasses-input-settings">
             <div class="form-group">
-              <label for="glasses-sensitivity">
-                안경 입력 감지 민감도
-              </label>
+              <label for="glasses-sensitivity">안경 입력 감지 민감도</label>
               <select id="glasses-sensitivity">
                 <option value="auto">자동 · 주변 음량에 맞춤</option>
-                <option value="standard">
-                  표준 · 기존 감지 기준
-                </option>
-                <option value="high" selected>
-                  높음 · 작은 목소리 감지
-                </option>
-                <option value="very_high">
-                  매우 높음 · 조용한 환경
-                </option>
+                <option value="standard">표준 · 기존 감지 기준</option>
+                <option value="high" selected>높음 · 작은 목소리 감지</option>
+                <option value="very_high">매우 높음 · 조용한 환경</option>
               </select>
-              <p class="setting-help">
-                높일수록 작은 목소리와 주변 소리를 함께 감지합니다.
-              </p>
+              <p class="setting-help">높일수록 작은 목소리와 주변 소리를 함께 감지합니다.</p>
             </div>
             <div class="form-group">
-              <label for="glasses-gain">
-                안경 입력 증폭
-              </label>
+              <label for="glasses-gain">안경 입력 증폭</label>
               <select id="glasses-gain">
                 <option value="auto">자동 · 1~4배</option>
-                <option value="1" selected>
-                  없음 · 1배
-                </option>
-                <option value="2">
-                  2배 · 약 +6 dB
-                </option>
-                <option value="4">
-                  4배 · 약 +12 dB
-                </option>
+                <option value="1" selected>없음 · 1배</option>
+                <option value="2">2배 · 약 +6 dB</option>
+                <option value="4">4배 · 약 +12 dB</option>
               </select>
-              <p class="setting-help">
-                작은 음성을 키웁니다. 녹음 중에도 변경할 수 있습니다. 자동은 조용한 구간의 증폭을 줄입니다.
-              </p>
+              <p class="setting-help">작은 음성을 키웁니다. 녹음 중에도 변경할 수 있습니다. 자동은 조용한 구간의 증폭을 줄입니다.</p>
             </div>
             <div class="form-group">
-              <label for="glasses-input-meter">
-                입력 음량
-              </label>
-              <meter id="glasses-input-meter" min="-72" max="0" low="-48" high="-6" optimum="-24" value="-72">
-              </meter>
+              <label for="glasses-input-meter">입력 음량</label>
+              <meter id="glasses-input-meter" min="-72" max="0" low="-48" high="-6" optimum="-24" value="-72"></meter>
             </div>
-            <p id="glasses-input-level" class="setting-status">
-              녹음을 시작하면 음량을 표시합니다.
-            </p>
+            <p id="glasses-input-level" class="setting-status">녹음을 시작하면 음량을 표시합니다.</p>
           </div>
           <details class="settings-advanced">
-            <summary>
-              음성 감지·화자 설정
-            </summary>
+            <summary>음성 감지 · 화자 설정</summary>
             <div class="form-group">
-              <label for="speech-filter">
-                말소리 감지 · Whisper
-              </label>
+              <label for="speech-filter">말소리 감지 · Whisper</label>
               <select id="speech-filter">
-                <option value="strict">
-                  엄격 · 잡음 오인식 줄이기
-                </option>
-                <option value="standard">
-                  표준 · 작은 목소리도 감지
-                </option>
+                <option value="strict">엄격 · 잡음 오인식 줄이기</option>
+                <option value="standard">표준 · 작은 목소리도 감지</option>
               </select>
             </div>
             <div class="form-group">
-              <label for="speaker-scope">
-                전사 대상
-              </label>
+              <label for="speaker-scope">전사 대상</label>
               <select id="speaker-scope">
-                <option value="conversation">
-                  대화 음성 · 나와 상대방
-                </option>
-                <option value="self">
-                  내 목소리 우선
-                </option>
+                <option value="conversation">대화 음성 · 나와 상대방</option>
+                <option value="self">내 목소리 우선</option>
               </select>
-              <p class="setting-help">
-                안경의 화자 구분을 사용합니다. 휴대폰 입력이나 겹친 목소리는 분리되지 않을 수 있습니다.
-              </p>
+              <p class="setting-help">안경의 화자 구분을 사용합니다. 휴대폰 입력이나 겹친 목소리는 분리되지 않을 수 있습니다.</p>
             </div>
           </details>
         </div>
       </details>
+
+      <!-- 3. AI 모드 · 채팅 -->
       <details id="settings-ai" class="settings-section">
         <summary>
           <span>
-            <strong>
-              AI 대화·힌트
-            </strong>
-            <span class="settings-summary">
-              호출어 · 외국어 번역 · 웹검색
-            </span>
+            <strong>AI 모드 · 채팅</strong>
+            <span class="settings-summary">채팅 듣기 · 호출어 · KWS · 힌트</span>
           </span>
         </summary>
         <div class="settings-section-body">
           <div class="form-group">
-            <label for="trigger-word">
-              AI 호출어
-            </label>
+            <label for="chat-input-mode">AI 채팅 듣기 방식</label>
+            <select id="chat-input-mode">
+              <option value="continuous" selected>연속 듣기 · 항상 들으며 자동 전송</option>
+              <option value="long-press">길게 눌러 입력 · 길게 눌러 1회 질문</option>
+            </select>
+            <p class="setting-help">연속 듣기는 마이크를 유지하며 말한 문장을 바로 전송합니다. 길게 눌러 입력은 대기 중 길게 눌러 듣기 시작 후 발화가 끝나면 다시 대기 상태로 돌아갑니다.</p>
+          </div>
+          <div class="form-group">
+            <label for="trigger-word">AI 호출어</label>
             <input id="trigger-word" type="text" value="이븐" maxlength="256" placeholder="Edith, Hey Edith, 이디스">
-            <p class="setting-help">
-              쉼표로 최대 8개를 등록하세요. 호출어만 말하면 다음 질문을 기다립니다.
-            </p>
+            <p class="setting-help">쉼표로 최대 8개를 등록하세요. 호출어만 말하면 다음 질문을 기다립니다.</p>
           </div>
           <div class="form-group">
             <label class="setting-toggle">
               <input type="checkbox" id="use-kws" checked>
               <span>고속 호출어 감지 (Sherpa-ONNX KWS)</span>
             </label>
-            <p class="setting-help" id="kws-status">
-              서버 Asset Manager에서 선택한 언어의 Sherpa-ONNX KWS 모델을 설치하면 발화 종료를 기다리지 않고 즉시 반응합니다. STT 언어 자동 감지에는 영향을 주지 않습니다.
-            </p>
+            <p class="setting-help" id="kws-status">서버 Asset Manager에서 선택한 언어의 Sherpa-ONNX KWS 모델을 설치하면 발화 종료를 기다리지 않고 즉시 반응합니다.</p>
           </div>
           <div class="form-group">
-            <label for="kws-model">
-              KWS 호출어 모델
-            </label>
+            <label for="kws-model">KWS 호출어 모델</label>
             <select id="kws-model">
-              <option value="ko">
-                한국어 (ko-kws-zipformer · 이디스 등)
-              </option>
-              <option value="en" selected>
-                영어 (gigaspeech · Hey Jarvis 등)
-              </option>
-              <option value="zh-en">
-                영어·중국어 (zh-en-3M)
-              </option>
+              <option value="ko">한국어 (ko-kws-zipformer · 이디스 등)</option>
+              <option value="en" selected>영어 (gigaspeech · Hey Jarvis 등)</option>
+              <option value="zh-en">영어·중국어 (zh-en-3M)</option>
             </select>
-            <p class="setting-help">
-              한국어 호출어("이디스" 등)는 한국어 모델을, 영어/중국어 호출어는 해당 모델을 선택하고 서버 Asset Manager에서 다운로드하세요.
-            </p>
           </div>
           <div class="form-group">
             <label class="setting-toggle">
               <input type="checkbox" id="kws-silence-gate" checked>
               <span>무음 시 KWS 전송 중지 (데이터 절약)</span>
             </label>
-            <p class="setting-help">
-              말소리가 감지될 때(앞뒤 짧은 여운 포함)만 KWS 스트림을 전송합니다. 조용한 시간의 모바일 데이터 소모를 크게 줄입니다.
-            </p>
-          </div>
-          <div class="form-group">
-            <label for="audio-codec">
-              오디오 전송 압축
-            </label>
-            <select id="audio-codec">
-              <option value="pcm" selected>
-                무압축 (PCM16 · 기본)
-              </option>
-              <option value="adpcm">
-                압축 (IMA-ADPCM · 데이터 약 1/4)
-              </option>
-            </select>
-            <p class="setting-help">
-              IMA-ADPCM을 선택하면 KWS와 STT 업로드 데이터량을 약 4분의 1로 줄입니다.
-            </p>
           </div>
           <div class="form-group">
             <label class="setting-toggle">
               <input type="checkbox" id="ai-foreign-translation">
               <span>AI 모드에서 외국어 번역</span>
             </label>
-            <p class="setting-help">Whisper가 감지한 외국어 발화를 설정된 번역 언어로 표시합니다. Chrome Online과 Apple STT는 지정된 언어로 듣습니다.</p>
+            <p class="setting-help">Whisper가 감지한 외국어 발화를 설정된 번역 언어로 표시합니다.</p>
           </div>
           <div class="form-group">
             <label class="setting-toggle">
               <input type="checkbox" id="hint-web-search" checked>
-              <span>
-                힌트에 웹검색 우선 사용
-              </span>
+              <span>힌트에 웹검색 우선 사용</span>
             </label>
           </div>
           <div class="form-group">
-            <label for="hint-sensitivity">
-              힌트 적극성
-            </label>
+            <label for="hint-sensitivity">힌트 적극성</label>
             <select id="hint-sensitivity">
-              <option value="quiet">
-                조용하게
-              </option>
-              <option value="balanced" selected>
-                균형
-              </option>
-              <option value="active">
-                적극적으로
-              </option>
+              <option value="quiet">조용하게</option>
+              <option value="balanced" selected>균형</option>
+              <option value="active">적극적으로</option>
             </select>
+            <p class="setting-help">적극적으로: 짧은 발화에서도 새 정보를 더 자주 찾습니다.</p>
           </div>
-          <p class="setting-help">
-            적극적으로: 짧은 발화에서도 새 정보를 더 자주 찾습니다. 호출어 뒤 질문은 이전 AI 대화를 참고해 답변합니다.
-          </p>
+          <details class="settings-advanced">
+            <summary>힌트 판별 문맥</summary>
+            <div class="form-group">
+              <label for="hint-context-tokens">문맥 길이 (추정 토큰)</label>
+              <select id="hint-context-tokens">
+                <option value="300">300</option>
+                <option value="400">400</option>
+                <option value="500">500</option>
+                <option value="600" selected>600</option>
+                <option value="700">700</option>
+                <option value="800">800</option>
+              </select>
+              <p class="setting-help">짧게 설정하면 처리 부담을 줄일 수 있습니다. 기본값은 600입니다.</p>
+            </div>
+            <p id="hint-judge-status" class="setting-status" role="status">다음 대화에서 주제를 판별합니다.</p>
+          </details>
         </div>
       </details>
+
+      <!-- 4. 번역 -->
       <details id="settings-translation" class="settings-section">
         <summary>
           <span>
-            <strong>
-              번역
-            </strong>
-            <span class="settings-summary">
-              인식·번역 언어 · 번역 엔진
-            </span>
+            <strong>번역</strong>
+            <span class="settings-summary">출발·도착 언어 · 번역 엔진</span>
           </span>
         </summary>
         <div id="translation-settings-home" class="settings-section-body">
-          <p class="setting-help">Whisper · 도착 언어가 한국어이면 양방향 번역합니다. 한국어로 먼저 말하려면 상대 언어를 지정하세요. 내 말도 번역하려면 ‘번역 중 내 목소리 제외’를 끄세요.</p>
+          <p class="setting-help">Whisper · 도착 언어가 한국어이면 양방향 번역합니다. 내 말도 번역하려면 ‘번역 중 내 목소리 제외’를 끄세요.</p>
           <div id="translate-lang-row" class="translate-lang-row">
             <div class="form-group translation-source-field">
-              <label for="translate-source-lang">
-                출발 언어
-              </label>
+              <label for="translate-source-lang">출발 언어</label>
               <select id="translate-source-lang">
-                <option value="auto" selected>
-                  자동 (상대 언어)
-                </option>
-                <option value="en">
-                  영어 (English)
-                </option>
-                <option value="ko">
-                  한국어 (Korean)
-                </option>
-                <option value="ja">
-                  일본어 (Japanese)
-                </option>
-                <option value="zh">
-                  중국어 (Chinese)
-                </option>
-                <option value="es">
-                  스페인어 (Spanish)
-                </option>
-                <option value="fr">
-                  프랑스어 (French)
-                </option>
-                <option value="de">
-                  독일어 (German)
-                </option>
-                <option value="vi">
-                  베트남어 (Vietnamese)
-                </option>
-                <option value="th">
-                  태국어 (Thai)
-                </option>
+                <option value="auto" selected>자동 (상대 언어)</option>
+                <option value="en">영어 (English)</option>
+                <option value="ko">한국어 (Korean)</option>
+                <option value="ja">일본어 (Japanese)</option>
+                <option value="zh">중국어 (Chinese)</option>
+                <option value="es">스페인어 (Spanish)</option>
+                <option value="fr">프랑스어 (French)</option>
+                <option value="de">독일어 (German)</option>
+                <option value="vi">베트남어 (Vietnamese)</option>
+                <option value="th">태국어 (Thai)</option>
               </select>
             </div>
             <div class="form-group translation-target-field">
-              <label for="translate-target-lang">
-                도착 언어
-              </label>
+              <label for="translate-target-lang">도착 언어</label>
               <select id="translate-target-lang">
-                <option value="ko" selected>
-                  한국어 (Korean)
-                </option>
-                <option value="en">
-                  영어 (English)
-                </option>
-                <option value="ja">
-                  일본어 (Japanese)
-                </option>
-                <option value="zh">
-                  중국어 (Chinese)
-                </option>
-                <option value="es">
-                  스페인어 (Spanish)
-                </option>
-                <option value="fr">
-                  프랑스어 (French)
-                </option>
-                <option value="de">
-                  독일어 (German)
-                </option>
-                <option value="vi">
-                  베트남어 (Vietnamese)
-                </option>
-                <option value="th">
-                  태국어 (Thai)
-                </option>
+                <option value="ko" selected>한국어 (Korean)</option>
+                <option value="en">영어 (English)</option>
+                <option value="ja">일본어 (Japanese)</option>
+                <option value="zh">중국어 (Chinese)</option>
+                <option value="es">스페인어 (Spanish)</option>
+                <option value="fr">프랑스어 (French)</option>
+                <option value="de">독일어 (German)</option>
+                <option value="vi">베트남어 (Vietnamese)</option>
+                <option value="th">태국어 (Thai)</option>
               </select>
-              <p class="setting-help">AI 모드에서는 Chrome·Apple STT도 이 언어로 듣습니다. AI 힌트와 채팅 답변도 이 언어로 표시합니다.</p>
             </div>
             <div class="form-group translation-engine-field">
-              <label for="translation-engine">
-                번역 엔진
-              </label>
+              <label for="translation-engine">번역 엔진</label>
               <select id="translation-engine">
-                <option value="llm">
-                  LLM 번역
-                </option>
-                <option value="chrome" selected>
-                  Chrome 로컬 번역
-                </option>
-                <option id="translation-option-apple" value="apple" disabled>
-                  Apple 로컬 번역 · macOS 26+
-                </option>
+                <option value="llm">LLM 번역</option>
+                <option value="chrome" selected>Chrome 로컬 번역</option>
+                <option id="translation-option-apple" value="apple" disabled>Apple 로컬 번역 · macOS 26+</option>
               </select>
             </div>
             <input type="checkbox" id="chrome-translation" checked hidden>
             <div class="engine-actions">
-              <button id="prepare-chrome-translation" class="btn btn-secondary" type="button">
-                번역 엔진 준비
-              </button>
-              <p id="chrome-translation-status" class="setting-status" role="status">
-                언어와 엔진을 바꾸면 자동으로 준비됩니다.
-              </p>
+              <button id="prepare-chrome-translation" class="btn btn-secondary" type="button">번역 엔진 준비</button>
+              <p id="chrome-translation-status" class="setting-status" role="status">언어와 엔진을 바꾸면 자동으로 준비됩니다.</p>
             </div>
             <div class="form-group translation-speaker-field">
               <label class="setting-toggle">
                 <input type="checkbox" id="translate-exclude-self" checked>
-                <span>
-                  번역 중 내 목소리 제외
-                </span>
+                <span>번역 중 내 목소리 제외</span>
               </label>
-              <p class="setting-help">
-                안경이 내 목소리로 구분한 음성만 제외합니다. 휴대폰 입력에는 적용되지 않습니다.
-              </p>
+              <p class="setting-help">안경이 내 목소리로 구분한 음성만 제외합니다. 휴대폰 입력에는 적용되지 않습니다.</p>
             </div>
           </div>
         </div>
       </details>
+
+      <!-- 5. 안경 화면 · 제스처 -->
       <details id="settings-display" class="settings-section">
         <summary>
           <span>
-            <strong>
-              화면 표시
-            </strong>
-            <span class="settings-summary">
-              밝기 · 전사 표시 · 자동 닫기
-            </span>
+            <strong>안경 화면 · 제스처</strong>
+            <span class="settings-summary">레이아웃 · 밝기 · 전사 · 헤드 제스처</span>
           </span>
         </summary>
         <div class="settings-section-body">
           <div class="form-group">
-            <label for="ai-header-layout">AI 모드 상단 레이아웃</label>
-            <select id="ai-header-layout"><option value="standard">기본 · 호출어와 상태, 시각·배터리</option><option value="status-icon">간결 · 상태 아이콘 하나</option></select>
-            <p class="setting-help">간결 모드는 상단 문구와 시각·배터리를 숨기고, 듣기·전사·생각·프롬프트 진행·답변 생성·문제 상태를 아이콘 하나로 표시합니다. 번역 모드에는 적용하지 않습니다.</p>
+            <label for="ai-header-layout">상단 레이아웃 (AI · CHAT)</label>
+            <select id="ai-header-layout">
+              <option value="standard">기본 · 모드·상태, 시각·배터리</option>
+              <option value="status-icon">간결 · 마이크·상태만 표시</option>
+            </select>
+            <p class="setting-help">간결 모드는 모드 태그와 시각·배터리를 숨기고 마이크·처리 상태만 텍스트 한 줄로 표시합니다.</p>
           </div>
           <div class="form-group">
             <label for="translation-layout">번역 모드 레이아웃</label>
-            <select id="translation-layout"><option value="standard">기본 · 번역과 예상 답변</option><option value="subtitles">자막 전용 · 번역문만 표시</option></select>
+            <select id="translation-layout">
+              <option value="standard">기본 · 번역과 예상 답변</option>
+              <option value="subtitles">자막 전용 · 번역문만 표시</option>
+            </select>
           </div>
           <div class="form-group">
             <label for="subtitle-lines">자막 표시 줄 수</label>
-            <select id="subtitle-lines"><option value="1">1줄</option><option value="2" selected>2줄</option><option value="3">3줄</option><option value="4">4줄</option><option value="5">5줄</option></select>
-            <p class="setting-help">화면 최하단에 최근 번역문을 표시하고 바로 위에 상태 아이콘 하나를 표시합니다.</p>
-          </div>
-          <div class="form-group ai-icon-position-settings">
-            <label for="ai-icon-position">상태 아이콘 위치 <output id="ai-icon-position-value" for="ai-icon-position">우 · 552px</output></label>
-            <input id="ai-icon-position" type="range" min="0" max="552" step="1" value="552" aria-label="상태 아이콘 위치" aria-valuetext="우">
-            <div class="range-position-labels" aria-hidden="true"><span>좌</span><span>중앙</span><span>우</span></div>
-            <p class="setting-help">AI 간결 레이아웃과 번역 자막 전용 레이아웃이 같은 아이콘 위치를 사용합니다.</p>
+            <select id="subtitle-lines">
+              <option value="1">1줄</option>
+              <option value="2" selected>2줄</option>
+              <option value="3">3줄</option>
+              <option value="4">4줄</option>
+              <option value="5">5줄</option>
+            </select>
           </div>
           <div class="form-group hud-dimming-settings">
-            <label class="setting-toggle"><input type="checkbox" id="hud-dim-enabled"><span>일부 화면 어둡게 하기</span></label>
+            <label class="setting-toggle">
+              <input type="checkbox" id="hud-dim-enabled">
+              <span>일부 화면 어둡게 하기</span>
+            </label>
             <label for="hud-dim-level">어둡게 표시할 밝기 <output id="hud-dim-value" for="hud-dim-level">25%</output></label>
             <input type="range" id="hud-dim-level" min="0" max="4" step="1" value="1" aria-label="어둡게 표시할 밝기">
-            <p class="setting-help">최저·25·50·75·100% 중 선택합니다. 최저 단계는 기기에 따라 거의 보이지 않을 수 있습니다. 마이크·상태 아이콘과 시간 등에 적용됩니다. 원래 밝기로 유지할 내용을 선택하세요. 번역문·예상 답변과 발동한 호출어는 원래 밝기를 유지합니다.</p>
-            <p class="setting-help">주변 밝기에 따른 변화까지 막으려면 Even 앱의 밝기 설정에서 자동 밝기를 끄세요. 일부 영역만 자동 밝기에서 제외하는 기능은 지원되지 않습니다.</p>
+            <p class="setting-help">원래 밝기로 유지할 영역을 선택하세요.</p>
             <label class="setting-toggle"><input type="checkbox" id="hud-full-transcript"><span>전사</span></label>
             <label class="setting-toggle"><input type="checkbox" id="hud-full-ai"><span>AI 힌트 및 답변</span></label>
           </div>
@@ -660,7 +403,6 @@
               <option value="1">1장</option>
               <option value="2">2장 · 카드 스택</option>
             </select>
-            <p class="setting-help">새 힌트가 위에 쌓입니다. 가득 차면 가장 오래된 카드를 교체합니다.</p>
           </div>
           <div class="form-group">
             <label for="caption-retention">전사·번역 표시 유지 시간</label>
@@ -672,268 +414,127 @@
               <option value="20">20초</option>
               <option value="0" selected>계속</option>
             </select>
-            <p class="setting-help">AI·번역 모드에서 화면에 표시되는 시간입니다. 저장된 전사 기록은 유지됩니다.</p>
           </div>
           <div class="form-group">
             <label class="setting-toggle">
               <input type="checkbox" id="hide-transcript">
-              <span>
-                전사문 숨기기
-              </span>
+              <span>전사문 숨기기</span>
             </label>
-            <p class="setting-help">
-              화면에서만 숨깁니다. 음성 인식과 기록 저장은 계속됩니다.
-            </p>
+            <p class="setting-help">화면에서만 숨깁니다. 음성 인식과 기록 저장은 계속됩니다.</p>
           </div>
           <div class="form-group">
             <label class="setting-toggle">
               <input type="checkbox" id="trigger-transcript-only">
-              <span>
-                호출어 발동 시 LLM에 보낼 전사만 표시
-              </span>
+              <span>호출어 발동 시 LLM에 보낼 전사만 표시</span>
             </label>
-            <p class="setting-help">
-              전사문을 숨겨도 호출어 뒤 질문은 AI 창이 표시되기 전까지 보여줍니다. 숨기기를 끄면 평소 전사는 계속 보입니다.
-            </p>
           </div>
           <div class="form-group">
             <label class="setting-toggle">
               <input type="checkbox" id="hint-auto-close">
-              <span>
-                AI 힌트·답변 자동 닫기
-              </span>
+              <span>AI 힌트·답변 자동 닫기</span>
             </label>
           </div>
           <div class="form-group">
-            <label for="hint-seconds-per-line">
-              한 줄당 표시 시간 (초)
-            </label>
+            <label for="hint-seconds-per-line">한 줄당 표시 시간 (초)</label>
             <input type="number" id="hint-seconds-per-line" value="3" min="1" max="30" step="0.5" disabled>
-            <p class="setting-help">
-              제목을 제외한 본문 줄 수로 계산합니다. 남은 시간은 제목 오른쪽에 표시됩니다.
-            </p>
           </div>
-          <p class="setting-help">
-            AI 창이 없을 때 안경을 탭하면 질문을 받고, 듣는 중이거나 답변이 표시될 때 탭하면 창을 닫습니다. 녹음은 유지됩니다.
-          </p>
+          <details id="settings-head" class="settings-advanced">
+            <summary>헤드 제스처 (화면·음성 일시정지)</summary>
+            <div class="form-group">
+              <label class="setting-toggle">
+                <input type="checkbox" id="head-gesture-enabled">
+                <span>헤드 제스처로 화면·STT 토글</span>
+              </label>
+            </div>
+            <p class="setting-help">고개를 올렸다 정면으로 돌아오면 화면과 음성 입력을 일시정지·재개합니다.</p>
+            <button id="head-calibrate" type="button" class="btn btn-secondary" disabled>정면 자세 저장</button>
+            <p id="head-gesture-status" class="setting-status" role="status">정면 자세와 고개를 올린 자세를 차례로 저장하세요.</p>
+            <button id="btn-head-resume" type="button" class="btn btn-primary" hidden>화면/STT 다시 켜기</button>
+          </details>
         </div>
       </details>
-      <details id="settings-head" class="settings-section">
-        <summary>
-          <span>
-            <strong>
-              헤드 제스처
-            </strong>
-            <span class="settings-summary">
-              화면과 음성 입력 일시정지
-            </span>
-          </span>
-        </summary>
-        <div class="settings-section-body">
-          <div class="form-group">
-            <label class="setting-toggle">
-              <input type="checkbox" id="head-gesture-enabled">
-              <span>
-                헤드 제스처로 화면·STT 토글
-              </span>
-            </label>
-          </div>
-          <p class="setting-help">
-            고개를 올렸다 정면으로 돌아오면 화면과 음성 입력을 일시정지·재개합니다. 처음 한 번 자세를 보정하세요.
-          </p>
-          <button id="head-calibrate" type="button" class="btn btn-secondary" disabled>
-            정면 자세 저장
-          </button>
-          <p id="head-gesture-status" class="setting-status" role="status">
-            정면 자세와 고개를 올린 자세를 차례로 저장하세요.
-          </p>
-          <button id="btn-head-resume" type="button" class="btn btn-primary" hidden>
-            화면/STT 다시 켜기
-          </button>
-        </div>
-      </details>
+
+      <!-- 6. LLM 모델 · 답변 -->
       <details id="settings-models" class="settings-section">
         <summary>
           <span>
-            <strong>
-              역할별 LLM 모델
-            </strong>
-            <span class="settings-summary">
-              기본 모델 · 판별·답변 모델
-            </span>
+            <strong>LLM 모델 · 답변</strong>
+            <span class="settings-summary">역할별 모델 · 답변 방식 · 음성 출력</span>
           </span>
         </summary>
         <div class="settings-section-body">
           <div class="form-group">
-            <label for="model-select">
-              기본 모델
-            </label>
+            <label for="model-select">기본 모델</label>
             <div class="input-row">
               <select id="model-select">
-                <option value="">
-                  서버에서 모델 목록을 불러오세요
-                </option>
+                <option value="">서버에서 모델 목록을 불러오세요</option>
               </select>
-              <button id="btn-refresh-models" class="btn btn-secondary" title="모델 목록 새로고침">
-                <span class="material-icons-round">
-                  ↻
-                </span>
-              </button>
+              <button id="btn-refresh-models" type="button" class="btn btn-secondary" title="모델 목록 새로고침">↻</button>
             </div>
           </div>
-          <p class="setting-help">
-            역할별로 선택하거나 기본 모델을 그대로 사용할 수 있습니다.
-          </p>
           <p id="model-load-status" class="setting-status" role="status"></p>
           <div class="form-group">
-            <label for="model-ai-chat">
-              AI 채팅
-            </label>
-            <select id="model-ai-chat">
-              <option value="">
-                기본 모델 사용
-              </option>
-            </select>
+            <label for="model-ai-chat">AI 채팅</label>
+            <select id="model-ai-chat"><option value="">기본 모델 사용</option></select>
           </div>
           <div class="form-group">
-            <label for="model-hint-decision">
-              AI 힌트 판별
-            </label>
-            <select id="model-hint-decision">
-              <option value="__jev__">
-                로컬 후보 판별
-              </option>
-            </select>
+            <label for="model-hint-decision">AI 힌트 판별</label>
+            <select id="model-hint-decision"><option value="__jev__">로컬 후보 판별</option></select>
           </div>
           <div class="form-group">
-            <label for="model-ai-hint">
-              AI 힌트
-            </label>
-            <select id="model-ai-hint">
-              <option value="">
-                기본 모델 사용
-              </option>
-            </select>
+            <label for="model-ai-hint">AI 힌트</label>
+            <select id="model-ai-hint"><option value="">기본 모델 사용</option></select>
           </div>
           <div class="form-group">
-            <label for="model-translation">
-              번역
-            </label>
-            <select id="model-translation">
-              <option value="">
-                기본 모델 사용
-              </option>
-            </select>
+            <label for="model-translation">번역</label>
+            <select id="model-translation"><option value="">기본 모델 사용</option></select>
           </div>
           <div class="form-group">
-            <label for="model-translation-reply">
-              번역 답변
-            </label>
-            <select id="model-translation-reply">
-              <option value="">
-                기본 모델 사용
-              </option>
-            </select>
+            <label for="model-translation-reply">번역 답변</label>
+            <select id="model-translation-reply"><option value="">기본 모델 사용</option></select>
           </div>
-          <details class="settings-advanced">
-            <summary>
-              힌트 판별 문맥
-            </summary>
+          <details id="settings-advanced" class="settings-advanced">
+            <summary>답변 표시 · 음성 출력</summary>
             <div class="form-group">
-              <label for="hint-context-tokens">
-                문맥 길이 (추정 토큰)
-              </label>
-              <select id="hint-context-tokens">
-                <option value="300">
-                  300
-                </option>
-                <option value="400">
-                  400
-                </option>
-                <option value="500">
-                  500
-                </option>
-                <option value="600" selected>
-                  600
-                </option>
-                <option value="700">
-                  700
-                </option>
-                <option value="800">
-                  800
-                </option>
+              <label for="connection-mode">답변 표시 방식</label>
+              <select id="connection-mode">
+                <option value="sse" selected>실시간 표시 (권장)</option>
+                <option value="standard">완료 후 일괄 표시</option>
               </select>
-              <p class="setting-help">
-                짧게 설정하면 처리 부담을 줄일 수 있습니다. 기본값은 600입니다.
-              </p>
             </div>
-            <p id="hint-judge-status" class="setting-status" role="status">
-              다음 대화에서 주제를 판별합니다.
-            </p>
+            <div class="form-group">
+              <label class="setting-toggle">
+                <input type="checkbox" id="opt-concise-mode" checked>
+                <span>간결한 AI 답변</span>
+              </label>
+            </div>
+            <div class="form-group">
+              <label class="setting-toggle">
+                <input type="checkbox" id="opt-enable-tts">
+                <span>휴대폰·이어폰으로 답변 읽기</span>
+              </label>
+            </div>
           </details>
-          <p class="setting-help">
-            Apple·Chrome 번역의 예상 답변은 번역 답변 모델이 만듭니다.
-          </p>
         </div>
       </details>
-      <details id="settings-advanced" class="settings-section">
-        <summary>
-          <span>
-            <strong>
-              고급 설정
-            </strong>
-            <span class="settings-summary">
-              답변 표시 · 음성 출력
-            </span>
-          </span>
-        </summary>
-        <div class="settings-section-body">
-          <div class="form-group">
-            <label for="connection-mode">
-              답변 표시 방식
-            </label>
-            <select id="connection-mode">
-              <option value="sse" selected>
-                실시간 표시 (권장)
-              </option>
-              <option value="standard">
-                완료 후 일괄 표시
-              </option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="setting-toggle">
-              <input type="checkbox" id="opt-concise-mode" checked>
-              <span>
-                간결한 AI 답변
-              </span>
-            </label>
-            <p class="setting-help">
-              끄면 더 자세히 답변합니다.
-            </p>
-          </div>
-          <div class="form-group">
-            <label class="setting-toggle">
-              <input type="checkbox" id="opt-enable-tts">
-              <span>
-                휴대폰·이어폰으로 답변 읽기
-              </span>
-            </label>
-          </div>
-        </div>
-      </details>
+
+      <!-- 7. 기록 · 진단 -->
       <details id="settings-records" class="settings-section">
         <summary>
           <span>
-            <strong>
-              전사 기록
-            </strong>
-            <span class="settings-summary">
-              날짜별 확인 · 파일 저장
-            </span>
+            <strong>기록 · 진단</strong>
+            <span class="settings-summary">전사 기록 · 힌트 이력 · 처리 시간</span>
           </span>
         </summary>
         <div class="settings-section-body">
+          <div class="form-group">
+            <label for="transcript-date">기록 날짜</label>
+            <div class="input-row">
+              <input id="transcript-date" type="date">
+              <button id="btn-transcripts" type="button" class="btn btn-secondary">기록 보기</button>
+            </div>
+            <p class="setting-help">선택한 날짜의 전사를 확인하고 텍스트 파일로 저장합니다.</p>
+          </div>
           <details class="settings-advanced">
             <summary>최근 힌트 · 표시 이유</summary>
             <p class="setting-help">이번 실행에서 표시한 최근 12개의 분류와 근거입니다.</p>
@@ -941,65 +542,38 @@
           </details>
           <details class="settings-advanced">
             <summary>힌트 처리 이력</summary>
-            <p class="setting-help">판별·생략 이유와 생성한 힌트를 전사와 따로 보관합니다. 최대 14일·최근 5,000개이며 다음 대화의 문맥에는 넣지 않습니다.</p>
+            <p class="setting-help">판별·생략 이유와 생성한 힌트를 전사와 따로 보관합니다.</p>
             <button type="button" id="btn-hint-history" class="btn btn-secondary">최근 처리 이력 보기</button>
             <p id="hint-history-status" class="setting-status" role="status">서버 연결 후 자동 기록됩니다.</p>
             <pre id="hint-history-log" class="hint-evidence-log">최근 100개를 조회할 수 있습니다.</pre>
           </details>
           <details class="settings-advanced">
             <summary>번역 처리 시간</summary>
-            <p class="setting-help">최근 번역의 단계별 시간과 오디오 전송량입니다. 문장 내용은 기록하지 않습니다.</p>
             <p id="translation-latency" class="setting-status" role="status">번역 지연 측정 대기 중입니다.</p>
           </details>
           <details class="settings-advanced">
             <summary>음성 질문 처리 시간</summary>
-            <p class="setting-help">가장 최근 음성 질문의 단계별 소요 시간입니다.</p>
             <p id="voice-latency" class="setting-status" role="status">음성 질문을 기다립니다.</p>
           </details>
-          <div class="form-group">
-            <label for="transcript-date">
-              기록 날짜
-            </label>
-            <div class="input-row">
-              <input id="transcript-date" type="date">
-              <button id="btn-transcripts" class="btn btn-secondary">
-                기록 보기
-              </button>
-            </div>
-          </div>
-          <p class="setting-help">
-            선택한 날짜의 전사를 확인하고 텍스트 파일로 저장합니다.
-          </p>
         </div>
       </details>
+
       <div class="settings-save-bar">
-        <button id="btn-save-settings" class="btn btn-save">
-          <span class="material-icons-round">
-            ✓
-          </span>
-          설정 저장
-        </button>
+        <button id="btn-save-settings" type="button" class="btn btn-save">설정 저장</button>
       </div>
     </div>
+
     <div id="transcript-modal" class="transcript-modal" role="dialog" aria-modal="true" aria-labelledby="transcript-title" hidden>
       <div class="transcript-dialog">
         <div class="transcript-toolbar">
-          <strong id="transcript-title">
-            날짜별 전사 기록
-          </strong>
-          <button id="btn-close-transcripts" type="button" class="btn btn-secondary">
-            닫기
-          </button>
+          <strong id="transcript-title">날짜별 전사 기록</strong>
+          <button id="btn-close-transcripts" type="button" class="btn btn-secondary">닫기</button>
         </div>
-        <pre id="transcript-log" class="transcript-content" tabindex="0">
-          기록을 불러오는 중...
-        </pre>
-        <button id="btn-export-transcripts" class="btn btn-secondary">
-          TXT 저장
-        </button>
+        <pre id="transcript-log" class="transcript-content" tabindex="0">기록을 불러오는 중...</pre>
+        <button id="btn-export-transcripts" type="button" class="btn btn-secondary">TXT 저장</button>
       </div>
     </div>
-    <script src="bundle.js?v=2.24.63">
-    </script>
+
+    <script src="bundle.js?v=2.24.67"></script>
   </body>
 </html>

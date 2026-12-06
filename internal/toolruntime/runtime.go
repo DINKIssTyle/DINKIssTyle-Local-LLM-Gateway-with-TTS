@@ -35,6 +35,7 @@ type GoogleAccess interface {
 
 type ExecutionContext struct {
 	Google                GoogleAccess
+	EvenWebGateway        EvenWebGatewayAccess
 	Media                 MediaAttacher
 	RequestID             string
 	UserID                string
@@ -113,7 +114,7 @@ func (r *Registry) List(execCtx ExecutionContext) []Definition {
 	definitions := make([]Definition, 0, len(r.order))
 	for _, name := range r.order {
 		tool := r.tools[name]
-		if !googleToolAllowed(execCtx, name) || disabled[name] || (tool.definition.Metadata.RequiresMemory && !execCtx.EnableMemory) {
+		if !googleToolAllowed(execCtx, name) || !evenWebGatewayToolAllowed(execCtx, name) || disabled[name] || (tool.definition.Metadata.RequiresMemory && !execCtx.EnableMemory) {
 			continue
 		}
 		definitions = append(definitions, tool.definition)
@@ -147,6 +148,9 @@ func (r *Registry) Call(ctx context.Context, execCtx ExecutionContext, name stri
 	}
 	if !googleToolAllowed(execCtx, name) {
 		return Result{IsError: true}, fmt.Errorf("Google tool is not connected and enabled for this account")
+	}
+	if !evenWebGatewayToolAllowed(execCtx, name) {
+		return Result{IsError: true}, fmt.Errorf("Even Web Gateway tool is not connected and enabled for this account")
 	}
 	if stringSet(execCtx.DisabledTools)[name] {
 		return Result{IsError: true}, fmt.Errorf("tool %q is disabled for this user", name)
@@ -198,6 +202,7 @@ func NewDefaultRegistry() *Registry {
 		})
 	}
 	registerGoogleTools(registry)
+	registerEvenWebGatewayTools(registry)
 	registerTranscriptTools(registry)
 	registerSkillTools(registry)
 	registerMediaTools(registry)

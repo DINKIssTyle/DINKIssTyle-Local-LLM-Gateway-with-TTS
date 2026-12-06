@@ -299,6 +299,45 @@ export namespace core {
 
 }
 
+export namespace evenwebgateway {
+	
+	export class Config {
+	    enabled: boolean;
+	    baseUrl: string;
+	    apiKey?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Config(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.baseUrl = source["baseUrl"];
+	        this.apiKey = source["apiKey"];
+	    }
+	}
+	export class HealthStatus {
+	    ok: boolean;
+	    name: string;
+	    version: string;
+	    siteCount: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new HealthStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.name = source["name"];
+	        this.version = source["version"];
+	        this.siteCount = source["siteCount"];
+	    }
+	}
+
+}
+
 export namespace googleintegration {
 	
 	export class Settings {

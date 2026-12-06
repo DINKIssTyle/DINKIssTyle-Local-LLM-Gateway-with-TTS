@@ -10,7 +10,7 @@ assert.deepEqual(topItems.map(item=>item.itemID),[LANGUAGE_MENU_ID,DISPLAY_MENU_
 
 // Display hub (Level 2) previews current values inline.
 const dispHub=displayHubPicker({hideTranscript:false,aiHeaderLayout:'standard',translationLayout:'subtitles',subtitleLines:3});
-assert.deepEqual(dispHub.options.map(([,label])=>label),['전사문 숨기기 - 3줄','AI모드 상단 레이아웃 - 기본','번역모드 레이아웃 - 간결','자막 표시 줄 수 - 3줄']);
+assert.deepEqual(dispHub.options.map(([,label])=>label),['전사문 숨기기 - 3줄','상단 레이아웃 - 기본','번역모드 레이아웃 - 간결','자막 표시 줄 수 - 3줄']);
 assert.equal(validateEvenHubPageContainer(settingsPickerPage(dispHub)).valid,true);
 
 // Language hub (Level 2) previews current values inline.
@@ -21,8 +21,8 @@ const langHubExcluded=languageHubPicker({translateSourceLang:'auto',translateTar
 assert.deepEqual(langHubExcluded.options.map(([,label])=>label),['인식 언어 - 자동','번역 언어 - 일본어','내 목소리 제외 - 제외함']);
 
 // Settings hub (Level 2) previews current values and hides glasses-only sensitivity/gain on phone input.
-const settingsGlasses=settingsHubPicker(true,{translationEngine:'llm',sttEngine:'whisper',glassesInput:{sensitivity:'high',gain:2}});
-assert.deepEqual(settingsGlasses.options.map(([,label])=>label),['번역 엔진 - LLM 번역','음성 인식 엔진 - Whisper','안경 입력 감지 민감도 - 높음','안경 입력 증폭 - 2배']);
+const settingsGlasses=settingsHubPicker(true,{chatInputMode:'continuous',translationEngine:'llm',sttEngine:'whisper',glassesInput:{sensitivity:'high',gain:2}});
+assert.deepEqual(settingsGlasses.options.map(([,label])=>label),['채팅 듣기 방식 - 연속 듣기','번역 엔진 - LLM 번역','음성 인식 엔진 - Whisper','안경 입력 감지 민감도 - 높음','안경 입력 증폭 - 2배']);
 assert.ok(!settingsHubPicker(false,{translationEngine:'llm',sttEngine:'whisper'}).options.some(([id])=>id===9 || id===14));
 for(const glasses of [true,false]){
   const page=settingsPickerPage(settingsHubPicker(glasses,{translationEngine:'llm',sttEngine:'whisper',glassesInput:{sensitivity:'standard',gain:1}}));

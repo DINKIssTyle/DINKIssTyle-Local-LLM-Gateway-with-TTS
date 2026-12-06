@@ -4221,6 +4221,17 @@
                     console.warn('Failed to load disabled tools:', e);
                 }
 
+                // Load Even Web Gateway config
+                let evenWebCfg = { enabled: false, baseUrl: '', apiKey: '' };
+                try {
+                    if (window.go?.core?.App?.GetUserEvenWebGatewayConfig) {
+                        evenWebCfg = await window.go.core.App.GetUserEvenWebGatewayConfig(userId) || evenWebCfg;
+                        if (generation !== editUserLoadGeneration) return;
+                    }
+                } catch (e) {
+                    console.warn('Failed to load Even Web Gateway config:', e);
+                }
+
                 // Load Disallowed Commands/Dirs
                 let disallowedCmds = [];
                 let disallowedDirs = [];
@@ -4307,7 +4318,7 @@
                 ];
 
                 const toolsContainer = document.getElementById('edit-user-tools-list');
-                toolsContainer.innerHTML = allTools.map(tool => {
+                const standardToolsHtml = allTools.map(tool => {
                     const isDisabled = tool.forceDisabled || disabledTools.includes(tool.id);
                     const isChecked = !isDisabled; // Checked means ENABLED
                     return `
@@ -4321,6 +4332,93 @@
                         </label>
                     `;
                 }).join('');
+
+                const evenWebEnabled = Boolean(evenWebCfg.enabled);
+                const evenWebDesc = currentServerLanguage === 'ko'
+                    ? 'Even Web Gateway 아티클과 연결합니다.'
+                    : 'Connect to Even Web Gateway articles.';
+                const evenWebUrlPlaceholder = currentServerLanguage === 'ko'
+                    ? '주소 (예: http://127.0.0.1:4174)'
+                    : 'Address (e.g. http://127.0.0.1:4174)';
+                const evenWebKeyPlaceholder = currentServerLanguage === 'ko'
+                    ? 'API Key (선택)'
+                    : 'API Key (optional)';
+                const evenWebTestLabel = currentServerLanguage === 'ko' ? '연결 테스트' : 'Test';
+
+                const evenWebHtml = `
+                    <div style="display: flex; flex-direction: column; gap: 8px; padding: 6px 0; border-top: 1px solid var(--border-color, rgba(255,255,255,0.08)); margin-top: 4px;">
+                        <label style="display: flex; align-items: start; gap: 10px; cursor: pointer;">
+                            <input type="checkbox" id="edit-even-web-enabled"
+                                   style="width: 16px; height: 16px; margin-top: 2px;" ${evenWebEnabled ? 'checked' : ''}>
+                            <div>
+                                <div style="color: var(--text-color); font-size: 13px; font-weight: 500;">Even Web Gateway</div>
+                                <div style="color: var(--text-secondary); font-size: 11px;">${evenWebDesc}</div>
+                            </div>
+                        </label>
+                        <div id="edit-even-web-fields" style="display: flex; flex-direction: column; gap: 6px; padding-left: 26px; opacity: ${evenWebEnabled ? '1' : '0.5'};">
+                            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                                <input type="text" id="edit-even-web-url" class="form-control"
+                                       value="${escapeHtml(evenWebCfg.baseUrl || '')}"
+                                       placeholder="${evenWebUrlPlaceholder}"
+                                       style="flex: 1 1 180px; font-size: 12px; padding: 6px 8px;" ${evenWebEnabled ? '' : 'disabled'}>
+                                <input type="password" id="edit-even-web-key" class="form-control"
+                                       value="${escapeHtml(evenWebCfg.apiKey || '')}"
+                                       placeholder="${evenWebKeyPlaceholder}"
+                                       style="flex: 1 1 140px; font-size: 12px; padding: 6px 8px;" ${evenWebEnabled ? '' : 'disabled'}>
+                                <button type="button" id="btn-test-even-web" class="btn-secondary"
+                                        style="font-size: 12px; padding: 6px 10px; white-space: nowrap;" ${evenWebEnabled ? '' : 'disabled'}>${evenWebTestLabel}</button>
+                            </div>
+                            <div id="edit-even-web-status" style="font-size: 11px; color: var(--text-secondary); display: none;"></div>
+                        </div>
+                    </div>
+                `;
+
+                toolsContainer.innerHTML = standardToolsHtml + evenWebHtml;
+
+                const evenWebCb = document.getElementById('edit-even-web-enabled');
+                const evenWebUrlInput = document.getElementById('edit-even-web-url');
+                const evenWebKeyInput = document.getElementById('edit-even-web-key');
+                const evenWebTestBtn = document.getElementById('btn-test-even-web');
+                const evenWebFields = document.getElementById('edit-even-web-fields');
+                const evenWebStatus = document.getElementById('edit-even-web-status');
+
+                if (evenWebCb) {
+                    evenWebCb.addEventListener('change', () => {
+                        const on = evenWebCb.checked;
+                        evenWebUrlInput.disabled = !on;
+                        evenWebKeyInput.disabled = !on;
+                        evenWebTestBtn.disabled = !on;
+                        evenWebFields.style.opacity = on ? '1' : '0.5';
+                    });
+                }
+                if (evenWebTestBtn) {
+                    evenWebTestBtn.addEventListener('click', async () => {
+                        const baseUrl = evenWebUrlInput.value.trim();
+                        const apiKey = evenWebKeyInput.value.trim();
+                        if (!baseUrl) {
+                            evenWebStatus.style.display = 'block';
+                            evenWebStatus.style.color = '#ef4444';
+                            evenWebStatus.textContent = currentServerLanguage === 'ko' ? '주소를 먼저 입력하세요.' : 'Enter a URL first.';
+                            return;
+                        }
+                        evenWebTestBtn.disabled = true;
+                        evenWebStatus.style.display = 'block';
+                        evenWebStatus.style.color = 'var(--text-secondary)';
+                        evenWebStatus.textContent = currentServerLanguage === 'ko' ? '연결 확인 중...' : 'Testing connection...';
+                        try {
+                            const st = await window.go.core.App.TestEvenWebGatewayConnection(baseUrl, apiKey);
+                            evenWebStatus.style.color = '#22c55e';
+                            evenWebStatus.textContent = currentServerLanguage === 'ko'
+                                ? `연결 성공 (${st.name || 'Even Web Gateway'}, 사이트 ${st.siteCount ?? 0}개)`
+                                : `Connected (${st.name || 'Even Web Gateway'}, ${st.siteCount ?? 0} sites)`;
+                        } catch (err) {
+                            evenWebStatus.style.color = '#ef4444';
+                            evenWebStatus.textContent = (currentServerLanguage === 'ko' ? '연결 실패: ' : 'Failed: ') + (err?.message || err);
+                        } finally {
+                            evenWebTestBtn.disabled = !evenWebCb.checked;
+                        }
+                    });
+                }
 
                 document.getElementById('edit-user-modal').style.display = 'flex';
             } catch (e) {
@@ -4435,6 +4533,16 @@
                     }
                 });
                 await window.go.core.App.SetUserDisabledTools(userId, expandDisabledToolAliases(disabledTools));
+
+                // Update Even Web Gateway settings
+                const evenWebCb = document.getElementById('edit-even-web-enabled');
+                if (evenWebCb && window.go?.core?.App?.SetUserEvenWebGatewayConfig) {
+                    await window.go.core.App.SetUserEvenWebGatewayConfig(userId, {
+                        enabled: evenWebCb.checked,
+                        baseUrl: (document.getElementById('edit-even-web-url')?.value || '').trim(),
+                        apiKey: (document.getElementById('edit-even-web-key')?.value || '').trim(),
+                    });
+                }
 
                 // Update Disallowed Commands/Dirs
                 const rawCmds = document.getElementById('edit-disallowed-cmds').value;

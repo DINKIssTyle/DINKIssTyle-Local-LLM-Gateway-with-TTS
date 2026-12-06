@@ -1,31 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AIChatHistory, AI_CHAT_HISTORY_DEFAULTS, formatChatToolLabel, horizontalHUDRule } from './ai-chat-history.mjs';
+import { AIChatHistory, AI_CHAT_HISTORY_DEFAULTS, horizontalHUDRule } from './ai-chat-history.mjs';
 
-test('AIChatHistory right-aligns user messages and shows single-line live/completed AI status on the left', () => {
-  let clock = 10000;
-  const history = new AIChatHistory({ visibleLines: 6, now: () => clock });
+test('AIChatHistory right-aligns user messages and omits status lines from chat body', () => {
+  const history = new AIChatHistory({ visibleLines: 6 });
   history.startTurn('t1', '주간 날씨에 대해서 찾아보고 일주일 동안 비가 오는 날짜들을 알려줘');
-  clock += 3000;
-  history.setStatus('t1', `${formatChatToolLabel('search_web')}...`);
-  history.setAnswer('t1', '날씨를 알아볼게요');
+  history.setStatus('t1', 'Search Web...');
 
   let win = history.window(6);
   const lines = win.fullText.split('\n');
-  // User lines are right-aligned with leading spaces (no "나:" prefix)
   assert.ok(lines[0].startsWith(' '), 'user message should be right-aligned with leading spaces');
   assert.doesNotMatch(win.fullText, /^나:/m);
-  assert.match(win.fullText, /^Search Web\.\.\. · 3초$/m);
-  assert.match(win.fullText, /^날씨를 알아볼게요$/m);
+  assert.doesNotMatch(win.fullText, /Search Web|생각 중|작업 완료/);
 
-  // Completed turn freezes elapsed seconds and shows 작업 완료
-  clock += 10000;
   history.setAnswer('t1', '다음주에는 비가 오는 날이 없습니다.');
   history.finishTurn('t1');
-  clock += 5000;
 
   win = history.window(6);
-  assert.match(win.fullText, /^작업 완료 · 13초$/m);
+  assert.doesNotMatch(win.fullText, /작업 완료/);
   assert.match(win.fullText, /^다음주에는 비가 오는 날이 없습니다\.$/m);
 });
 
@@ -33,7 +25,6 @@ test('AIChatHistory bounds turns, lines, chars, and wire payload to SDK limits',
   const history = new AIChatHistory();
   for (let i = 1; i <= 15; i += 1) {
     history.startTurn(`t${i}`, `질문 ${i}: ${'가나다라마바사 '.repeat(8)}`);
-    history.setStatus(`t${i}`, 'Search Web...');
     history.setAnswer(`t${i}`, `답변 ${i}: ${'테스트 응답 문장입니다. '.repeat(10)}`);
     history.finishTurn(`t${i}`);
   }

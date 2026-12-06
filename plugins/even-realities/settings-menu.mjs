@@ -16,7 +16,7 @@ export const ROLE_MODEL_LABELS={
 
 export const SETTINGS_MENUS={
   10:{title:'전사문 숨기기',key:'hideTranscript',options:[[false,'3줄 · 최대 3줄 표시'],[true,'숨김 · 전사와 저장은 계속']]},
-  15:{title:'AI모드 상단 레이아웃',key:'aiHeaderLayout',options:[['standard','기본 · 호출어와 상태, 시각·배터리'],['status-icon','간결 · 상태 아이콘 하나']]},
+  15:{title:'상단 레이아웃',key:'aiHeaderLayout',options:[['standard','기본 · 모드·상태, 시각·배터리'],['status-icon','간결 · 마이크·상태만 표시']]},
   16:{title:'번역모드 레이아웃',key:'translationLayout',options:[['standard','기본 · 번역과 예상 답변'],['subtitles','간결 · 번역문만 표시']]},
   17:{title:'자막 표시 줄 수',key:'subtitleLines',options:[[1,'1줄'],[2,'2줄'],[3,'3줄'],[4,'4줄'],[5,'5줄']]},
   4:{title:'인식 언어',key:'translateSourceLang',options:[['auto','자동 (상대 언어)'],['en','영어 (English)'],['ko','한국어 (Korean)'],['ja','일본어 (Japanese)'],['zh','중국어 (Chinese)'],['es','스페인어 (Spanish)'],['fr','프랑스어 (French)'],['de','독일어 (German)'],['vi','베트남어 (Vietnamese)'],['th','태국어 (Thai)']]},
@@ -26,11 +26,12 @@ export const SETTINGS_MENUS={
   8:{title:'내 목소리 제외',key:'translateExcludeSelf',options:[[true,'켬 · 번역 중 내 목소리 제외'],[false,'끔 · 모든 목소리 번역']]},
   9:{title:'안경 입력 감지 민감도',key:'glassesInput',subKey:'sensitivity',options:[['standard','표준 · 기존 감지 기준'],['high','높음 · 작은 목소리 감지'],['very_high','매우 높음 · 조용한 환경'],['auto','자동 · 주변 음량에 맞춤']]},
   14:{title:'안경 입력 증폭',key:'glassesInput',subKey:'gain',options:[['auto','자동 · 1~4배'],[1,'없음 · 1배'],[2,'2배 · 약 +6 dB'],[4,'4배 · 약 +12 dB']]},
+  19:{title:'채팅 듣기 방식',key:'chatInputMode',options:[['continuous','연속 듣기 · 항상 들으며 자동 전송'],['long-press','길게 눌러 입력 · 길게 눌러 1회 질문']]},
 };
 
 const DISPLAY_HUB_IDS=[10,15,16,17];
 const LANGUAGE_HUB_IDS=[4,5,8];
-const SETTINGS_HUB_IDS=[6,7,9,14];
+const SETTINGS_HUB_IDS=[19,6,7,9,14];
 const MAX_LIST_ITEMS=20;
 const MAX_LIST_LABEL_CHARS=60;
 

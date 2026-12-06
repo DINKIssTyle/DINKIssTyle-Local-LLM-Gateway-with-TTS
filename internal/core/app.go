@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"dinkisstyle-chat/internal/config"
+	"dinkisstyle-chat/internal/evenwebgateway"
 	"dinkisstyle-chat/internal/googleintegration"
 	"dinkisstyle-chat/internal/mcp"
 	"dinkisstyle-chat/internal/promptkit"
@@ -37,6 +38,8 @@ import (
 type App struct {
 	googleOnce          sync.Once
 	google              *googleintegration.Manager
+	evenWebGatewayOnce  sync.Once
+	evenWebGateway      *evenwebgateway.Manager
 	ctx                 context.Context
 	server              *http.Server // HTTPS Server
 	httpServer          *http.Server // HTTP Compatibility Server
@@ -1404,6 +1407,53 @@ func (a *App) SetUserDisabledTools(id string, tools []string) error {
 // GetUserDisabledTools returns the list of disabled tools for a specific user (exposed to Wails)
 func (a *App) GetUserDisabledTools(id string) ([]string, error) {
 	return a.authMgr.GetUserDisabledTools(id)
+}
+
+func (a *App) evenWebGatewayManager() *evenwebgateway.Manager {
+	a.evenWebGatewayOnce.Do(func() {
+		a.evenWebGateway = evenwebgateway.NewManager(func(userID string) (evenwebgateway.Config, bool) {
+			if a.authMgr == nil {
+				return evenwebgateway.Config{}, false
+			}
+			cfg, err := a.authMgr.GetUserEvenWebGatewayConfig(userID)
+			if err != nil {
+				return evenwebgateway.Config{}, false
+			}
+			return cfg, true
+		})
+	})
+	return a.evenWebGateway
+}
+
+// GetUserEvenWebGatewayConfig returns a user's Even Web Gateway settings (exposed to Wails)
+func (a *App) GetUserEvenWebGatewayConfig(id string) (evenwebgateway.Config, error) {
+	if a.authMgr == nil {
+		return evenwebgateway.Config{}, fmt.Errorf("auth manager is not initialized")
+	}
+	return a.authMgr.GetUserEvenWebGatewayConfig(id)
+}
+
+// SetUserEvenWebGatewayConfig saves a user's Even Web Gateway settings (exposed to Wails)
+func (a *App) SetUserEvenWebGatewayConfig(id string, cfg evenwebgateway.Config) error {
+	if a.authMgr == nil {
+		return fmt.Errorf("auth manager is not initialized")
+	}
+	return a.authMgr.SetUserEvenWebGatewayConfig(id, cfg)
+}
+
+// TestEvenWebGatewayConnection tests connectivity to an Even Web Gateway endpoint (exposed to Wails)
+func (a *App) TestEvenWebGatewayConnection(baseURL, apiKey string) (evenwebgateway.HealthStatus, error) {
+	client, err := evenwebgateway.NewClient(evenwebgateway.Config{
+		Enabled: true,
+		BaseURL: baseURL,
+		APIKey:  apiKey,
+	})
+	if err != nil {
+		return evenwebgateway.HealthStatus{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	return client.Health(ctx)
 }
 
 // SetUserDisallowedCommands sets the list of disallowed commands for a specific user (exposed to Wails)

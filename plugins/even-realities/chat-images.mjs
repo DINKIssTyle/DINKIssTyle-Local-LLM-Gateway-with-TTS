@@ -6,17 +6,39 @@ export const CHAT_IMAGE_WIDTH = 288;
 export const CHAT_IMAGE_HEIGHT = 144;
 export const CHAT_IMAGE_LIMIT = 2;
 
+const CHAT_IMAGE_MD_RE = /!\[([^\]\r\n]*)\]\((\/api\/(?:computer\/screenshots\/[a-f0-9]{12}-[a-f0-9]{24}\.png|chat-media\/[a-f0-9]{12}-[a-f0-9]{24}\.(?:png|jpg|webp|gif|svg)))\)/gu;
+const SUPPORTED_CHAT_IMAGE_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/svg+xml',
+]);
+
+export function isSupportedChatImageType(contentType) {
+  const mime = String(contentType || '').split(';')[0].trim().toLowerCase();
+  return SUPPORTED_CHAT_IMAGE_TYPES.has(mime);
+}
+
 export function splitChatImages(text) {
   const paths = [];
-  const visible = String(text || '').replace(/!\[[^\]\r\n]*\]\((\/api\/computer\/screenshots\/[a-f0-9]{12}-[a-f0-9]{24}\.png)\)/gu, (_, path) => {
-    if (!paths.includes(path)) paths.push(path);
+  const captions = [];
+  const visible = String(text || '').replace(CHAT_IMAGE_MD_RE, (_, alt, path) => {
+    if (!paths.includes(path)) {
+      paths.push(path);
+      captions.push(String(alt || '').trim());
+    }
     return '';
   });
-  return {text: visible.trim(), paths: paths.slice(0, CHAT_IMAGE_LIMIT)};
+  return {
+    text: visible.replace(/\n{3,}/g, '\n\n').trim(),
+    paths: paths.slice(0, CHAT_IMAGE_LIMIT),
+    captions: captions.slice(0, CHAT_IMAGE_LIMIT),
+  };
 }
 
 export function fitChatImage(width, height) {
-  if (!(width > 0 && height > 0)) throw Error('Invalid screenshot dimensions');
+  if (!(width > 0 && height > 0)) throw Error('Invalid image dimensions');
   const scale = Math.min(CHAT_IMAGE_WIDTH / width, CHAT_IMAGE_HEIGHT / height);
   const w = Math.max(1, Math.round(width * scale));
   const h = Math.max(1, Math.round(height * scale));
@@ -34,17 +56,19 @@ export function chatImageContainers(count) {
   }));
 }
 
-export async function fetchChatImage(fetchImage, server, path, headers, signal) {
+export async function fetchChatImage(fetchImage, server, path, headers, signal, options = {}) {
   const response = await fetchImage(new URL(path, server).href, {headers, signal, redirect: 'error'});
-  if (!response.ok || !response.headers.get('content-type')?.toLowerCase().startsWith('image/png')) {
-    throw Error('Screenshot download failed');
+  if (!response.ok || !isSupportedChatImageType(response.headers.get('content-type'))) {
+    throw Error('Image download failed');
   }
-  const bitmapURL = URL.createObjectURL(await response.blob());
+  const blob = await response.blob();
+  if (typeof options?.onBlob === 'function') options.onBlob(blob);
+  const bitmapURL = URL.createObjectURL(blob);
   try {
     const image = new Image();
     await abortableWait(new Promise((resolve, reject) => {
       image.onload = resolve;
-      image.onerror = () => reject(Error('Screenshot decode failed'));
+      image.onerror = () => reject(Error('Image decode failed'));
       image.src = bitmapURL;
     }), signal);
     if (signal?.aborted) throw signal.reason;
