@@ -892,3 +892,118 @@ func TestNeedsGemmaFreshnessWebLookup(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareRequestKVCacheStaticBeforeDynamicOrder(t *testing.T) {
+	body := `{"model":"qwen/qwen4-35b-a3b","messages":[{"role":"system","content":"Base prompt."},{"role":"user","content":"다음을 번역해줘: Hello"}]}`
+	prepared, err := PrepareRequest(RequestInput{
+		Body:              []byte(body),
+		LLMMode:           "omlx",
+		ContextStrategy:   "retrieval",
+		EnableTools:       true,
+		SkillInstructions: "\n\n### AVAILABLE SKILL PROCEDURES ###\n- builtin:sample\n### END AVAILABLE SKILL PROCEDURES ###\n",
+		Tools:             []promptkit.ToolDefinition{{Name: "search_web", Description: "Search", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := prepared.ReqMap["messages"].([]interface{})
+	sys := msgs[0].(map[string]interface{})["content"].(string)
+
+	idxPersonal := strings.Index(sys, "PERSONAL ASSISTANT:")
+	idxTools := strings.Index(sys, "### TOOL CALL GUIDELINES ###")
+	idxSkills := strings.Index(sys, "### AVAILABLE SKILL PROCEDURES ###")
+	idxCompact := strings.Index(sys, "### COMPACT TASK OUTPUT ###")
+	if idxPersonal < 0 || idxTools < 0 || idxSkills < 0 || idxCompact < 0 {
+		t.Fatalf("missing expected prompt sections in: %s", sys)
+	}
+	if !(idxPersonal < idxTools && idxTools < idxSkills && idxSkills < idxCompact) {
+		t.Fatalf("expected static-before-dynamic order (personal=%d < tools=%d < skills=%d < compact=%d)", idxPersonal, idxTools, idxSkills, idxCompact)
+	}
+}
+
+func TestApplyToolTurnOutputBudgetScalesWithReasoning(t *testing.T) {
+	cases := []struct {
+		name   string
+		reqMap map[string]interface{}
+		want   int
+	}{
+		{"high reasoning_effort", map[string]interface{}{"model": "qwen4-35b-a3b", "reasoning_effort": "high"}, highReasoningToolMaxTokens},
+		{"medium reasoning_effort", map[string]interface{}{"model": "qwen4-35b-a3b", "reasoning_effort": "medium"}, mediumReasoningToolMaxTokens},
+		{"none reasoning_effort", map[string]interface{}{"model": "qwen4-35b-a3b", "reasoning_effort": "none"}, defaultToolTurnMaxTokens},
+		{"qwen default auto", map[string]interface{}{"model": "qwen/qwen4-35b-a3b"}, mediumReasoningToolMaxTokens},
+		{"generic default", map[string]interface{}{"model": "llama-3.1-8b"}, defaultToolTurnMaxTokens},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			applyToolTurnOutputBudget(tc.reqMap)
+			if got := tc.reqMap["max_tokens"]; got != tc.want {
+				t.Fatalf("got max_tokens=%v, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPrepareToolFollowupPreservesStatefulReasoningAndCompactsNativeTool(t *testing.T) {
+	statefulOut, _, err := PrepareToolFollowupRequest(ToolFollowupInput{
+		LLMMode:        "stateful",
+		ModelID:        "qwen/qwen4-35b-a3b",
+		LastResponseID: "resp_abc",
+		ToolName:       "search_web",
+		ToolResult:     "Title: Test\nSnippet: Value",
+		ReqMap: map[string]interface{}{
+			"model":       "qwen/qwen4-35b-a3b",
+			"reasoning":   "low",
+			"temperature": 0.4,
+			"store":       false,
+		},
+		OriginalUserText: "테스트 검색",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if statefulOut["reasoning"] != "low" || statefulOut["temperature"] != 0.4 || statefulOut["store"] != false {
+		t.Fatalf("stateful followup lost original controls: %#v", statefulOut)
+	}
+
+	omlxOut, _, err := PrepareToolFollowupRequest(ToolFollowupInput{
+		LLMMode:          "omlx",
+		ModelID:          "qwen/qwen4-35b-a3b",
+		ToolName:         "search_web",
+		ToolCallID:       "call_1",
+		ToolArguments:    `{"query":"test"}`,
+		ToolResult:       "Title: Clean Result\nSnippet: Concise evidence",
+		OriginalUserText: "테스트 검색",
+		ReqMap: map[string]interface{}{
+			"model":    "qwen/qwen4-35b-a3b",
+			"messages": []interface{}{map[string]interface{}{"role": "user", "content": "테스트 검색"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := omlxOut["messages"].([]interface{})
+	toolMsg := msgs[len(msgs)-1].(map[string]interface{})
+	toolContent := toolMsg["content"].(string)
+	if strings.Contains(toolContent, "[APP TOOL RESULT") || strings.Contains(toolContent, "Response requirements:") {
+		t.Fatalf("native tool result should be compact without boilerplate wrapper, got: %s", toolContent)
+	}
+	if !strings.Contains(toolContent, "Clean Result") {
+		t.Fatalf("native tool result missing evidence: %s", toolContent)
+	}
+
+	recovery, _, err := PrepareReasoningOnlyFinalRequest("omlx", "qwen/qwen4-35b-a3b", "질문", "긴 추론", map[string]interface{}{
+		"model":            "qwen/qwen4-35b-a3b",
+		"reasoning_effort": "high",
+		"messages":         []interface{}{},
+	}, FinalAnswerReference{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := recovery["reasoning_effort"]; exists {
+		t.Fatalf("omlx recovery should strip reasoning_effort: %#v", recovery)
+	}
+	kwargs, _ := recovery["chat_template_kwargs"].(map[string]any)
+	if kwargs == nil || kwargs["enable_thinking"] != false {
+		t.Fatalf("omlx recovery should disable thinking via chat_template_kwargs: %#v", recovery)
+	}
+}

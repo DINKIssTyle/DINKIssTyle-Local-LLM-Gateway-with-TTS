@@ -120,7 +120,7 @@ func TestDefaultRegistryExposesExpectedAppTools(t *testing.T) {
 		"delete_memory": true, "save_user_fact": true, "delete_user_fact": true,
 		"naver_search": true, "namu_wiki": true, "get_current_location": true,
 		"execute_command":    true,
-		"search_transcripts": true, "read_transcripts": true,
+		"search_transcripts": true, "read_transcripts": true, "read_session_turn": true, "attach_image": true,
 		"list_skills": true, "read_skill": true, "create_user_skill": true,
 	}
 	if computeruse.Default.Available() {

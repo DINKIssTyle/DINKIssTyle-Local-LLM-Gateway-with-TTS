@@ -1202,7 +1202,12 @@ async function handleStreamEvent(json, ctx) {
         applyServerCompletion(json, ctx);
 
     }
-    else if (eventType === 'prompt_processing.progress') { renderProgressDock(t('progress.processingPrompt'), json.progress * 100, 'prompt-processing', false); }
+    else if (eventType === 'prompt_processing.progress') {
+        renderProgressDock(t('progress.processingPrompt'), json.progress * 100, 'prompt-processing', false);
+        if (!ctx.currentlyReasoning && !ctx.processingFinalized) {
+            updateActivityShell(elementId, { phase: 'reading', summary: '' });
+        }
+    }
     else if (eventType.startsWith('model_load.')) { handleModelLoadEvent(json, ctx); }
     else if (eventType === 'error') { handleErrorEvent(json, ctx); }
 
@@ -4744,7 +4749,7 @@ function applyCurrentChatSessionEvent(entry) {
                 syncPassiveGenerationUI(AppState.session.currentCache, payload.phase || 'queued');
             }
             if (!isLocalActiveTurn && AppState.session.replay.currentAssistantId) {
-                startActivityShell(AppState.session.replay.currentAssistantId, { phase: 'thinking' });
+                startActivityShell(AppState.session.replay.currentAssistantId, { phase: 'preparing' });
             }
             break;
         case 'generation.first_token': {
@@ -4993,13 +4998,14 @@ function applyCurrentChatSessionEvent(entry) {
             }
             break;
         }
-        case 'prompt_processing.progress':
-            if (isLocalActiveTurn) {
-                renderProgressDock(t('progress.processingPrompt'), (payload.progress || 0) * 100, 'prompt-processing', false);
-                break;
+        case 'prompt_processing.progress': {
+            const targetId = isLocalActiveTurn ? AppState.chat.activeLocalAssistantId : AppState.session.replay.currentAssistantId;
+            if (targetId) {
+                updateActivityShell(targetId, { phase: 'reading', summary: '' });
             }
             renderProgressDock(t('progress.processingPrompt'), (payload.progress || 0) * 100, 'prompt-processing', false);
             break;
+        }
         case 'model_load.start':
             if (isLocalActiveTurn) {
                 renderProgressDock(t('progress.loadingModel'), null, 'model-loading', true);
@@ -7332,7 +7338,7 @@ async function processStream(response, elementId, turnId = '', streamOptions = {
     const reader = response.body.getReader();
     const parser = new SSEParser({ parseErrorMessage: t('status.unexpectedStop') });
     const ctx = new StreamState(elementId, turnId, streamOptions);
-    startActivityShell(elementId, { startedAt: ctx.requestStartedAt, phase: 'thinking', reset: true });
+    startActivityShell(elementId, { startedAt: ctx.requestStartedAt, phase: 'preparing', reset: true });
     let streamError = null;
 
     try {
@@ -7632,18 +7638,23 @@ function formatThoughtDuration(durationMs = 0, options = {}) {
     return t('activity.thoughtFor').replace('{duration}', formatDurationText(durationMs, options));
 }
 
-function formatLiveActivityLabel(phase = 'thinking', durationMs = 0, summary = '') {
+function formatLiveActivityLabel(phase = 'preparing', durationMs = 0, summary = '') {
     const durationText = formatDurationText(durationMs, { live: true });
     if (window.DKSTActivityLabel?.formatLiveActivityLabel) {
         return window.DKSTActivityLabel.formatLiveActivityLabel({
             phase,
             summary,
             durationText,
+            preparingLabel: t('activity.preparing'),
+            readingLabel: t('activity.reading'),
             thinkingLabel: t('activity.thinking'),
             workingLabel: t('activity.working')
         });
     }
-    const prefix = phase === 'working' ? t('activity.working') : t('activity.thinking');
+    let prefix = t('activity.thinking');
+    if (phase === 'preparing') prefix = t('activity.preparing');
+    else if (phase === 'reading') prefix = t('activity.reading');
+    else if (phase === 'working') prefix = t('activity.working');
     return `${prefix} ${durationText}`;
 }
 

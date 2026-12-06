@@ -117,6 +117,27 @@ func compactToolResult(toolName, result, originalUserText, referenceContext stri
 	return fmt.Sprintf("[APP TOOL RESULT — NOT A USER MESSAGE]\nOriginal user request:\n%s%s\n\nTool: %s\nResult:\n%s%s\n\nResponse requirements:\n- %s", originalUserText, followupReference(referenceContext), toolName, formattedResult, progress, strings.Join(requirements, "\n- "))
 }
 
+func compactNativeToolResult(toolName, result string, finalAnswerOnly, hudOutput bool) string {
+	formattedResult, hasCalendarEvidence := formatToolEvidence(toolName, result)
+	if strings.TrimSpace(formattedResult) == "" {
+		formattedResult = "[empty]"
+	}
+	var notes []string
+	if finalAnswerOnly {
+		notes = append(notes, "Evidence gathering is complete. Answer the user's request directly now without calling or describing tools.")
+	}
+	if hasCalendarEvidence {
+		notes = append(notes, "For all-day events, use all_day_start_date through all_day_last_date_inclusive; report only requested dates and any coverage gaps.")
+	}
+	if hudOutput {
+		notes = append(notes, promptkit.BuildHUDOutputInstructions())
+	}
+	if len(notes) == 0 {
+		return formattedResult
+	}
+	return formattedResult + "\n\n" + strings.Join(notes, "\n")
+}
+
 func formatToolEvidence(toolName, result string) (string, bool) {
 	toolName = strings.TrimSpace(toolName)
 	if calendar, ok := calendarEvidence(toolName, result); ok {
@@ -133,6 +154,8 @@ func formatToolEvidence(toolName, result string) (string, bool) {
 		limit = 3000
 	case "gmail_read", "google_drive_read":
 		limit = 6000
+	case "read_session_turn":
+		limit = 12000
 	}
 	if strings.HasPrefix(toolName, "computer_") {
 		limit = 16000
@@ -815,6 +838,12 @@ func PrepareToolFollowupRequest(input ToolFollowupInput) (map[string]interface{}
 			"input":  compactToolResult(input.ToolName, input.ToolResult, input.OriginalUserText, input.ReferenceContext, input.CompletedTools, input.AvailableTools, false, input.FinalAnswerOnly, input.RequireFreshnessCrossCheck, input.HUDOutput),
 			"stream": true,
 		}
+		// Preserve caller reasoning, temperature, output budget, and store controls across stateful tool turns.
+		for _, key := range []string{"reasoning", "temperature", "max_output_tokens", "store"} {
+			if val, exists := input.ReqMap[key]; exists && val != nil {
+				reqMap[key] = val
+			}
+		}
 		if IsValidResponseID(input.LastResponseID) {
 			reqMap["previous_response_id"] = strings.TrimSpace(input.LastResponseID)
 		}
@@ -860,11 +889,8 @@ func PrepareToolFollowupRequest(input ToolFollowupInput) (map[string]interface{}
 				}},
 			}
 			var toolContent string
-			if input.Gemma4Chat && !IsBulkToolTestRequest(input.OriginalUserText) && !strings.HasPrefix(input.ToolName, "computer_") && !(isWebEvidenceToolName(input.ToolName) && asksForNews(input.OriginalUserText)) {
-				toolContent, _ = formatToolEvidence(input.ToolName, input.ToolResult)
-				if strings.TrimSpace(toolContent) == "" {
-					toolContent = "[empty]"
-				}
+			if !IsBulkToolTestRequest(input.OriginalUserText) && !strings.HasPrefix(input.ToolName, "computer_") && !(isWebEvidenceToolName(input.ToolName) && asksForNews(input.OriginalUserText)) {
+				toolContent = compactNativeToolResult(input.ToolName, input.ToolResult, input.FinalAnswerOnly, input.HUDOutput)
 			} else {
 				toolContent = compactToolResult(input.ToolName, input.ToolResult, input.OriginalUserText, "", input.CompletedTools, input.AvailableTools, true, input.FinalAnswerOnly, input.RequireFreshnessCrossCheck, input.HUDOutput)
 			}
@@ -979,6 +1005,11 @@ Previous unfinished reasoning (context only):
 			reqMap = map[string]interface{}{"model": modelID}
 		}
 		removeProviderToolControls(reqMap)
+		delete(reqMap, "reasoning")
+		delete(reqMap, "reasoning_effort")
+		if strings.EqualFold(strings.TrimSpace(llmMode), "omlx") {
+			reqMap["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+		}
 		messages, _ := reqMap["messages"].([]interface{})
 		messages = append(messages, map[string]interface{}{"role": "user", "content": correction})
 		reqMap["messages"] = messages

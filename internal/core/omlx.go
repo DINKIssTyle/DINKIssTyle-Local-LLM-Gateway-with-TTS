@@ -160,6 +160,9 @@ func parseOMLXModelListJSON(data []byte) ([]map[string]any, error) {
 				copied["loaded_instances"] = []any{map[string]any{"id": id}}
 			}
 		}
+		if _, hasReasoning := copied["reasoning"]; !hasReasoning && modelLikelySupportsReasoning(id) {
+			copied["reasoning"] = map[string]any{"supported": true, "options": []string{"off", "low", "medium", "high"}}
+		}
 		normalized = append(normalized, copied)
 	}
 	return normalized, nil

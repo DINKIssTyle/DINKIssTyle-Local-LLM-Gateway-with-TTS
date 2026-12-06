@@ -2,12 +2,191 @@ package core
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"dinkisstyle-chat/internal/chatharness"
 	"dinkisstyle-chat/internal/mcp"
 )
+
+var (
+	olderTurnQueryTokenPattern = regexp.MustCompile(`[가-힣]{2,}|[A-Za-z0-9][A-Za-z0-9_.-]{1,}`)
+	markdownTableSepPattern    = regexp.MustCompile(`(?m)^\s*\|?\s*:?-{3,}:?\s*\|`)
+)
+
+func wantsDetailedOlderTurn(question string) bool {
+	q := strings.ToLower(strings.TrimSpace(question))
+	if q == "" {
+		return false
+	}
+	for _, cue := range []string{
+		"전문", "통째", "비교표", "표", "전체", "원문", "자세히", "자세한", "다시", "코드", "목록", "리스트", "스펙", "항목",
+		"full", "table", "exact", "verbatim", "entire", "all ", "detail", "code", "spec", "list",
+	} {
+		if strings.Contains(q, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasStructuredMarkdownContent(text string) bool {
+	if strings.Contains(text, "```") {
+		return true
+	}
+	if markdownTableSepPattern.MatchString(text) {
+		return true
+	}
+	pipeLines := 0
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Count(line, "|") >= 2 {
+			pipeLines++
+			if pipeLines >= 3 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// adaptiveOlderTurnBudgets scales the automatic older-turn excerpt budget
+// based on the user's request intent and whether the matched answer contains
+// structured data (Markdown tables or code blocks) that breaks if cut short.
+func adaptiveOlderTurnBudgets(question, assistantContent string) (userLimit, assistantLimit int) {
+	userLimit = 350
+	assistantLimit = 600
+	if hasStructuredMarkdownContent(assistantContent) {
+		assistantLimit = 1800
+	}
+	if wantsDetailedOlderTurn(question) {
+		userLimit = 500
+		assistantLimit = 2400
+	}
+	return userLimit, assistantLimit
+}
+
+func extractOlderTurnQueryTerms(question string) []string {
+	raw := olderTurnQueryTokenPattern.FindAllString(strings.ToLower(question), -1)
+	if len(raw) == 0 {
+		return nil
+	}
+	stop := map[string]bool{
+		"다시": true, "알려": true, "알려줘": true, "보여": true, "보여줘": true, "그거": true, "그것": true,
+		"아까": true, "이전": true, "전체": true, "전문": true, "통째": true, "자세히": true, "관련": true,
+		"about": true, "again": true, "show": true, "tell": true, "more": true, "that": true, "this": true, "from": true,
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, tok := range raw {
+		if stop[tok] || seen[tok] {
+			continue
+		}
+		seen[tok] = true
+		out = append(out, tok)
+	}
+	return out
+}
+
+// compactOlderTurnForQuestion returns the full cleaned text when it fits within
+// limit, or a query-focused excerpt preserving relevant lines (and Markdown
+// table headers) when it exceeds limit. The boolean indicates whether text was truncated.
+func compactOlderTurnForQuestion(question, text string, limit int) (string, bool) {
+	cleaned := cleanRecentContextText(text)
+	if cleaned == "" || limit <= 0 {
+		return "", false
+	}
+	if utf8.RuneCountInString(cleaned) <= limit {
+		return cleaned, false
+	}
+
+	terms := extractOlderTurnQueryTerms(question)
+	if len(terms) == 0 {
+		return compactRecentTurnContent(cleaned, limit), true
+	}
+
+	lines := strings.Split(cleaned, "\n")
+	type scoredLine struct {
+		idx   int
+		score int
+	}
+	var hits []scoredLine
+	for i, line := range lines {
+		lower := strings.ToLower(line)
+		score := 0
+		for _, term := range terms {
+			if strings.Contains(lower, term) {
+				score++
+			}
+		}
+		if score > 0 {
+			hits = append(hits, scoredLine{idx: i, score: score})
+		}
+	}
+	if len(hits) == 0 {
+		return compactRecentTurnContent(cleaned, limit), true
+	}
+
+	selected := make([]bool, len(lines))
+	// Keep the first 2 lines for context, plus any Markdown table header row directly preceding a hit.
+	for i := 0; i < len(lines) && i < 2; i++ {
+		selected[i] = true
+	}
+	for _, h := range hits {
+		for k := max(0, h.idx-1); k <= min(len(lines)-1, h.idx+1); k++ {
+			selected[k] = true
+		}
+		if strings.Count(lines[h.idx], "|") >= 2 {
+			// Walk up to include the Markdown table header and separator line.
+			for k := h.idx - 1; k >= 0; k-- {
+				if strings.Count(lines[k], "|") < 2 {
+					break
+				}
+				if markdownTableSepPattern.MatchString(lines[k]) {
+					selected[k] = true
+					if k-1 >= 0 {
+						selected[k-1] = true
+					}
+					break
+				}
+			}
+		}
+	}
+
+	var b strings.Builder
+	used := 0
+	prevIncluded := -1
+	for i, line := range lines {
+		if !selected[i] {
+			continue
+		}
+		prefix := ""
+		if prevIncluded >= 0 {
+			if i > prevIncluded+1 {
+				prefix = "\n... (omitted)\n"
+			} else {
+				prefix = "\n"
+			}
+		}
+		addition := prefix + line
+		addRunes := utf8.RuneCountInString(addition)
+		if used+addRunes > limit-24 {
+			break
+		}
+		b.WriteString(addition)
+		used += addRunes
+		prevIncluded = i
+	}
+	excerpt := strings.TrimSpace(b.String())
+	if excerpt == "" {
+		return compactRecentTurnContent(cleaned, limit), true
+	}
+	if prevIncluded < len(lines)-1 {
+		excerpt += "\n... (middle omitted)"
+	}
+	return excerpt, true
+}
 
 // assembleChatContextForSession scopes retrieval context to a specific user session.
 func assembleChatContextForSession(userID string, session mcp.ChatSessionEntry, question, currentTurnID string, messages map[string]any, useVectors bool, allowOlderTurnMatch bool) (recent, active string, count int) {
@@ -64,7 +243,7 @@ func assembleChatContext(scope, question, currentTurnID string, messages map[str
 			continue
 		}
 		if completed <= recentWindow {
-			missing = append(missing, recentContextTurn{User: turn.UserContent, Assistant: turn.AssistantContent})
+			missing = append(missing, recentContextTurn{User: user, Assistant: answer})
 			continue
 		}
 		candidates = append(candidates, compactText(user, 480)+"\n"+compactText(answer, 720))
@@ -75,8 +254,15 @@ func assembleChatContext(scope, question, currentTurnID string, messages map[str
 	if allowOlderTurnMatch && !isImmediateRecencyQuestion(question) {
 		if hit := mcp.MatchChatTurn(scope, question, candidates, useVectors); hit >= 0 {
 			turn := candidateTurns[hit]
-			active = fmt.Sprintf("Earlier turn (historical evidence, turn_id=%q). Prefer newer statements if they conflict.\nUser: %s\nAssistant: %s",
-				turn.TurnID, compactRecentTurnContent(turn.UserContent, 300), compactRecentTurnContent(turn.AssistantContent, 450))
+			cleanAssistant := strings.TrimSpace(followupThinkingStrip.ReplaceAllString(turn.AssistantContent, ""))
+			userLimit, assistantLimit := adaptiveOlderTurnBudgets(question, cleanAssistant)
+			userPart, userCut := compactOlderTurnForQuestion(question, turn.UserContent, userLimit)
+			assistantPart, assistantCut := compactOlderTurnForQuestion(question, cleanAssistant, assistantLimit)
+			header := fmt.Sprintf("Earlier turn (historical evidence, turn_id=%q). Prefer newer statements if they conflict.", turn.TurnID)
+			if userCut || assistantCut {
+				header = fmt.Sprintf("Earlier turn (historical evidence, turn_id=%q, excerpted; call read_session_turn with {\"turn_id\":%q} if you need the full verbatim text). Prefer newer statements if they conflict.", turn.TurnID, turn.TurnID)
+			}
+			active = fmt.Sprintf("%s\nUser: %s\nAssistant: %s", header, userPart, assistantPart)
 		}
 	}
 	return recent, active, count

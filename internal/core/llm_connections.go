@@ -302,6 +302,10 @@ func mergedModelCatalog(w http.ResponseWriter, r *http.Request, app *App, am *Au
 					if _, hasReasoning := m["reasoning"]; !hasReasoning {
 						m["reasoning"] = map[string]any{"supported": true, "options": []string{"off", "low", "medium", "high"}}
 					}
+				} else if normalizeLLMMode(c.Mode) != "anthropic" && modelLikelySupportsReasoning(rawID) {
+					if _, hasReasoning := m["reasoning"]; !hasReasoning {
+						m["reasoning"] = map[string]any{"supported": true, "options": []string{"off", "low", "medium", "high"}}
+					}
 				}
 				results[i] = append(results[i], m)
 			}
@@ -439,6 +443,29 @@ func anthropicModelSupportsThinking(modelID string) bool {
 		strings.Contains(lower, "claude-sonnet-4") ||
 		strings.Contains(lower, "claude-opus-4") ||
 		strings.Contains(lower, "claude-haiku-4")
+}
+
+// modelLikelySupportsReasoning detects well-known local/open reasoning model
+// families whose OpenAI-compatible or oMLX model catalog entries omit explicit
+// reasoning capability metadata.
+func modelLikelySupportsReasoning(modelID string) bool {
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	if lower == "" {
+		return false
+	}
+	if strings.Contains(lower, "qwen3") || strings.Contains(lower, "qwen-3") ||
+		strings.Contains(lower, "qwen4") || strings.Contains(lower, "qwen-4") ||
+		strings.Contains(lower, "qwq") {
+		return true
+	}
+	if strings.Contains(lower, "gemma-4") || strings.Contains(lower, "gemma4") || strings.Contains(lower, "gemma_4") {
+		return true
+	}
+	if strings.Contains(lower, "deepseek-r1") || strings.Contains(lower, "deepseek_r1") ||
+		strings.Contains(lower, "gpt-oss") || strings.Contains(lower, "thinking") || strings.Contains(lower, "reasoning") {
+		return true
+	}
+	return false
 }
 
 func nativeReasoningUnsupported(status int, message string) bool {

@@ -5697,12 +5697,17 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	if app.computerUseDisabled {
 		disabledTools = expandDisabledToolAliases(append(append([]string(nil), disabledTools...), "computer_use"))
 	}
+	var resolvedSessionID int64
+	if hasResolvedChatSession {
+		resolvedSessionID = resolvedChatSession.ID
+	}
 	toolExecCtx := toolruntime.ExecutionContext{
 		Google:                app.googleManager(),
 		EvenWebGateway:        app.evenWebGatewayManager(),
 		Media:                 chatMedia,
 		RequestID:             clientTurnID,
 		UserID:                userID,
+		SessionID:             resolvedSessionID,
 		EnableMemory:          enableMemory,
 		LocationInfo:          locationInfo,
 		BuiltinSkillsDir:      getBundledSkillsDir(),
@@ -5851,13 +5856,15 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				if sessionErr == nil {
 					var pastTurn string
 					recentContext, pastTurn, recentContextTurns = assembleChatContextForSession(userID, session, initialUserInputText, clientTurnID, reqMap, useMemoryVectors, !turnGate.SkipMemorySearch)
-					if recentContextTurns > 0 || pastTurn != "" {
-						if pastTurn != "" {
-							autoContext = strings.TrimSpace(pastTurn + "\n\n" + autoContext)
-						}
-						recentContextSource = "assembled_turns"
-						assembled = true
+					if pastTurn != "" {
+						autoContext = strings.TrimSpace(pastTurn + "\n\n" + autoContext)
 					}
+					if recentContextTurns > 0 || pastTurn != "" {
+						recentContextSource = "assembled_turns"
+					} else {
+						recentContextSource = "already_in_messages"
+					}
+					assembled = true
 				}
 			}
 		}
@@ -5883,10 +5890,6 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		if strings.TrimSpace(userProfileFacts) != "" {
 			log.Printf("[handleChat] Loaded %d chars of user profile facts for %s", len(userProfileFacts), userID)
 		}
-	}
-	if aliasApplied && contextStrategy == "history" && profileAnswer == "" && enableMemory && strings.TrimSpace(userID) != "" && chatCtx.Err() == nil && !turnGate.SkipMemorySearch {
-		autoContextDebug = mcp.FastMemoryContextWithOptions(userID, initialUserInputText, useMemoryVectors)
-		autoContext = autoContextDebug.Context
 	}
 	if contextStrategy == "retrieval" {
 		AddDebugTrace("chat", "context.retrieval", "Collected retrieval context for prompt injection", map[string]interface{}{
@@ -5956,6 +5959,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			promptTools = chatharness.SelectPromptTools(chatharness.ToolSelectionInput{
 				Question:       skillQuery,
 				RecentContext:  recentContext,
+				ActiveContext:  autoContext,
 				Tools:          promptTools,
 				SelectedSkills: skillCompilation.Selected,
 				BulkDiagnostic: isBulkDiagnostic(initialUserInputText, previousDiagnosticUser),
@@ -6083,9 +6087,16 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	body = preparedRequest.Body
 	reqMap = preparedRequest.ReqMap
 	jevInjectedThinkingDisable := false
-	if !glassesRequest && reqMap != nil && turnGate.DisableThinking && len(skillCompilation.Selected) == 0 {
-		if applyThinkingDisableToRequest(reqMap, llmMode, preparedRequest.ModelID) {
-			jevInjectedThinkingDisable = true
+	serverInjectedChatTemplateKwargs := false
+	if !glassesRequest && reqMap != nil {
+		if turnGate.DisableThinking && len(skillCompilation.Selected) == 0 {
+			if applyThinkingDisableToRequest(reqMap, llmMode, preparedRequest.ModelID) {
+				jevInjectedThinkingDisable = true
+			}
+		} else if syncStandardReasoningControls(reqMap, llmMode, preparedRequest.ModelID) {
+			serverInjectedChatTemplateKwargs = true
+		}
+		if jevInjectedThinkingDisable || serverInjectedChatTemplateKwargs {
 			if updatedBody, marshalErr := json.Marshal(reqMap); marshalErr == nil {
 				body = updatedBody
 			}
@@ -6943,24 +6954,29 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				continue
 			}
 
-			// Retry automatically without JEV-injected thinking-off control if the
-			// loaded model does not expose reasoning configuration.
-			if jevInjectedThinkingDisable && isUnsupportedReasoningParamError(errorMsg) {
+			// Retry automatically without server-injected thinking control if the
+			// loaded model does not expose reasoning/chat_template_kwargs configuration.
+			if (jevInjectedThinkingDisable || serverInjectedChatTemplateKwargs) && isUnsupportedReasoningParamError(errorMsg) {
 				markThinkingDisableUnsupportedForModel(modelID, llmMode)
+				wasJev := jevInjectedThinkingDisable
 				jevInjectedThinkingDisable = false
+				serverInjectedChatTemplateKwargs = false
 				if reqMap != nil {
-					delete(reqMap, "reasoning")
+					if wasJev {
+						delete(reqMap, "reasoning")
+					}
 					delete(reqMap, "chat_template_kwargs")
 					if newBody, marshalErr := json.Marshal(reqMap); marshalErr == nil {
 						body = newBody
 					}
 				}
-				AddDebugTrace("chat", "jev.thinking_gate_fallback", "Model does not expose reasoning configuration; caching and retrying without thinking override", map[string]interface{}{
+				AddDebugTrace("chat", "jev.thinking_gate_fallback", "Model does not expose reasoning/chat_template_kwargs configuration; caching and retrying without thinking override", map[string]interface{}{
 					"model":    modelID,
 					"llm_mode": llmMode,
 					"turn":     turn,
 				})
 				resp.Body.Close()
+				turn-- // Transport compatibility retry, not another model/tool turn.
 				continue
 			}
 
@@ -8648,11 +8664,15 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			strategy := "native_tool_retry"
 			if llmMode == "stateful" {
 				strategy = "xml_tool_retry"
+				prevReasoning, hasPrevReasoning := reqMap["reasoning"]
 				reqMap = map[string]interface{}{
 					"model":       modelID,
 					"input":       correctionPrompt + "\n\nOriginal user request:\n" + initialUserInputText,
 					"stream":      true,
 					"temperature": 0.1,
+				}
+				if hasPrevReasoning {
+					reqMap["reasoning"] = prevReasoning
 				}
 				if chatharness.IsValidResponseID(lastResponseID) {
 					reqMap["previous_response_id"] = strings.TrimSpace(lastResponseID)

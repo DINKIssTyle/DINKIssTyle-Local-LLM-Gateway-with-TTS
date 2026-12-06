@@ -26,6 +26,32 @@ test('formatLiveActivityLabel shows specific current tool in a single line when 
         }),
         '생각 중 1.2초'
     );
+
+    assert.equal(
+        api.formatLiveActivityLabel({
+            phase: 'preparing',
+            summary: '',
+            durationText: '0.4초',
+            preparingLabel: '답변 준비 중',
+            readingLabel: '입력 읽는 중',
+            thinkingLabel: '생각 중',
+            workingLabel: '작업 중'
+        }),
+        '답변 준비 중 0.4초'
+    );
+
+    assert.equal(
+        api.formatLiveActivityLabel({
+            phase: 'reading',
+            summary: '',
+            durationText: '0.9초',
+            preparingLabel: '답변 준비 중',
+            readingLabel: '입력 읽는 중',
+            thinkingLabel: '생각 중',
+            workingLabel: '작업 중'
+        }),
+        '입력 읽는 중 0.9초'
+    );
 });
 
 test('describeToolActivity formats recognizable tool names with ellipsis and optional detail', () => {

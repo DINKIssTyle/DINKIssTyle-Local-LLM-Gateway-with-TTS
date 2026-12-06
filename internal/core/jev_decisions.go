@@ -200,7 +200,8 @@ func isUnsupportedReasoningParamError(errorMsg string) bool {
 // applyThinkingDisableToRequest applies the appropriate thinking-off control
 // for the active upstream protocol:
 //   - LM Studio native /api/v1/chat (llmMode == "stateful"): reasoning = "off"
-//   - OpenAI-compatible /v1/chat/completions: chat_template_kwargs.enable_thinking = false
+//   - OpenAI-compatible / oMLX /v1/chat/completions:
+//     chat_template_kwargs.enable_thinking = false (+ reasoning_effort = "none" for omlx/qwen)
 func applyThinkingDisableToRequest(reqMap map[string]interface{}, llmMode, modelID string) bool {
 	if reqMap == nil || hasExplicitReasoningControl(reqMap) {
 		return false
@@ -208,14 +209,66 @@ func applyThinkingDisableToRequest(reqMap map[string]interface{}, llmMode, model
 	if isThinkingDisableUnsupportedForModel(modelID, llmMode) {
 		return false
 	}
-	if strings.EqualFold(strings.TrimSpace(llmMode), "anthropic") {
+	mode := strings.ToLower(strings.TrimSpace(llmMode))
+	if mode == "anthropic" {
 		return false
 	}
-	if strings.EqualFold(strings.TrimSpace(llmMode), "stateful") {
+	if mode == "stateful" {
 		reqMap["reasoning"] = "off"
 		return true
 	}
 	reqMap["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+	return true
+}
+
+// syncStandardReasoningControls aligns OpenAI-style reasoning_effort with
+// chat_template_kwargs.enable_thinking for oMLX and Qwen thinking models so
+// UI "Off" ("none") reliably disables <think> generation and explicit levels
+// ("low"/"medium"/"high") keep thinking enabled.
+// Returns true when chat_template_kwargs was added or modified by the server.
+func syncStandardReasoningControls(reqMap map[string]interface{}, llmMode, modelID string) bool {
+	if reqMap == nil {
+		return false
+	}
+	mode := strings.ToLower(strings.TrimSpace(llmMode))
+	if mode == "stateful" || mode == "anthropic" {
+		return false
+	}
+	if isThinkingDisableUnsupportedForModel(modelID, llmMode) {
+		return false
+	}
+	effort, ok := reqMap["reasoning_effort"].(string)
+	if !ok {
+		return false
+	}
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	if effort == "" {
+		return false
+	}
+	lowerModel := strings.ToLower(strings.TrimSpace(modelID))
+	isQwen := strings.Contains(lowerModel, "qwen3") || strings.Contains(lowerModel, "qwen-3") ||
+		strings.Contains(lowerModel, "qwen4") || strings.Contains(lowerModel, "qwen-4") ||
+		strings.Contains(lowerModel, "qwq")
+	if mode != "omlx" && !isQwen {
+		return false
+	}
+	var enableThinking bool
+	switch effort {
+	case "none", "off":
+		enableThinking = false
+	case "minimal", "low", "medium", "high", "xhigh", "on":
+		enableThinking = true
+	default:
+		return false
+	}
+	if existing, ok := reqMap["chat_template_kwargs"].(map[string]interface{}); ok && existing != nil {
+		if _, alreadySet := existing["enable_thinking"]; alreadySet {
+			return false
+		}
+		existing["enable_thinking"] = enableThinking
+		return true
+	}
+	reqMap["chat_template_kwargs"] = map[string]any{"enable_thinking": enableThinking}
 	return true
 }
 

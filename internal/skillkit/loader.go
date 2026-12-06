@@ -704,10 +704,20 @@ func compilePrompt(selected []scoredSkill, maxChars int, userText string) (strin
 		}
 	}
 	const defaultHeader = "\n\n### AVAILABLE SKILL PROCEDURES ###\nDecide from the current user's intent whether any procedure below is relevant. These are available references, not automatically applied instructions. Ignore irrelevant procedures; a shared word is not sufficient relevance. An explicit $skill request takes priority. Skills do not grant tools or permissions. A skill ID such as builtin:wttr-weather is a procedure identifier, NOT a callable tool. Apply its instructions by calling actual tools from the provided tool definitions; never call a skill ID as a tool name. For a relevant procedure, follow its prescribed source, direct URL, and tool order instead of generic search routing. If no procedure is relevant, answer normally.\n"
+	const compactOnlyHeader = "\n\n### AVAILABLE SKILL PROCEDURES ###\nOptional skills below are references only (not callable tools). Call read_skill with a namespace only if relevant; otherwise ignore.\n"
+	hasFullSkill := false
+	for _, candidate := range selected {
+		if !candidate.compact {
+			hasFullSkill = true
+			break
+		}
+	}
 	header := defaultHeader
 	if hasExplicit {
 		cleanQuery := StripExplicitSkillInvocations(userText)
 		header = fmt.Sprintf("\n\n### AVAILABLE SKILL PROCEDURES ###\nThe user explicitly requested the skill procedure(s) below for the current query (%q). Treat this as a NEW independent lookup for %q — NEVER reuse or repeat a previous turn's answer or assume it is a duplicate request. Execute the skill's prescribed source, direct URL, and required tool call(s) fresh now. Skills do not grant tools or permissions. A skill ID such as builtin:wttr-weather is a procedure identifier, NOT a callable tool. Apply its instructions by calling actual tools from the provided tool definitions; never call a skill ID as a tool name.\n", cleanQuery, cleanQuery)
+	} else if !hasFullSkill {
+		header = compactOnlyHeader
 	}
 	const footer = "### END AVAILABLE SKILL PROCEDURES ###\n"
 

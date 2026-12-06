@@ -152,9 +152,11 @@
     }
 
     function formatLiveActivityLabel({
-        phase = 'thinking',
+        phase = 'preparing',
         summary = '',
         durationText = '',
+        preparingLabel = '답변 준비 중',
+        readingLabel = '입력 읽는 중',
         thinkingLabel = '생각 중',
         workingLabel = '작업 중'
     } = {}) {
@@ -163,7 +165,10 @@
         if (cleanSummary) {
             return cleanDuration ? `${cleanSummary} · ${cleanDuration}` : cleanSummary;
         }
-        const prefix = phase === 'working' ? workingLabel : thinkingLabel;
+        let prefix = thinkingLabel;
+        if (phase === 'preparing') prefix = preparingLabel;
+        else if (phase === 'reading') prefix = readingLabel;
+        else if (phase === 'working') prefix = workingLabel;
         return cleanDuration ? `${prefix} ${cleanDuration}` : prefix;
     }
 

@@ -28,7 +28,7 @@ func SelfCorrectionPromptTemplate(badContent string) string {
 // LLM transport mode (OpenAI-compatible native function calling vs LM Studio stateful XML).
 func SelfCorrectionPromptForMode(badContent, llmMode, modelFamily string) string {
 	snippet := truncateRunes(badContent, 400)
-	if strings.EqualFold(strings.TrimSpace(llmMode), "standard") {
+	if !strings.EqualFold(strings.TrimSpace(llmMode), "stateful") {
 		extra := ""
 		if modelFamily == "gemma4" || modelFamily == "gemma3" {
 			extra = "\nDo not output Python-style calls, key: value lines, or <tool_name> XML tags in assistant text."

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestSearchPreambleRequiresNativeSearchTools(t *testing.T) {
@@ -203,5 +204,43 @@ func TestWebGuidanceOnlyRecommendsAvailableMultiSearch(t *testing.T) {
 				t.Fatalf("native=%v multi=%v: unavailable search recommendation: %s", native, multi, prompt)
 			}
 		}
+	}
+}
+
+func TestTruncateMessagesPreservesUTF8Runes(t *testing.T) {
+	longKorean := strings.Repeat("가나다라", 3000) // 12,000 runes (36,000 bytes)
+	messages := []interface{}{
+		map[string]interface{}{"role": "system", "content": "You are helpful."},
+		map[string]interface{}{"role": "user", "content": longKorean},
+	}
+	out := truncateMessages(messages)
+	if len(out) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(out))
+	}
+	userContent := out[1].(map[string]interface{})["content"].(string)
+	if !utf8.ValidString(userContent) {
+		t.Fatalf("truncated Korean message produced invalid UTF-8")
+	}
+	if !strings.Contains(userContent, "(content truncated for context optimization)") {
+		t.Fatalf("expected truncation marker")
+	}
+}
+
+func TestRuntimeInstructionsNoDuplicateImageOrSecondTimestamp(t *testing.T) {
+	prompt := BuildRuntimeInstructions(RuntimeInstructionsInput{
+		UseNativeTools: true,
+		Tools: []ToolDefinition{
+			{Name: "search_web"},
+			{Name: "attach_image"},
+		},
+	})
+	if count := strings.Count(prompt, "IMAGE ATTACHMENT:"); count != 1 {
+		t.Fatalf("expected IMAGE ATTACHMENT rule once, got %d:\n%s", count, prompt)
+	}
+	if strings.Contains(prompt, "CURRENT_TIME:") {
+		t.Fatalf("second-level CURRENT_TIME should not be present (breaks KV cache):\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "CURRENT_DATE:") {
+		t.Fatalf("expected date-only CURRENT_DATE in prompt:\n%s", prompt)
 	}
 }

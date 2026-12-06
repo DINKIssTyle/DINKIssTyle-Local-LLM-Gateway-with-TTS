@@ -12,7 +12,11 @@ import (
 	"dinkisstyle-chat/internal/skillkit"
 )
 
-const defaultToolTurnMaxTokens = 4096
+const (
+	defaultToolTurnMaxTokens       = 4096
+	mediumReasoningToolMaxTokens   = 8192
+	highReasoningToolMaxTokens     = 16384
+)
 
 type RequestInput struct {
 	Gemma4Chat        bool
@@ -121,10 +125,7 @@ func PrepareRequest(input RequestInput) (PreparedRequest, error) {
 			ensureChatCompletionTools(reqMap, input.Tools)
 			applyToolTurnOutputBudget(reqMap)
 		}
-		extraInstr := compactTaskInstructions
-		if !glassesProfile {
-			extraInstr = promptkit.BuildPersonalAssistantInstructions() + extraInstr
-		}
+		extraInstr := ""
 		if glassesProfile {
 			tools := input.Tools
 			if !input.EnableTools {
@@ -132,6 +133,8 @@ func PrepareRequest(input RequestInput) (PreparedRequest, error) {
 			}
 			extraInstr = promptkit.BuildGlassesRuntimeInstructions(useNativeTools, tools)
 		} else if !prepared.IsStatefulFollowup {
+			// Order static blocks first and dynamic per-turn blocks last to maximize prefix KV cache hits:
+			// Base System Prompt -> Personal Assistant -> Tool Guidelines & Memory -> Skills -> Compact Task -> HUD
 			runtimeInstructions := promptkit.BuildRuntimeInstructions(promptkit.RuntimeInstructionsInput{
 				EnvironmentInfo:   buildEnvironmentInfo(),
 				ModelID:           extractModelID(reqMap),
@@ -143,14 +146,18 @@ func PrepareRequest(input RequestInput) (PreparedRequest, error) {
 				RetrievalInjected: includeRetrievalMemory && input.RetrievalInjected,
 				UserProfileFacts:  input.UserProfileFacts,
 			})
-			extraInstr = runtimeInstructions + extraInstr
-		} else if strings.TrimSpace(input.UserProfileFacts) != "" {
-			extraInstr = promptkit.BuildRuntimeInstructions(promptkit.RuntimeInstructionsInput{
-				UserProfileFacts: input.UserProfileFacts,
-			}) + extraInstr
-		}
-		if !glassesProfile {
-			extraInstr = input.SkillInstructions + extraInstr
+			extraInstr = promptkit.BuildPersonalAssistantInstructions() + runtimeInstructions + input.SkillInstructions + compactTaskInstructions
+		} else {
+			// Stateful follow-up turns already retain the base prompt and tool guidelines
+			// in server-side conversation state. Refresh current user profile facts if present
+			// along with per-turn dynamic instructions.
+			profileInstr := ""
+			if strings.TrimSpace(input.UserProfileFacts) != "" {
+				profileInstr = promptkit.BuildRuntimeInstructions(promptkit.RuntimeInstructionsInput{
+					UserProfileFacts: input.UserProfileFacts,
+				})
+			}
+			extraInstr = promptkit.BuildPersonalAssistantInstructions() + profileInstr + input.SkillInstructions + compactTaskInstructions
 		}
 		if input.HUDOutput {
 			extraInstr += "\n" + promptkit.BuildHUDOutputInstructions()
@@ -275,7 +282,29 @@ func applyToolTurnOutputBudget(reqMap map[string]interface{}) {
 	if _, exists := reqMap["max_completion_tokens"]; exists {
 		return
 	}
-	reqMap["max_tokens"] = defaultToolTurnMaxTokens
+	budget := defaultToolTurnMaxTokens
+	effort := ""
+	if v, ok := reqMap["reasoning_effort"].(string); ok {
+		effort = strings.ToLower(strings.TrimSpace(v))
+	} else if v, ok := reqMap["reasoning"].(string); ok {
+		effort = strings.ToLower(strings.TrimSpace(v))
+	}
+	switch effort {
+	case "high", "xhigh", "on":
+		budget = highReasoningToolMaxTokens
+	case "medium":
+		budget = mediumReasoningToolMaxTokens
+	case "none", "off":
+		budget = defaultToolTurnMaxTokens
+	default:
+		lowerModel := strings.ToLower(extractModelID(reqMap))
+		if strings.Contains(lowerModel, "qwen3") || strings.Contains(lowerModel, "qwen-3") ||
+			strings.Contains(lowerModel, "qwen4") || strings.Contains(lowerModel, "qwen-4") ||
+			strings.Contains(lowerModel, "qwq") {
+			budget = mediumReasoningToolMaxTokens
+		}
+	}
+	reqMap["max_tokens"] = budget
 }
 
 func sanitizeEndpoint(endpointRaw string) string {

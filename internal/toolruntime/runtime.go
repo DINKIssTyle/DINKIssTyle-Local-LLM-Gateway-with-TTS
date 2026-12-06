@@ -39,6 +39,7 @@ type ExecutionContext struct {
 	Media                 MediaAttacher
 	RequestID             string
 	UserID                string
+	SessionID             int64
 	EnableMemory          bool
 	LocationInfo          string
 	BuiltinSkillsDir      string
@@ -204,6 +205,7 @@ func NewDefaultRegistry() *Registry {
 	registerGoogleTools(registry)
 	registerEvenWebGatewayTools(registry)
 	registerTranscriptTools(registry)
+	registerSessionTurnTools(registry)
 	registerSkillTools(registry)
 	registerMediaTools(registry)
 	registerComputerTools(registry, computeruse.Default)

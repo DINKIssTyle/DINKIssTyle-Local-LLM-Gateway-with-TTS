@@ -42,3 +42,48 @@ func TestAssembleChatContextUsesMissingRecentAndRelevantOldTurn(t *testing.T) {
 	}
 	t.Logf("history bytes: %d -> %d", len(legacy), len(recent)+len(active))
 }
+
+func TestAdaptiveOlderTurnBudgetsAndQueryFocusedExcerpt(t *testing.T) {
+	tableAnswer := "비교표입니다.\n| 항목 | G1 | G2 |\n|---|---|---|\n" +
+		strings.Repeat("| 일반 항목 | 값A | 값B |\n", 40) +
+		"| 배터리 수명 | 12시간 | 18시간 |\n" +
+		strings.Repeat("| 기타 항목 | 값C | 값D |\n", 40)
+
+	// 1. Table content expands budget from 600 to 1800, and detailed request expands to 2400.
+	_, tableLimit := adaptiveOlderTurnBudgets("배터리 알려줘", tableAnswer)
+	if tableLimit != 1800 {
+		t.Fatalf("expected structured table limit 1800, got %d", tableLimit)
+	}
+	_, detailedLimit := adaptiveOlderTurnBudgets("아까 비교표 전문 다시 보여줘", tableAnswer)
+	if detailedLimit != 2400 {
+		t.Fatalf("expected detailed request limit 2400, got %d", detailedLimit)
+	}
+
+	// 2. Query-focused excerpt preserves table header and matching middle row even when truncated.
+	excerpt, truncated := compactOlderTurnForQuestion("G2 배터리 수명 알려줘", tableAnswer, 500)
+	if !truncated {
+		t.Fatalf("expected long table to be marked truncated")
+	}
+	if !strings.Contains(excerpt, "| 항목 | G1 | G2 |") || !strings.Contains(excerpt, "배터리 수명") || !strings.Contains(excerpt, "18시간") {
+		t.Fatalf("query-focused excerpt lost table header or matching row:\n%s", excerpt)
+	}
+
+	// 3. Truncated older turn in assembleChatContext hints read_session_turn.
+	turn := func(id, user, reply string) chatharness.SessionTurnSnapshot {
+		return chatharness.SessionTurnSnapshot{TurnID: id, Status: "completed", UserContent: user, AssistantContent: reply}
+	}
+	hugeAnswer := tableAnswer + strings.Repeat("\n추가 설명 문단입니다.", 200)
+	snapshot := chatharness.SessionUISnapshot{Turns: []chatharness.SessionTurnSnapshot{
+		turn("turn_table", "G1 G2 비교표 정리해줘", hugeAnswer),
+		turn("t1", "다른 질문 1", "답변 1"),
+		turn("t2", "다른 질문 2", "답변 2"),
+		turn("t3", "다른 질문 3", "답변 3"),
+	}}
+	_, active, _ := assembleChatContext("test/adaptive", "G1 G2 비교표 배터리 수명 다시 알려줘", "current", nil, snapshot, false, true)
+	if !strings.Contains(active, `read_session_turn`) || !strings.Contains(active, `"turn_table"`) {
+		t.Fatalf("expected excerpted active context to hint read_session_turn, got:\n%s", active)
+	}
+	if !strings.Contains(active, "18시간") {
+		t.Fatalf("expected query-matched battery row preserved in active context, got:\n%s", active)
+	}
+}

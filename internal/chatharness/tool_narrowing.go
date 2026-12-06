@@ -10,6 +10,7 @@ import (
 type ToolSelectionInput struct {
 	Question       string
 	RecentContext  string
+	ActiveContext  string
 	Tools          []promptkit.ToolDefinition
 	SelectedSkills []skillkit.Skill
 	BulkDiagnostic bool
@@ -48,6 +49,7 @@ var knownManagedDomainTools = map[string]string{
 	"send_keys":              "terminal",
 	"read_terminal_tail":     "terminal",
 	"create_user_skill":      "skill_authoring",
+	"read_session_turn":      "session_turn",
 }
 
 var domainCues = map[string][]string{
@@ -65,7 +67,7 @@ var domainCues = map[string][]string{
 	},
 	"korean_search": {
 		"검색", "찾아", "뉴스", "가격", "주가", "환율", "위키", "나무위키", "네이버",
-		"날씨", "기온", "예보", "개봉", "출시", "순위", "누구", "언제", "어디", "몇",
+		"날씨", "기온", "예보", "개봉", "출시", "순위",
 		"search", "news", "price", "stock", "weather", "wiki", "naver", "lookup",
 	},
 	"location": {
@@ -78,7 +80,7 @@ var domainCues = map[string][]string{
 	},
 	"terminal": {
 		"터미널", "명령", "쉘", "파이썬", "계산", "핑", "ping", "ram", "cpu", "디스크", "용량",
-		"파일", "폴더", "디렉토리", "코드", "실행", "찾기", "findmy", "아이폰", "에어팟", "맥북",
+		"파일", "폴더", "디렉토리", "코드", "실행", "findmy", "아이폰", "에어팟", "맥북",
 		"그려", "그림", "이미지", "차트", "그래프", "다이어그램", "플롯", "시각화",
 		"command", "shell", "python", "script", "terminal", "disk", "calculate",
 		"draw", "image", "chart", "graph", "plot", "diagram",
@@ -134,6 +136,9 @@ func SelectPromptTools(input ToolSelectionInput) []promptkit.ToolDefinition {
 	}
 
 	activeDomains := make(map[string]bool)
+	if strings.Contains(input.ActiveContext, "read_session_turn") {
+		activeDomains["session_turn"] = true
+	}
 	for domain, cues := range domainCues {
 		for _, cue := range cues {
 			if strings.Contains(haystack, cue) {
