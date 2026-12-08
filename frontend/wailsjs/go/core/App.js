@@ -438,6 +438,14 @@ export function TestEvenWebGatewayConnection(arg1, arg2) {
   return window['go']['core']['App']['TestEvenWebGatewayConnection'](arg1, arg2);
 }
 
+export function UninstallBrowserAsset() {
+  return window['go']['core']['App']['UninstallBrowserAsset']();
+}
+
+export function UninstallManagedModel(arg1) {
+  return window['go']['core']['App']['UninstallManagedModel'](arg1);
+}
+
 export function UnloadModel(arg1) {
   return window['go']['core']['App']['UnloadModel'](arg1);
 }

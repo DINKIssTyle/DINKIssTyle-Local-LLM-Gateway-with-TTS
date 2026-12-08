@@ -405,8 +405,18 @@
                             <option value="browser" data-i18n="setting.sttMethod.browser">브라우저 음성 인식</option>
                             <option value="local" data-i18n="setting.sttMethod.local">서버 Whisper (로컬 STT)</option>
                             <option value="qwen3-asr" data-i18n="setting.sttMethod.qwen">서버 Qwen3-ASR (Apple Silicon)</option>
+                            <option value="cohere-transcribe-2.0-nano" data-i18n="setting.sttMethod.cohereNano">서버 Cohere Transcribe 2.0 Nano (450M)</option>
+                            <option value="cohere-transcribe-2.0" data-i18n="setting.sttMethod.cohereFull">서버 Cohere Transcribe 2.0 (2B)</option>
                         </select>
-                        <p class="setting-desc" data-i18n="setting.sttMethod.desc">Whisper·Qwen3-ASR은 서버 Asset Manager에서 해당 STT 모델을 설치해야 합니다. Qwen3-ASR은 Apple Silicon Mac에서 사용할 수 있습니다. 음성 입력 언어는 TTS 언어 설정을 따릅니다.</p>
+                        <p class="setting-desc" data-i18n="setting.sttMethod.desc">Whisper·Qwen3-ASR·Cohere Transcribe는 서버 Asset Manager에서 해당 STT 모델을 설치해야 합니다. Qwen3-ASR은 Apple Silicon Mac에서 사용할 수 있습니다. 음성 입력 언어는 TTS 언어 설정을 따릅니다.</p>
+                    </div>
+                    <div class="setting-item" id="container-stt-transcript-mode" style="display: none;">
+                        <label for="cfg-stt-transcript-mode" data-i18n="setting.sttTranscriptMode.label">Cohere 전사 모드</label>
+                        <select id="cfg-stt-transcript-mode">
+                            <option value="clean" data-i18n="setting.sttTranscriptMode.clean">깔끔하게 (Clean · 필러/반복 제거)</option>
+                            <option value="verbatim" data-i18n="setting.sttTranscriptMode.verbatim">발화 그대로 (Verbatim)</option>
+                        </select>
+                        <p class="setting-desc" data-i18n="setting.sttTranscriptMode.desc">Clean 모드는 '어', '음' 같은 필러와 불필요한 반복을 정리해 줍니다. Verbatim 모드는 말한 그대로 기록합니다.</p>
                     </div>
                     <div class="setting-item">
                         <label for="cfg-stt-audio-codec" data-i18n="setting.sttAudioCodec.label">STT 오디오 전송 압축</label>

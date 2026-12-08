@@ -384,3 +384,14 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+
+Cohere Transcribe 2.0 / Cohere Transcribe 2.0 Nano (optional downloadable ASR models)
+Sources:
+- https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
+- https://huggingface.co/CohereLabs/cohere-transcribe-2.0
+
+Apache License, Version 2.0
+Copyright (c) Cohere and Cohere Labs
+Licensed under the Apache License, Version 2.0 (see Apache 2.0 license text above).

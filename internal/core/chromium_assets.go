@@ -29,6 +29,10 @@ type BrowserAssetStatus struct {
 	ExecutablePath string `json:"executablePath"`
 	InstallDir     string `json:"installDir"`
 	Message        string `json:"message"`
+	DiskBytes      int64  `json:"diskBytes,omitempty"`
+	EstimatedBytes int64  `json:"estimatedBytes,omitempty"`
+	RuntimeState   string `json:"runtimeState,omitempty"`
+	CanUninstall   bool   `json:"canUninstall"`
 }
 
 type chromeForTestingMetadata struct {
@@ -90,6 +94,9 @@ func (a *App) GetBrowserAssetStatus() BrowserAssetStatus {
 	installing := browserAssetState.installing
 	browserAssetState.Unlock()
 
+	installDir := getChromeForTestingInstallDir()
+	diskBytes := dirDiskUsageBytes(installDir)
+
 	status := BrowserAssetStatus{
 		Supported:      platformErr == nil,
 		Installed:      executable != "",
@@ -97,17 +104,31 @@ func (a *App) GetBrowserAssetStatus() BrowserAssetStatus {
 		Installing:     installing,
 		Version:        metadata.Version,
 		ExecutablePath: executable,
-		InstallDir:     getChromeForTestingInstallDir(),
+		InstallDir:     installDir,
+		DiskBytes:      diskBytes,
+		EstimatedBytes: 300 << 20,
+		CanUninstall:   (executable != "" || diskBytes > 0) && !downloading && !installing,
 		Message:        "Dedicated Chromium is not installed.",
 	}
 	if platformErr != nil {
 		status.Message = platformErr.Error()
-	} else if installing {
-		status.Message = "Installing Chrome for Testing..."
-	} else if downloading {
-		status.Message = "Downloading Chrome for Testing..."
+		status.RuntimeState = "unsupported"
+	} else if installing || downloading {
+		if installing {
+			status.Message = "Installing Chrome for Testing..."
+		} else {
+			status.Message = "Downloading Chrome for Testing..."
+		}
+		status.RuntimeState = "downloading"
 	} else if status.Installed {
 		status.Message = "Dedicated Chromium is ready for app tool web access."
+		if chromeModelMemory.inUse() {
+			status.RuntimeState = "in-use"
+		} else {
+			status.RuntimeState = "unloaded"
+		}
+	} else {
+		status.RuntimeState = "not-installed"
 	}
 	return status
 }
@@ -296,5 +317,24 @@ func (a *App) DownloadBrowserAsset() error {
 		return fmt.Errorf("Chrome for Testing installation completed without a usable executable")
 	}
 	mcp.SetBrowserExecutablePath(executable)
+	return nil
+}
+
+func (a *App) UninstallBrowserAsset() error {
+	browserAssetState.Lock()
+	if browserAssetState.downloading || browserAssetState.installing {
+		browserAssetState.Unlock()
+		return fmt.Errorf("cannot uninstall Chrome for Testing while installation is in progress")
+	}
+	browserAssetState.Unlock()
+
+	chromeTranslation.Close()
+	mcp.SetBrowserExecutablePath("")
+	if err := os.RemoveAll(getChromeForTestingInstallDir()); err != nil {
+		return fmt.Errorf("failed to remove Chrome for Testing: %w", err)
+	}
+	if a != nil && a.ctx != nil {
+		wruntime.EventsEmit(a.ctx, "browser-asset-progress")
+	}
 	return nil
 }

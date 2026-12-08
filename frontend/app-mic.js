@@ -156,7 +156,15 @@
         let browserHasText = false;
         const localSessionId = `web-stt-${Math.random().toString(36).slice(2, 10)}`;
 
-        const usesServerSTT = () => ['local', 'qwen3-asr'].includes(config.sttMethod);
+        const SERVER_STT_ENGINES = {
+            local: { engine: 'whisper', label: 'Whisper', expectedModelId: null },
+            'qwen3-asr': { engine: 'qwen3-asr', label: 'Qwen3-ASR', expectedModelId: 'qwen3-asr-0.6b-mlx' },
+            'cohere-transcribe-2.0-nano': { engine: 'cohere-transcribe-2.0-nano', label: 'Cohere Transcribe 2.0 Nano', expectedModelId: 'cohere-transcribe-2.0-nano' },
+            'cohere-transcribe-2.0': { engine: 'cohere-transcribe-2.0', label: 'Cohere Transcribe 2.0', expectedModelId: 'cohere-transcribe-2.0' }
+        };
+        const isCohereEngine = engine => engine === 'cohere-transcribe-2.0-nano' || engine === 'cohere-transcribe-2.0';
+        const usesServerSTT = () => Object.prototype.hasOwnProperty.call(SERVER_STT_ENGINES, config.sttMethod);
+        const cohereTranscriptMode = () => (config.sttTranscriptMode === 'verbatim' ? 'verbatim' : 'clean');
 
         function isBusy() {
             return !!(AppState.chat?.isGenerating || isSpeaking());
@@ -433,17 +441,22 @@
             // Resume audio in the microphone button's user gesture, before awaiting permission/status.
             const AudioContext = global.AudioContext || global.webkitAudioContext;
             const context = new AudioContext({ sampleRate: 16000 });
-            const engine = config.sttMethod === 'qwen3-asr' ? 'qwen3-asr' : 'whisper';
+            const engineMeta = SERVER_STT_ENGINES[config.sttMethod] || SERVER_STT_ENGINES.local;
+            const engine = engineMeta.engine;
             let stream;
             try {
                 await context.resume();
-                const statusResponse = await global.fetch('/api/stt/status' + (engine === 'qwen3-asr' ? '?engine=qwen3-asr' : ''), { credentials: 'same-origin' });
+                const statusQuery = engine === 'whisper' ? '' : `?engine=${encodeURIComponent(engine)}`;
+                const statusResponse = await global.fetch('/api/stt/status' + statusQuery, { credentials: 'same-origin' });
                 if (!statusResponse.ok) throw new Error(await statusResponse.text());
                 const status = await statusResponse.json();
                 if (engine === 'qwen3-asr' && (status.modelId !== 'qwen3-asr-0.6b-mlx' || status.status === 'unsupported')) {
                     throw new Error(t('error.qwenSTTUnsupported'));
                 }
-                if (status.status !== 'ready') throw new Error(`${engine === 'qwen3-asr' ? 'Qwen3-ASR' : 'Whisper'}: ${t('error.sttModelMissing')}`);
+                if (engineMeta.expectedModelId && status.modelId !== engineMeta.expectedModelId) {
+                    throw new Error(`${engineMeta.label}: ${t('error.sttModelMissing')}`);
+                }
+                if (status.status !== 'ready') throw new Error(`${engineMeta.label}: ${t('error.sttModelMissing')}`);
                 if (!isCurrent(id)) { await context.close(); return; }
                 stream = await global.navigator.mediaDevices.getUserMedia({
                     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
@@ -488,6 +501,7 @@
                                 engine, fallback: false, audio: encoded.audio,
                                 format: encoded.format, sampleRate: 16000,
                                 language: config.ttsLang || 'ko', speechFilter: 'strict',
+                                ...(isCohereEngine(engine) ? { transcriptMode: cohereTranscriptMode() } : {}),
                                 sessionId: localSessionId, segmentId: segId, revision: rev
                             })
                         });
@@ -574,8 +588,11 @@
                 const response = await global.fetch('/api/stt/transcribe', {
                     method: 'POST', credentials: 'same-origin', signal: controller.signal,
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ engine, fallback: false, audio: encoded.audio, format: encoded.format, sampleRate: 16000,
-                        language: config.ttsLang || 'ko', speechFilter: 'strict' })
+                    body: JSON.stringify({
+                        engine, fallback: false, audio: encoded.audio, format: encoded.format, sampleRate: 16000,
+                        language: config.ttsLang || 'ko', speechFilter: 'strict',
+                        ...(isCohereEngine(engine) ? { transcriptMode: cohereTranscriptMode() } : {})
+                    })
                 });
                 if (!response.ok) throw new Error(await response.text());
                 const result = await response.json();

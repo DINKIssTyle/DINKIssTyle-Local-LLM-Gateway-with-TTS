@@ -23,4 +23,11 @@ assert.equal(qwen.route({source:'auto',target:'ko',detected:'ko',engine:'qwen3-a
 assert.deepEqual(qwen.route({source:'auto',target:'ko',detected:'ja',engine:'qwen3-asr'}),{source:'ja',target:'ko',changed:false});
 assert.deepEqual(qwen.route({source:'auto',target:'ko',detected:'ko',engine:'qwen3-asr'}),{source:'ko',target:'ja',changed:true});
 assert.deepEqual(qwen.route({source:'auto',target:'en',detected:'ko',engine:'qwen3-asr'}),{source:'ko',target:'en',changed:true});
-console.log('PASS: Qwen detected language and bidirectional translation routing');
+for(const engine of ['cohere-transcribe-2.0-nano','cohere-transcribe-2.0']){
+  const cohere=new TranslationDirection();
+  assert.equal(cohere.route({source:'auto',target:'ko',detected:'ko',engine}),null,'never guess a partner');
+  assert.deepEqual(cohere.route({source:'auto',target:'ko',detected:'ja',engine}),{source:'ja',target:'ko',changed:false});
+  assert.deepEqual(cohere.route({source:'auto',target:'ko',detected:'ko',engine}),{source:'ko',target:'ja',changed:true});
+  assert.deepEqual(cohere.route({source:'auto',target:'en',detected:'ko',engine}),{source:'ko',target:'en',changed:true});
+}
+console.log('PASS: Qwen and Cohere detected language and bidirectional translation routing');

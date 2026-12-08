@@ -21,6 +21,9 @@ var whisperWorker []byte
 //go:embed runtimes/qwen_asr_worker.py
 var qwenSTTWorker []byte
 
+//go:embed runtimes/cohere_asr_worker.py
+var cohereSTTWorker []byte
+
 //go:embed runtimes/kws_worker.py
 var kwsWorker []byte
 
@@ -29,6 +32,13 @@ func MaterializeQwenSTTWorker(path string) error {
 		return err
 	}
 	return os.WriteFile(path, qwenSTTWorker, 0644)
+}
+
+func MaterializeCohereSTTWorker(path string) error {
+	if err := MaterializeWhisperWorker(filepath.Join(filepath.Dir(path), "whisper_worker.py")); err != nil {
+		return err
+	}
+	return os.WriteFile(path, cohereSTTWorker, 0644)
 }
 
 func MaterializeKWSWorker(path string) error {

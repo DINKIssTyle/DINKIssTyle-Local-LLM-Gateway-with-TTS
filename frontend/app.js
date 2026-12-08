@@ -37,6 +37,7 @@ let config = {
     ttsSpeedVersion: 2,
     autoTTS: false,        // Default: False (Auto-play)
     sttMethod: 'browser',
+    sttTranscriptMode: 'clean',
     sttAudioCodec: 'pcm',
     sttContinuous: false,
     voiceInputAutoTTS: true, // Default: True (Override auto-play for STT messages)
@@ -3505,7 +3506,8 @@ function loadConfig() {
     config.osTtsPitch = Number(config.osTtsPitch) >= 0 ? Number(config.osTtsPitch) : 1.0;
     config.ttsSteps = Math.max(1, Math.min(20, parseInt(config.ttsSteps, 10) || 5));
     config.ttsThreads = Math.max(1, Math.min(4, parseInt(config.ttsThreads, 10) || 4));
-    config.sttMethod = ['local', 'qwen3-asr'].includes(config.sttMethod) ? config.sttMethod : 'browser';
+    config.sttMethod = ['local', 'qwen3-asr', 'cohere-transcribe-2.0-nano', 'cohere-transcribe-2.0'].includes(config.sttMethod) ? config.sttMethod : 'browser';
+    config.sttTranscriptMode = config.sttTranscriptMode === 'verbatim' ? 'verbatim' : 'clean';
     config.sttAudioCodec = config.sttAudioCodec === 'adpcm' ? 'adpcm' : 'pcm';
     config.sttContinuous = config.sttContinuous === true;
     config.voiceInputAutoTTS = config.voiceInputAutoTTS !== false;
@@ -3549,6 +3551,12 @@ function loadConfig() {
     document.getElementById('cfg-auto-tts').checked = config.autoTTS || false;
     const sttMethodEl = document.getElementById('cfg-stt-method');
     if (sttMethodEl) sttMethodEl.value = config.sttMethod;
+    const sttTranscriptModeEl = document.getElementById('cfg-stt-transcript-mode');
+    if (sttTranscriptModeEl) sttTranscriptModeEl.value = config.sttTranscriptMode;
+    const sttTranscriptModeContainer = document.getElementById('container-stt-transcript-mode');
+    if (sttTranscriptModeContainer) {
+        sttTranscriptModeContainer.style.display = ['cohere-transcribe-2.0-nano', 'cohere-transcribe-2.0'].includes(config.sttMethod) ? 'block' : 'none';
+    }
     const sttAudioCodecEl = document.getElementById('cfg-stt-audio-codec');
     if (sttAudioCodecEl) sttAudioCodecEl.value = config.sttAudioCodec;
     const sttContinuousEl = document.getElementById('cfg-stt-continuous');
@@ -3652,6 +3660,8 @@ function updateSettingsVisibility() {
     const showStatefulBudget = usesStatefulConversationContext();
     const showEmbeddingSettings = usesRetrievalConversationContext();
     const voiceInputAutoTTSContainer = document.getElementById('container-voice-input-auto-tts');
+    const sttTranscriptModeContainer = document.getElementById('container-stt-transcript-mode');
+    const sttMethodValue = document.getElementById('cfg-stt-method')?.value || config.sttMethod || 'browser';
     const toolsEl = document.getElementById('cfg-enable-tools');
     if (toolsEl) {
         toolsEl.checked = config.enableTools;
@@ -3665,6 +3675,7 @@ function updateSettingsVisibility() {
     if (embeddingSection) embeddingSection.style.display = showEmbeddingSettings ? 'block' : 'none';
     if (forceReasoningContainer) forceReasoningContainer.style.display = showReasoningControl ? 'block' : 'none';
     if (voiceInputAutoTTSContainer) voiceInputAutoTTSContainer.style.display = micLayoutValue !== 'none' ? 'block' : 'none';
+    if (sttTranscriptModeContainer) sttTranscriptModeContainer.style.display = ['cohere-transcribe-2.0-nano', 'cohere-transcribe-2.0'].includes(sttMethodValue) ? 'block' : 'none';
 
     if (memContainer) memContainer.style.display = usesRetrievalConversationContext() ? 'block' : 'none';
 }
@@ -3709,7 +3720,7 @@ function setupSettingsListeners() {
     }
 
     // Selects & Inputs: save on change
-    const autoSaveIds = ['cfg-api', 'cfg-tts-lang', 'cfg-tts-voice', 'cfg-os-tts-voice', 'cfg-tts-format', 'cfg-chunk-size', 'cfg-system-prompt', 'cfg-llm-mode', 'cfg-context-strategy', 'cfg-show-reasoning-control', 'cfg-force-show-reasoning-control', 'cfg-stateful-turn-limit', 'cfg-stateful-char-budget', 'cfg-stateful-token-budget', 'cfg-secondary-model', 'cfg-tts-engine', 'cfg-web-theme', 'cfg-streaming-scroll-mode', 'cfg-markdown-render-mode', 'cfg-auto-dismiss-mobile-keyboard', 'cfg-enable-haptics', 'cfg-mic-layout', 'cfg-stt-method', 'cfg-stt-continuous'];
+    const autoSaveIds = ['cfg-api', 'cfg-tts-lang', 'cfg-tts-voice', 'cfg-os-tts-voice', 'cfg-tts-format', 'cfg-chunk-size', 'cfg-system-prompt', 'cfg-llm-mode', 'cfg-context-strategy', 'cfg-show-reasoning-control', 'cfg-force-show-reasoning-control', 'cfg-stateful-turn-limit', 'cfg-stateful-char-budget', 'cfg-stateful-token-budget', 'cfg-secondary-model', 'cfg-tts-engine', 'cfg-web-theme', 'cfg-streaming-scroll-mode', 'cfg-markdown-render-mode', 'cfg-auto-dismiss-mobile-keyboard', 'cfg-enable-haptics', 'cfg-mic-layout', 'cfg-stt-method', 'cfg-stt-transcript-mode', 'cfg-stt-continuous'];
     autoSaveIds.forEach(id => {
         const el = document.getElementById(id);
         if (el) el.onchange = () => saveConfig(false);
@@ -3860,12 +3871,13 @@ function saveConfig(closeModal = true) {
     const voiceInputAutoTTSEl = document.getElementById('cfg-voice-input-auto-tts');
     config.voiceInputAutoTTS = voiceInputAutoTTSEl ? voiceInputAutoTTSEl.checked : true;
     const selectedSTTMethod = document.getElementById('cfg-stt-method')?.value;
-    const nextSTTMethod = ['local', 'qwen3-asr'].includes(selectedSTTMethod) ? selectedSTTMethod : 'browser';
+    const nextSTTMethod = ['local', 'qwen3-asr', 'cohere-transcribe-2.0-nano', 'cohere-transcribe-2.0'].includes(selectedSTTMethod) ? selectedSTTMethod : 'browser';
     const nextSTTContinuous = document.getElementById('cfg-stt-continuous')?.checked === true;
     if (nextSTTMethod !== config.sttMethod || nextSTTContinuous !== config.sttContinuous) {
         stopSTT({ suppressAutoSend: true, forceAbort: true });
     }
     config.sttMethod = nextSTTMethod;
+    config.sttTranscriptMode = document.getElementById('cfg-stt-transcript-mode')?.value === 'verbatim' ? 'verbatim' : 'clean';
     config.sttAudioCodec = document.getElementById('cfg-stt-audio-codec')?.value === 'adpcm' ? 'adpcm' : 'pcm';
     config.sttContinuous = nextSTTContinuous;
     config.ttsEngine = document.getElementById('cfg-tts-engine').value || 'supertonic';

@@ -23,6 +23,7 @@ let releasePreview = null;
 let holdChat = false;
 let releaseChat = null;
 let qwenWarmupFailure=false;
+let cohereWarmupFailure=false;
 let holdWarmup=false, releaseWarmup=null;
 let hintClock=0,hintJobs=[];
 let rejectAutoLang=false;
@@ -44,7 +45,7 @@ function withHintProof(reply,body){
  if(reply.body){const original=reply.body;return {...reply,body:{getReader(){const reader=original.getReader();let first=true;return{cancel:()=>reader.cancel?.(),read:async()=>first?(first=false,{done:false,value:Buffer.from('data: '+JSON.stringify({type:'hint.grounding',grounding:proof})+'\n\n')}):reader.read()};}}};}
  return {...reply,json:async()=>({...await reply.json(),hint_grounding:proof})};
 }
-const context={DKST_DEFAULT_SERVER_URL:'https://192.168.1.4:2806',waitForEvenAppBridge:async()=>bridge,AudioInputSource:{Glasses:'glasses',Phone:'phone'},OsEventTypeList:{CLICK_EVENT:0,DOUBLE_CLICK_EVENT:3},console,TextDecoder,Uint8Array,URL,AbortController,setTimeout:(fn,ms)=>{const timer=setTimeout(fn,ms);if(ms>=1000)timer.unref();return timer;},clearTimeout,alert(){},localStorage:{getItem(){return null;},setItem(){}},window:{location:{origin:'https://192.168.1.4:2806',hostname:'192.168.1.4'},btoa:s=>Buffer.from(s,'binary').toString('base64')},document:{body:{style:{overflow:''}},activeElement:{focus(){}},addEventListener(type,fn){documentHandlers[type]=fn;},readyState:'complete',getElementById:element,createElement:()=>({})},fetch:async(url,opts={})=>{
+const context={DKST_DEFAULT_SERVER_URL:'https://192.168.1.4:2806',waitForEvenAppBridge:async()=>bridge,AudioInputSource:{Glasses:'glasses',Phone:'phone'},OsEventTypeList:{CLICK_EVENT:0,DOUBLE_CLICK_EVENT:3,LONG_PRESS_EVENT:9,LONG_PRESS_RELEASE_EVENT:10},console,TextDecoder,Uint8Array,URL,AbortController,setTimeout:(fn,ms)=>{const timer=setTimeout(fn,ms);if(ms>=1000)timer.unref();return timer;},clearTimeout,alert(){},localStorage:{getItem(){return null;},setItem(){}},window:{location:{origin:'https://192.168.1.4:2806',hostname:'192.168.1.4'},btoa:s=>Buffer.from(s,'binary').toString('base64')},document:{body:{style:{overflow:''}},activeElement:{focus(){}},addEventListener(type,fn){documentHandlers[type]=fn;},readyState:'complete',getElementById:element,createElement:()=>({})},fetch:async(url,opts={})=>{
  if(url.endsWith('/api/chat') && opts.body){const wire=JSON.parse(opts.body);if(wire.glasses_request)opts={...opts,glassesTask:wire.glasses_request.task,body:JSON.stringify(context.expandGatewayRequest(wire,llmMode))};}
  requests.push({url,opts});
  if(url.includes('/api/glasses/hint-events'))return{ok:true,json:async()=>url.includes('?')?{events:[]}:{saved:true}};
@@ -64,6 +65,9 @@ const context={DKST_DEFAULT_SERVER_URL:'https://192.168.1.4:2806',waitForEvenApp
  if(url.includes('/api/stt/transcripts?'))return{ok:true,json:async()=>({entries:[{startedAt:'2026-11-12T05:00:00Z',endedAt:'2026-11-12T05:00:01Z',text:'긴 전사 기록 '.repeat(10000)}]})};
  if(url.endsWith('/api/stt/status?engine=qwen3-asr'))return{ok:true,json:async()=>({active:true,canDownload:true,modelId:'qwen3-asr-0.6b-mlx'})};
  if(url.endsWith('/api/stt/warmup?engine=qwen3-asr'))return{ok:!qwenWarmupFailure,status:qwenWarmupFailure?503:200,json:async()=>({ready:!qwenWarmupFailure,preview:true})};
+ if(url.endsWith('/api/stt/status?engine=cohere-transcribe-2.0-nano'))return{ok:true,json:async()=>({active:true,canDownload:true,modelId:'cohere-transcribe-2.0-nano'})};
+ if(url.endsWith('/api/stt/status?engine=cohere-transcribe-2.0'))return{ok:true,json:async()=>({active:true,canDownload:true,modelId:'cohere-transcribe-2.0'})};
+ if(url.endsWith('/api/stt/warmup?engine=cohere-transcribe-2.0-nano') || url.endsWith('/api/stt/warmup?engine=cohere-transcribe-2.0'))return{ok:!cohereWarmupFailure,status:cohereWarmupFailure?503:200,json:async()=>({ready:!cohereWarmupFailure,preview:true})};
  if(url.endsWith('/api/stt/warmup')){const response={ok:true,json:async()=>({ready:true,preview:true})};if(holdWarmup){holdWarmup=false;return await new Promise(resolve=>{releaseWarmup=()=>resolve(response);});}return response;}
  if(url.endsWith('/api/stt/preview')){
   const request=JSON.parse(opts.body), text=nextPreviewText ?? nextTranscript;
@@ -1346,7 +1350,7 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
    element(option).disabled=true;
    handler({menuItemClickEvent:{itemID:id}});
    for(let i=0;i<150 && rebuilds.at(-1)?.textObject?.[0]?.content!==(id===6?'번역 엔진':'음성 인식 엔진');i++)await new Promise(resolve=>setTimeout(resolve,20));
-   assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemCount,id===7?4:3);
+   assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemCount,id===7?6:3);
    assert.ok(rebuilds.at(-1).listObject[0].itemContainer.itemName.some(label=>label.includes('Apple 로컬')));
    handler({menuItemClickEvent:{itemID:90}});await tick();element(option).disabled=false;
  }
@@ -1923,7 +1927,8 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  fs.writeFileSync('/private/tmp/dkst-pinned-panel-preview.json',JSON.stringify({html:element('hud-screen').innerHTML,native:nativePage}));
  const closeTapMic=audioCalls.length;handler({textEvent:{}});await tick();await tick();
  assert.equal(queue.state().answer,'');assert.equal(queue.state().recording,true);assert.equal(audioCalls.length,closeTapMic,'tap closes the response without muting');
- handler({sysEvent:{eventType:0}});await tick();assert.match(queue.state().answer,/이븐: [_ ]/,'tap from a closed window arms a question');
+ handler({sysEvent:{eventType:0}});await tick();assert.equal(queue.state().answer,'','tap from a closed window must not arm AI trigger');
+ handler({sysEvent:{eventType:9}});await tick();assert.match(queue.state().answer,/이븐: [_ ]/,'long press from a closed window arms a question');
  assert.equal(queue.lifetime.active,false);
  const manualTapStarts=requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length;
  nextTranscript='탭으로 호출한 질문입니다';
@@ -2156,8 +2161,8 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  sttReplies=[()=>new Promise(resolve=>{finishPriorTapAudio=()=>resolve({ok:true,json:async()=>({text:'탭 전 주변 대화',saved:true,triggered:false})});}),{ok:true,json:async()=>({text:'호출어 없이 탭한 뒤 질문',saved:true,triggered:false})}];
  queue.enqueueClip(Buffer.alloc(6400),true,Date.now(),'before-tap-inflight');await tick();
  const beforeTapAudioCalls=audioCalls.length;
- handler({sysEvent:{eventType:0}});await tick();
- assert.match(queue.state().answer,/이븐: [_ ]/);assert.equal(audioCalls.length,beforeTapAudioCalls,'AI tap must not mute an active mic');
+ handler({sysEvent:{eventType:9}});await tick();
+ assert.match(queue.state().answer,/이븐: [_ ]/);assert.equal(audioCalls.length,beforeTapAudioCalls,'AI long press must not mute an active mic');
  finishPriorTapAudio();for(let i=0;i<10;i++)await tick();
  assert.match(queue.state().answer,/이븐: [_ ]/,'pre-tap speech cannot consume the armed question');
  queue.enqueueClip(Buffer.alloc(6400),true,Date.now(),'after-tap-question');for(let i=0;i<15;i++)await tick();
@@ -2168,10 +2173,10 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.equal(queue.state().title,'지연된 질문','age alone must not drop a wake before recognition');
  queue.dismiss();await queue.stopVoiceRecording(false);
  const stoppedTapOpens=audioCalls.filter(c=>c[0]).length;
- handler({sysEvent:{eventType:0}});handler({sysEvent:{eventType:0}});
+ handler({sysEvent:{eventType:9}});handler({sysEvent:{eventType:9}});
  for(let i=0;i<20;i++)await tick();
- assert.equal(queue.state().recording,true,'AI tap starts STT when stopped');assert.equal(queue.state().answer,'','second tap during microphone opening cancels the window');
- handler({sysEvent:{eventType:0}});await tick();assert.match(queue.state().answer,/이븐: [_ ]/);
+ assert.equal(queue.state().recording,true,'AI long press starts STT when stopped');assert.equal(queue.state().answer,'','second long press during microphone opening cancels the window');
+ handler({sysEvent:{eventType:9}});await tick();assert.match(queue.state().answer,/이븐: [_ ]/);
  const secondTapMic=audioCalls.length;handler({sysEvent:{eventType:0}});await tick();assert.equal(queue.state().answer,'');assert.equal(audioCalls.length,secondTapMic,'closing listening window preserves STT');
  assert.equal(audioCalls.filter(c=>c[0]).length,stoppedTapOpens+1,'rapid taps open one microphone');
  await queue.stopVoiceRecording(false);
@@ -2239,6 +2244,29 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  await queue.stopVoiceRecording(false);qwenWarmupFailure=false;
  await queue.settings({sttEngine,translationEngine,translateSourceLang,translateTargetLang});
  console.log('PASS: Qwen local warmup, language payloads, no Chrome requests and preparation fallback');
+
+ // Cohere Transcribe 2.0 Nano & 2.0 follow local-model warmup, transcriptMode, and Whisper fallback.
+ for(const cohereEngine of ['cohere-transcribe-2.0-nano','cohere-transcribe-2.0']){
+   await queue.stopVoiceRecording(false);
+   const cohereStart=requests.length;
+   await queue.settings({sttEngine:cohereEngine,sttTranscriptMode:'verbatim',glassesMode:'translate',translateSourceLang:'auto',translateTargetLang:'ko'});
+   for(let i=0;i<6;i++)await tick();
+   assert.equal(element('stt-engine').value,cohereEngine);
+   assert.equal(element('stt-transcript-mode-group').hidden,false);
+   assert.ok(requests.slice(cohereStart).some(r=>r.url.endsWith(`/api/stt/warmup?engine=${cohereEngine}`)));
+   assert.ok(!requests.slice(cohereStart).some(r=>r.url.endsWith('/api/stt/chrome/prepare') || r.url.endsWith('/api/stt/chrome/stop')));
+   const coherePayload=queue.sttPayload({engine:cohereEngine,mode:'translate',sourceLang:'ja',targetLang:'ko',bytes:new Uint8Array(3200)});
+   assert.equal(coherePayload.language,'auto');
+   assert.equal(coherePayload.transcriptMode,'verbatim');
+   assert.equal(queue.sttPayload({engine:cohereEngine,mode:'translate',sourceLang:'ko',targetLang:'en',bytes:new Uint8Array(3200)}).language,'ko');
+   cohereWarmupFailure=true;
+   await queue.microphone();for(let i=0;i<8;i++)await tick();
+   assert.equal(queue.state().engine,'whisper',`explicit fallback uses Whisper when ${cohereEngine} preparation fails`);
+   await queue.stopVoiceRecording(false);cohereWarmupFailure=false;
+ }
+ await queue.settings({sttEngine,sttTranscriptMode:'clean',translationEngine,translateSourceLang,translateTargetLang});
+ assert.equal(element('stt-transcript-mode-group').hidden,true);
+ console.log('PASS: Cohere Transcribe 2.0 Nano & 2.0 warmup, transcriptMode, and preparation fallback');
  await queue.settings({glassesMode:'ai',connectionMode:'sse'});
  queue.enableIcons();
  const screenshotPath='/api/computer/screenshots/0123456789ab-00112233445566778899aabb.png';
@@ -2289,8 +2317,45 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  handler({sysEvent:{eventType:0}});
  for(let i=0;i<20;i++)await tick();
  assert.ok(!nativePage.imageObject.some(container=>container.containerID===13),'tapping in chat mode dismisses the image back to chat history');
- await queue.settings({glassesMode:'ai',connectionMode:'sse'});
- console.log('PASS: chat mode renders /api/chat-media/ images in Even SDK Gray4 container and tap dismisses back to chat history');
+ await queue.settings({glassesMode:'chat',chatInputMode:'hold-to-talk',connectionMode:'sse'});
+ for(let i=0;i<15;i++)await tick();
+ assert.equal(element('chat-input-mode').value,'hold-to-talk');
+ const pttTapMicStart=audioCalls.length;
+ handler({sysEvent:{eventType:0}});
+ for(let i=0;i<10;i++)await tick();
+ assert.equal(audioCalls.length,pttTapMicStart,'single tap in hold-to-talk mode must not open the microphone');
+ const pttSttStart=requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length;
+ const pttChatStart=requests.filter(r=>r.url.endsWith('/api/chat')).length;
+ nextTranscript='무전기 테스트 질문입니다';
+ chatReply=sseReply('data: '+JSON.stringify({type:'request.complete',final_assistant_content:'무전기 응답입니다.'})+'\n\n');
+ handler({sysEvent:{eventType:9}});
+ for(let i=0;i<20 && audioCalls.length===pttTapMicStart;i++)await tick();
+ assert.equal(audioCalls.at(-1)[0],true,'LONG_PRESS_EVENT opens microphone in hold-to-talk mode');
+ const pttVoiced=new Uint8Array(16000);for(let i=0;i<pttVoiced.length;i+=2){pttVoiced[i]=0x00;pttVoiced[i+1]=0x20;}
+ const pttSilent=new Uint8Array(48000);
+ handler({audioEvent:{audioPcm:pttVoiced}});
+ handler({audioEvent:{audioPcm:pttSilent}});
+ handler({audioEvent:{audioPcm:pttVoiced}});
+ for(let i=0;i<15;i++)await tick();
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length,pttSttStart,'silence while holding must not auto-flush before release');
+ handler({sysEvent:{eventType:10}});
+ for(let i=0;i<30 && requests.filter(r=>r.url.endsWith('/api/chat')).length===pttChatStart;i++)await tick();
+ assert.equal(audioCalls.at(-1)[0],false,'LONG_PRESS_RELEASE_EVENT closes microphone in hold-to-talk mode');
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length,pttSttStart+1,'releasing flushes all held audio as one STT request');
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).length,pttChatStart+1,'transcribed hold-to-talk utterance is submitted to chat');
+ const cancelSttStart=requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length;
+ const cancelMicStart=audioCalls.length;
+ holdChat=true;
+ const cancelPromise=queue.queryChat('취소할 질문','','chat');
+ for(let i=0;i<15;i++)await tick();
+ handler({sysEvent:{eventType:9}});
+ handler({sysEvent:{eventType:10}});
+ for(let i=0;i<15;i++)await tick();
+ await cancelPromise;
+ assert.equal(audioCalls.length,cancelMicStart,'cancelling AI with long-press and releasing must not open mic');
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length,cancelSttStart,'cancelling AI with long-press and releasing must not trigger STT');
+ await queue.settings({glassesMode:'ai',chatInputMode:'continuous',connectionMode:'sse'});
+ console.log('PASS: chat mode renders /api/chat-media/ images in Even SDK Gray4 container and hold-to-talk records only while held');
  const restoredPrepareStart=requests.length;
  nativeSaved=JSON.stringify({...JSON.parse(nativeSaved),aiHeaderLayout:'status-icon',aiIconPosition:276,translationLayout:'subtitles',subtitleLines:3});
  elements.clear();

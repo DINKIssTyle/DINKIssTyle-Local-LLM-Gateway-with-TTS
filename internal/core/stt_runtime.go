@@ -142,6 +142,7 @@ func (w *sttWorker) close() {
 func closeSTTRuntime() {
 	closeWhisperSTTRuntime()
 	closeQwenSTTRuntime()
+	closeCohereSTTRuntime()
 	closeKWSRuntime()
 }
 func closeWhisperSTTRuntime() {

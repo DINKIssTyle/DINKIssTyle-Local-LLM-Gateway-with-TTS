@@ -23,6 +23,9 @@ assert.deepEqual(langHubExcluded.options.map(([,label])=>label),['인식 언어 
 // Settings hub (Level 2) previews current values and hides glasses-only sensitivity/gain on phone input.
 const settingsGlasses=settingsHubPicker(true,{chatInputMode:'continuous',translationEngine:'llm',sttEngine:'whisper',glassesInput:{sensitivity:'high',gain:2}});
 assert.deepEqual(settingsGlasses.options.map(([,label])=>label),['채팅 듣기 방식 - 연속 듣기','번역 엔진 - LLM 번역','음성 인식 엔진 - Whisper','안경 입력 감지 민감도 - 높음','안경 입력 증폭 - 2배']);
+const settingsHold=settingsHubPicker(true,{chatInputMode:'hold-to-talk',translationEngine:'llm',sttEngine:'whisper',glassesInput:{sensitivity:'high',gain:2}});
+assert.equal(settingsHold.options[0][1],'채팅 듣기 방식 - 누르는 동안 말하기');
+assert.equal(validateEvenHubPageContainer(settingsPickerPage(settingsHold)).valid,true);
 assert.ok(!settingsHubPicker(false,{translationEngine:'llm',sttEngine:'whisper'}).options.some(([id])=>id===9 || id===14));
 for(const glasses of [true,false]){
   const page=settingsPickerPage(settingsHubPicker(glasses,{translationEngine:'llm',sttEngine:'whisper',glassesInput:{sensitivity:'standard',gain:1}}));

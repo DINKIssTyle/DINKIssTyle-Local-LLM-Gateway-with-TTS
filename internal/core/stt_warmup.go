@@ -19,6 +19,12 @@ func handleSTTWarmup() http.HandlerFunc {
 		case "qwen3-asr":
 			modelID = qwenSTTModelID
 			_, err = runQwenSTTInference(make([]byte, 3200), "pcm", "auto", "strict", false)
+		case cohereSTTModelIDNano:
+			modelID = cohereSTTModelIDNano
+			_, err = runCohereSTTInference(cohereSTTModelIDNano, make([]byte, 3200), "pcm", "auto", "strict", "clean", false)
+		case cohereSTTModelIDFull:
+			modelID = cohereSTTModelIDFull
+			_, err = runCohereSTTInference(cohereSTTModelIDFull, make([]byte, 3200), "pcm", "auto", "strict", "clean", false)
 		default:
 			http.Error(w, "unknown local STT engine", http.StatusBadRequest)
 			return

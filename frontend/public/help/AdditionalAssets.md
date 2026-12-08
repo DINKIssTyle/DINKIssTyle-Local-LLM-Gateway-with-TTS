@@ -7,28 +7,18 @@
 
 **자산 관리자**에서는 다음 작업을 할 수 있습니다.
 
-- TTS 및 벡터 DB 관련 로컬 기능을 한 번에 켜거나 끕니다.
-- 로컬 모델과 전용 Chromium의 설치 상태를 확인합니다.
-- 누락된 모델을 다운로드하거나 기존 모델을 다시 다운로드합니다.
+- 로컬 모델(Embedding, Reranker, TTS, STT, KWS)과 전용 Chromium의 설치 상태, 디스크 용량, 실시간 메모리 로드 상태(`사용 중` / `로드됨` / `언로드됨`)를 표로 한눈에 확인합니다.
+- 필요한 모델을 설치하거나, 이미 설치된 모델을 재설치·업데이트·제거합니다.
+- TTS와 벡터 DB(임베딩·리랭커)는 별도 스위치 없이 에셋이 설치되어 있으면 자동으로 활성화되고, 제거하면 런타임이 자동 해제됩니다.
 - 다운로드 진행률과 현재 처리 중인 파일을 확인합니다.
 - **새로고침**으로 디스크의 실제 설치 상태를 다시 검사합니다.
-
-### TTS 및 벡터 DB 활성화
-
-이 스위치는 로컬 TTS 런타임과 임베딩 런타임의 공통 활성화 설정입니다.
-
-- 켜면 설치된 Supertonic TTS와 활성화된 임베딩 모델을 사용할 수 있도록 준비합니다.
-- 끄면 실행 중인 로컬 런타임을 해제하고 관련 기능을 중지합니다.
-- 끄더라도 이미 다운로드한 모델 파일이나 저장된 데이터는 삭제되지 않습니다.
-
-설정 변경 후 서버가 실행 중이면 일부 기능은 다음 요청 또는 서버 재시작 이후 완전히 반영될 수 있습니다.
 
 ### 메모리 관리
 
 자산 관리자 안의 **메모리 관리**를 펼치면 미사용 모델의 자동 해제 시간을 바꿀 수 있습니다.
 
 - 기본값은 마지막 요청이 끝난 뒤 **5분**입니다. **0분**은 자동 해제를 끕니다.
-- Whisper·Qwen3-ASR·Supertonic TTS·임베딩과 Apple·Chrome 보조 엔진에 적용합니다. **LLM은 외부 런타임이 관리하므로 제외합니다.**
+- Whisper·Qwen3-ASR·Cohere Transcribe 2.0·Supertonic TTS·임베딩과 Apple·Chrome 보조 엔진에 적용합니다. **LLM은 외부 런타임이 관리하므로 제외합니다.**
 - 처리 중인 모델은 유지하며 다음 요청이 들어오면 자동으로 다시 로드합니다. 첫 응답에는 로드 시간이 추가될 수 있습니다.
 - 모델 파일·언어팩·대화 기록·임베딩 데이터는 삭제하지 않습니다.
 - 설정은 즉시 적용되고 앱을 다시 실행해도 유지됩니다.
@@ -101,28 +91,18 @@ Additional assets extend the base chat server with local speech synthesis, seman
 
 The **Asset Manager** lets you:
 
-- Enable or disable local TTS and vector-database features together.
-- Check the installation state of local models and the dedicated Chromium runtime.
-- Download missing models or download an installed model again.
+- Inspect local models (Embedding, Reranker, TTS, STT, KWS) and dedicated Chromium in a single table with disk size and live runtime status (`In Use` / `Loaded` / `Unloaded`).
+- Install, reinstall/update, or uninstall individual assets.
+- Local TTS and vector-database (embedding/reranker) features activate automatically when their assets are installed and unload automatically when uninstalled.
 - Follow download progress and the file currently being processed.
 - Use **Refresh** to inspect the actual files on disk again.
-
-### Enable TTS & Vector DB
-
-This is the shared enable switch for the local TTS and embedding runtimes.
-
-- When enabled, installed Supertonic assets and the configured embedding model can be loaded.
-- When disabled, active local runtimes are released and the related features stop.
-- Disabling the switch does not delete downloaded model files or stored data.
-
-If the server is already running, some changes may take full effect on the next request or after a server restart.
 
 ### Memory management
 
 Expand **Memory management** in Asset Manager to set the idle timeout.
 
 - The default is **5 minutes** after the last request completes. **0** disables automatic release.
-- Applies to Whisper, Qwen3-ASR, Supertonic TTS, embeddings, and the Apple/Chrome helpers. **LLMs remain managed by their external runtime.**
+- Applies to Whisper, Qwen3-ASR, Cohere Transcribe 2.0, Supertonic TTS, embeddings, and the Apple/Chrome helpers. **LLMs remain managed by their external runtime.**
 - Active requests keep their runtime loaded. The next request reloads an idle runtime automatically; its first response may take longer.
 - Model files, language packs, conversations, and embedding data are preserved.
 - Changes apply immediately and persist across restarts.

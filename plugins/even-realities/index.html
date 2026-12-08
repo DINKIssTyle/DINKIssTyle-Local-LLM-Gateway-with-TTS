@@ -132,10 +132,20 @@
             <select id="stt-engine">
               <option value="whisper">Whisper</option>
               <option id="stt-option-qwen" value="qwen3-asr" disabled>Qwen3-ASR 로컬 STT · Apple Silicon</option>
+              <option id="stt-option-cohere-nano" value="cohere-transcribe-2.0-nano" disabled>Cohere Transcribe 2.0 Nano · 450M</option>
+              <option id="stt-option-cohere-full" value="cohere-transcribe-2.0" disabled>Cohere Transcribe 2.0 · 2B</option>
               <option value="chrome-online">Chrome 온라인 STT · Google로 음성 전송</option>
               <option id="stt-option-apple" value="apple" disabled>Apple 로컬 STT · macOS 26+</option>
             </select>
-            <p class="setting-help">Qwen3-ASR은 서버의 에셋 관리자에서 모델을 설치한 뒤 사용합니다. Chrome 온라인 STT는 음성을 Google로 전송합니다. Apple 엔진은 지원되는 서버에서만 사용할 수 있습니다.</p>
+            <p class="setting-help">Qwen3-ASR·Cohere Transcribe는 서버의 에셋 관리자에서 모델을 설치한 뒤 사용합니다. Chrome 온라인 STT는 음성을 Google로 전송합니다. Apple 엔진은 지원되는 서버에서만 사용할 수 있습니다.</p>
+          </div>
+          <div class="form-group" id="stt-transcript-mode-group" hidden>
+            <label for="stt-transcript-mode">Cohere 전사 모드</label>
+            <select id="stt-transcript-mode">
+              <option value="clean" selected>깔끔하게 (Clean · 필러/반복 제거)</option>
+              <option value="verbatim">발화 그대로 (Verbatim)</option>
+            </select>
+            <p class="setting-help">Clean 모드는 '어', '음' 같은 필러와 반복을 정리합니다. Verbatim 모드는 발화 그대로 기록합니다.</p>
           </div>
           <div class="form-group">
             <label class="setting-toggle">
@@ -218,8 +228,9 @@
             <select id="chat-input-mode">
               <option value="continuous" selected>연속 듣기 · 항상 들으며 자동 전송</option>
               <option value="long-press">길게 눌러 입력 · 길게 눌러 1회 질문</option>
+              <option value="hold-to-talk">누르는 동안 말하기 · 누르고 있는 동안 입력</option>
             </select>
-            <p class="setting-help">연속 듣기는 마이크를 유지하며 말한 문장을 바로 전송합니다. 길게 눌러 입력은 대기 중 길게 눌러 듣기 시작 후 발화가 끝나면 다시 대기 상태로 돌아갑니다.</p>
+            <p class="setting-help">연속 듣기는 마이크를 유지하며 말한 문장을 바로 전송합니다. 길게 눌러 입력은 대기 중 길게 눌러 듣기 시작 후 발화가 끝나면 다시 대기 상태로 돌아갑니다. 누르는 동안 말하기는 무전기처럼 누르고 있는 동안만 듣고 떼면 바로 전송합니다.</p>
           </div>
           <div class="form-group">
             <label for="trigger-word">AI 호출어</label>

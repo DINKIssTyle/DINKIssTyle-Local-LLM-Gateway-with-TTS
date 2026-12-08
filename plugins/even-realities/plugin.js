@@ -94,6 +94,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     audioCodec: 'pcm',
     speechFilter: 'strict',
     sttEngine: 'whisper',
+    sttTranscriptMode: 'clean',
     audioInputSource:'glasses',
     glassesInput:{sensitivity:'high',gain:1},
     sttFallback: true,
@@ -123,6 +124,7 @@ import { LocalAgreement } from './local-agreement.mjs';
   let pendingSettings={}, resumeAfterSettings=false, recognitionEpoch=0;
   let settingsPicker=null, nativePickerKey='',nativeMenuSource='';
   let chatLongPressListening = false;
+  let chatHoldListening = false;
   let pendingMicOpen = null;
   let micStopPromise = null;
   let micMayBeOpen = false;
@@ -414,6 +416,8 @@ import { LocalAgreement } from './local-agreement.mjs';
     kwsStatus: document.getElementById('kws-status'),
     speechFilter: document.getElementById('speech-filter'),
     sttEngine: document.getElementById('stt-engine'),
+    sttTranscriptMode: document.getElementById('stt-transcript-mode'),
+    sttTranscriptModeGroup: document.getElementById('stt-transcript-mode-group'),
     audioInputSource:document.getElementById('audio-input-source'),
     glassesInputSettings:document.getElementById('glasses-input-settings'),glassesSensitivity:document.getElementById('glasses-sensitivity'),glassesGain:document.getElementById('glasses-gain'),glassesInputMeter:document.getElementById('glasses-input-meter'),glassesInputLevel:document.getElementById('glasses-input-level'),
     sttFallback: document.getElementById('stt-fallback'),
@@ -722,7 +726,12 @@ import { LocalAgreement } from './local-agreement.mjs';
     return compareHintDuplicate({fetch:gatewayFetch,server:config.serverUrl,headers:getAuthHeaders({'Content-Type':'application/json'}),text,kind,signal,history:hintGate.duplicateHistory(kind)});
   }
 
-  function localSTTEngine(engine){return engine==='whisper' || engine==='qwen3-asr';}
+  function isCohereSTTEngine(engine){return engine==='cohere-transcribe-2.0-nano' || engine==='cohere-transcribe-2.0';}
+  function localSTTEngine(engine){return engine==='whisper' || engine==='qwen3-asr' || isCohereSTTEngine(engine);}
+  function normalizeSTTEngine(engine){return ['qwen3-asr','cohere-transcribe-2.0-nano','cohere-transcribe-2.0','chrome-online','apple'].includes(engine)?engine:'whisper';}
+  function sttEngineLabel(engine){return ({whisper:'Whisper','qwen3-asr':'Qwen3-ASR','cohere-transcribe-2.0-nano':'Cohere 2.0 Nano','cohere-transcribe-2.0':'Cohere 2.0',apple:'Apple','chrome-online':'Chrome'})[engine] || 'Chrome';}
+  function expectedLocalSTTModelId(engine){return engine==='qwen3-asr'?'qwen3-asr-0.6b-mlx':isCohereSTTEngine(engine)?engine:'';}
+  function syncCohereTranscriptModeUI(engine=els.sttEngine?.value || config.sttEngine){if(els.sttTranscriptModeGroup)els.sttTranscriptModeGroup.hidden=!isCohereSTTEngine(engine);}
   function localEngine(){return config.translationEngine || (config.chromeTranslation===false?'llm':'chrome');}
   function localLabel(){return ({apple:'Apple',chrome:'Chrome',llm:'LLM'})[localEngine()] || '번역';}
   function engineSpec(kind,overrides={}){
@@ -738,11 +747,13 @@ import { LocalAgreement } from './local-agreement.mjs';
   async function runEnginePreparation(spec,signal){
     const {kind,server,headers,engine}=spec;
     if(kind==='stt' && localSTTEngine(engine)){
-      const response=await gatewayFetch(`${server}/api/stt/status${engine==='qwen3-asr'?'?engine=qwen3-asr':''}`,{headers,signal});
+      const query=engine==='whisper'?'':`?engine=${encodeURIComponent(engine)}`;
+      const response=await gatewayFetch(`${server}/api/stt/status${query}`,{headers,signal});
       const status=await response.json();
-      if(engine==='qwen3-asr' && status.modelId!=='qwen3-asr-0.6b-mlx')throw Error('Qwen3-ASR을 지원하는 게이트웨이로 업데이트하세요.');
+      const expectedModelId=expectedLocalSTTModelId(engine);
+      if(expectedModelId && status.modelId!==expectedModelId)throw Error(`${sttEngineLabel(engine)}을 지원하는 게이트웨이로 업데이트하세요.`);
       if(!response.ok || !status.active)throw Error(status.message || '서버에서 STT 모델과 런타임을 설치하세요.');
-      const warmup=await gatewayFetch(`${server}/api/stt/warmup${engine==='qwen3-asr'?'?engine=qwen3-asr':''}`,{method:'POST',headers,signal});
+      const warmup=await gatewayFetch(`${server}/api/stt/warmup${query}`,{method:'POST',headers,signal});
       if(!warmup.ok)throw Error(`음성 엔진 준비 실패: HTTP ${warmup.status}`);
       return;
     }
@@ -754,7 +765,7 @@ import { LocalAgreement } from './local-agreement.mjs';
   }
   function preparationStatus(kind,state,spec,error){
     const stt=kind==='stt',el=stt?els.sttEngineStatus:els.chromeTranslationStatus;
-    const label=spec.engine==='qwen3-asr'?'Qwen3-ASR':spec.engine==='apple'?'Apple':spec.engine==='whisper'?'Whisper':'Chrome';
+    const label=sttEngineLabel(spec.engine);
     const detail=stt?spec.language:`${spec.source} → ${spec.target}`;
     el.textContent=state==='preparing'?`${label} ${stt?'STT':'번역'} 자동 준비 중 · ${detail}${spec.engine==='apple'?' · 처음 사용할 때 서버 컴퓨터에서 언어팩 설치를 확인하세요':''}`:
       state==='ready'?`${label} ${stt?'STT':'로컬 번역'} 준비 완료 · ${detail}`:
@@ -932,13 +943,22 @@ import { LocalAgreement } from './local-agreement.mjs';
   let nativeSettingsReady=false;
   let startupAuthenticatedScope='';
   const startupAuthScope=()=>JSON.stringify([config.serverUrl,config.authToken || '',config.apiKey || '']);
-  const normalizeChatInputMode = value => value === 'long-press' ? 'long-press' : 'continuous';
+  const normalizeChatInputMode = value => (value === 'long-press' || value === 'hold-to-talk') ? value : 'continuous';
   function isChatLongPressMode(mode = config.glassesMode) {
     return normalizeGlassesMode(mode) === 'chat' && normalizeChatInputMode(config.chatInputMode) === 'long-press';
   }
+  function isChatHoldToTalkMode(mode = config.glassesMode) {
+    return normalizeGlassesMode(mode) === 'chat' && normalizeChatInputMode(config.chatInputMode) === 'hold-to-talk';
+  }
+  function isChatManualInputMode(mode = config.glassesMode) {
+    return isChatLongPressMode(mode) || isChatHoldToTalkMode(mode);
+  }
+  function isChatManualListening() {
+    return (isChatLongPressMode() && chatLongPressListening) || (isChatHoldToTalkMode() && chatHoldListening);
+  }
   function shouldKeepMicOn() {
     if (headPaused || !displayReady || !config.serverUrl || captureFailure) return false;
-    if (isChatLongPressMode() && !chatLongPressListening) return false;
+    if (isChatManualInputMode() && !isChatManualListening()) return false;
     return true;
   }
   function ensureAlwaysOnMic() {
@@ -948,7 +968,7 @@ import { LocalAgreement } from './local-agreement.mjs';
   }
 
   const startupSTT=new StartupSTT({
-    state:()=>({connected:displayReady,restored:nativeSettingsReady,authenticated:!!config.serverUrl && startupAuthenticatedScope===startupAuthScope(),busy:isRecording || capturePreparing || pendingMicOpen || micBusy || micStopPromise || micCloseUncertain || pendingMicCloses.size || headPaused || (isChatLongPressMode() && !chatLongPressListening)}),
+    state:()=>({connected:displayReady,restored:nativeSettingsReady,authenticated:!!config.serverUrl && startupAuthenticatedScope===startupAuthScope(),busy:isRecording || capturePreparing || pendingMicOpen || micBusy || micStopPromise || micCloseUncertain || pendingMicCloses.size || headPaused || (isChatManualInputMode() && !isChatManualListening())}),
     start:()=>toggleVoiceRecording({fromStartup:true})
   });
 
@@ -1052,7 +1072,11 @@ import { LocalAgreement } from './local-agreement.mjs';
     config.audioInputSource=config.audioInputSource==='phone'?'phone':'glasses';
     els.audioInputSource.value=config.audioInputSource;
     config.glassesInput=normalizeGlassesInput(config.glassesInput);syncGlassesInputUI();
-    els.sttEngine.value=config.sttEngine || 'whisper';els.sttFallback.checked=config.sttFallback!==false;
+    config.sttEngine=normalizeSTTEngine(config.sttEngine);
+    config.sttTranscriptMode=config.sttTranscriptMode==='verbatim'?'verbatim':'clean';
+    els.sttEngine.value=config.sttEngine;els.sttFallback.checked=config.sttFallback!==false;
+    if(els.sttTranscriptMode)els.sttTranscriptMode.value=config.sttTranscriptMode;
+    syncCohereTranscriptModeUI(config.sttEngine);
     els.speakerScope.value = config.speakerScope;
     if(els.translateExcludeSelf)els.translateExcludeSelf.checked=config.translateExcludeSelf!==false;
     config.translationEngine=['llm','chrome','apple'].includes(config.translationEngine)?config.translationEngine:(config.chromeTranslation===false?'llm':'chrome');
@@ -1070,6 +1094,7 @@ import { LocalAgreement } from './local-agreement.mjs';
   function isContinuousCaptureMode(mode = config.glassesMode) {
     const normalized = normalizeGlassesMode(mode);
     if (normalized === 'ai' || normalized === 'translate') return true;
+    if (isChatHoldToTalkMode(normalized)) return false;
     return config.voiceMode === 'continuous';
   }
 
@@ -1132,7 +1157,7 @@ import { LocalAgreement } from './local-agreement.mjs';
       clearTimeout(manualTimer);
       manualTimer = null;
       if (!isContinuousCaptureMode(nextMode)) {
-        manualTimer = setTimeout(() => stopVoiceRecording().catch(console.warn), 25000);
+        manualTimer = setTimeout(() => { chatHoldListening = false; stopVoiceRecording().catch(console.warn); }, 60000);
       }
       syncKWSConnection(nextMode);
     }
@@ -1230,7 +1255,9 @@ import { LocalAgreement } from './local-agreement.mjs';
     config.speechFilter = els.speechFilter.value === 'standard' ? 'standard' : 'strict';
     config.audioInputSource=els.audioInputSource.value==='phone'?'phone':'glasses';
     config.glassesInput=readGlassesInputControls();
-    config.sttEngine=['qwen3-asr','chrome-online','apple'].includes(els.sttEngine.value)?els.sttEngine.value:'whisper';config.sttFallback=els.sttFallback.checked!==false;
+    config.sttEngine=normalizeSTTEngine(els.sttEngine.value);config.sttFallback=els.sttFallback.checked!==false;
+    if(els.sttTranscriptMode)config.sttTranscriptMode=els.sttTranscriptMode.value==='verbatim'?'verbatim':'clean';
+    syncCohereTranscriptModeUI(config.sttEngine);
     config.speakerScope = els.speakerScope.value === 'self' ? 'self' : 'conversation';
     config.translateExcludeSelf=els.translateExcludeSelf?.checked!==false;
     config.chromeTranslation=els.chromeTranslation?.checked!==false;
@@ -1363,7 +1390,7 @@ import { LocalAgreement } from './local-agreement.mjs';
       if(micMayBeOpen || pendingMicOpen || micCloseUncertain || pendingMicCloses.size)await stopVoiceRecording(false);
       if(micMayBeOpen || pendingMicOpen || micCloseUncertain || pendingMicCloses.size)throw Error('기존 마이크 종료를 확인하지 못했습니다');
       recognitionEpoch++;headPaused=false;updateHeadControls();renderLiveHUD();flushHUD();
-      const resumeRecording=headResumeWanted;
+      const resumeRecording=headResumeWanted && !isChatHoldToTalkMode();
       if(resumeRecording)await toggleVoiceRecording({fromHeadResume:true});
       headResumeWanted=false;els.headStatus.textContent=resumeRecording && !isRecording?'화면 재개 · 마이크 시작 실패, 권한과 연결 상태를 확인하세요':config.headGestureEnabled?'재개됨 · 같은 제스처로 다시 일시정지':'헤드 제스처 꺼짐';
     })();headTransition=work;
@@ -1616,9 +1643,24 @@ import { LocalAgreement } from './local-agreement.mjs';
           if (mode === 'chat' && (processingAI || isThinking)) {
             chatEpoch++;aiAbortController?.abort();pendingAI.length=0;
             chatLongPressListening=false;
+            chatHoldListening=false;
             if(activeAIJob?.chatTurnId)aiChatHistory.finishTurn(activeAIJob.chatTurnId,{error:'취소됨'});
             renderLiveHUD();
-            if(isChatLongPressMode() && isRecording)stopVoiceRecording(false).catch(console.warn);
+            if(isChatManualInputMode() && isRecording)stopVoiceRecording(false).catch(console.warn);
+          } else if (isChatHoldToTalkMode()) {
+            if (!chatHoldListening) {
+              chatHoldListening = true;
+              const startHold = () => {
+                if (isChatHoldToTalkMode() && chatHoldListening && !isRecording && !capturePreparing && !pendingMicOpen) {
+                  toggleVoiceRecording().catch(console.warn);
+                }
+              };
+              if (!isRecording && !capturePreparing && !pendingMicOpen) {
+                if (micStopPromise) micStopPromise.finally(startHold);
+                else startHold();
+              }
+              renderLiveHUD();
+            }
           } else if (isChatLongPressMode()) {
             if (!chatLongPressListening) {
               chatLongPressListening = true;
@@ -1627,8 +1669,18 @@ import { LocalAgreement } from './local-agreement.mjs';
               }
               renderLiveHUD();
             }
+          } else if (mode === 'ai') {
+            handleAIChatTap({ allowTrigger: true }).catch(console.warn);
           } else {
             ensureAlwaysOnMic();
+          }
+        } else if (evType === (OsEventTypeList.LONG_PRESS_RELEASE_EVENT ?? 10)) {
+          if (isChatHoldToTalkMode() && chatHoldListening) {
+            chatHoldListening = false;
+            if (isRecording || capturePreparing || pendingMicOpen) {
+              stopVoiceRecording(true).catch(console.warn);
+            }
+            renderLiveHUD();
           }
         } else if (evType === (OsEventTypeList.SCROLL_TOP_EVENT ?? 1)) {
           const mode = normalizeGlassesMode(config.glassesMode);
@@ -1715,7 +1767,7 @@ import { LocalAgreement } from './local-agreement.mjs';
           }
         } else if (evType === OsEventTypeList.CLICK_EVENT) {
           const mode = normalizeGlassesMode(config.glassesMode);
-          if (mode === 'ai') { handleAIChatTap().catch(console.warn); return; }
+          if (mode === 'ai') { handleAIChatTap({ allowTrigger: false }).catch(console.warn); return; }
           if (mode === 'chat') {
             if (isChatLongPressMode()) {
               if (chatLongPressListening && isRecording) {
@@ -1734,7 +1786,7 @@ import { LocalAgreement } from './local-agreement.mjs';
               renderLiveHUD();
               return;
             }
-            if (isChatLongPressMode()) return;
+            if (isChatManualInputMode()) return;
             ensureAlwaysOnMic();
             return;
           }
@@ -1850,14 +1902,16 @@ import { LocalAgreement } from './local-agreement.mjs';
   function buildChatInputBarText() {
     if (captureFailure) return `> ${captureFailure.split('\n')[0]}`;
     if (processingAI || isThinking) return '> 처리 중... / 길게 탭해서 취소';
+    if ((draining || pendingClips.length) && !isChatManualListening()) return '> 음성 처리 중...';
     if (isChatLongPressMode() && !chatLongPressListening) return '> 대기 중... / 길게 눌러 입력';
+    if (isChatHoldToTalkMode() && !chatHoldListening) return '> 대기 중... / 누르는 동안 말하기';
     const micActive = isRecording || capturePreparing || pendingMicOpen;
     if (!micActive) return '> 대기 중... / 탭해서 마이크 켜기';
     const draft = captionVisible(captionDraftAt) ? (captionStable + captionDraft).trim() : '';
     if (draft) return `> ${draft}`;
     if (capturePreparing || pendingMicOpen) return '> 마이크 준비 중...';
     if (draining || pendingClips.length) return '> 음성 처리 중...';
-    return '> 듣는 중...';
+    return isChatHoldToTalkMode() ? '> 듣는 중... (떼면 전송)' : '> 듣는 중...';
   }
 
   function buildTranscriptSectionText() {
@@ -2187,9 +2241,9 @@ import { LocalAgreement } from './local-agreement.mjs';
     }
 
     const mode = normalizeGlassesMode(config.glassesMode);
-    let idleAI = 'AI 대기 중 · 탭하거나 호출어로 부른 뒤 질문하세요.';
+    let idleAI = 'AI 대기 중 · 길게 누르거나 호출어로 부른 뒤 질문하세요.';
     if (mode === 'ai') {
-      idleAI = 'AI 모드 · 평소에는 힌트, 탭 또는 호출어 뒤 질문에는 AI 채팅으로 답합니다.';
+      idleAI = 'AI 모드 · 평소에는 힌트, 길게 누르기 또는 호출어 뒤 질문에는 AI 채팅으로 답합니다.';
     } else if (mode === 'translate') {
       const langShort = targetLanguageLabel(config.translateTargetLang, true);
       idleAI = `번역 모드 (→${langShort}) · 말하면 번역과 긍정/부정 답변을 표시합니다.`;
@@ -2308,7 +2362,7 @@ import { LocalAgreement } from './local-agreement.mjs';
         if(pendingMicOpen){micCloseUncertain=true;setHUDNotice('마이크 상태 확인 필요');setVoiceHint('마이크 시작 응답이 없습니다. 앱을 완전히 닫아주세요.');}
         return;
       }
-      isRecording=false;resetCaptureTimers();
+      isRecording=false;chatHoldListening=false;resetCaptureTimers();
       if(micMayBeOpen || pendingMicOpen) await stopVoiceRecording(false);
       else showMicStopped();
       setVoiceHint('녹음 실패 · 마이크 권한과 G2 연결을 확인하세요');
@@ -2328,7 +2382,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     previewWakeId='';previewWakePrompt='';previewIntent.reset();
   }
 
-  async function handleAIChatTap(){
+  async function handleAIChatTap({ allowTrigger = true } = {}){
     if(isRecording && !submittedVoiceSegment && (pendingTrigger || previewWakeId) && submitBufferedVoiceQuestion())return;
     if(answerText || pendingTrigger || tapChatPromise){
       ++tapChatGeneration;cancelCurrentVoiceQuestion();
@@ -2341,6 +2395,7 @@ import { LocalAgreement } from './local-agreement.mjs';
       }
       return;
     }
+    if(!allowTrigger)return;
     return requestTappedAIChat();
   }
 
@@ -2432,6 +2487,8 @@ import { LocalAgreement } from './local-agreement.mjs';
     syncModeUI();syncGlassesInputUI();
     els.audioInputSource.value=config.audioInputSource;
     els.sttEngine.value=config.sttEngine;
+    if(els.sttTranscriptMode)els.sttTranscriptMode.value=config.sttTranscriptMode==='verbatim'?'verbatim':'clean';
+    syncCohereTranscriptModeUI(config.sttEngine);
     els.translationEngine.value=config.translationEngine;
     els.chromeTranslation.checked=config.translationEngine!=='llm';
     els.translateExcludeSelf.checked=config.translateExcludeSelf!==false;
@@ -2440,12 +2497,13 @@ import { LocalAgreement } from './local-agreement.mjs';
     if(!Object.entries(patch).some(([key,value])=>JSON.stringify(value)!==JSON.stringify(pendingSettings[key] ?? config[key])))return inputSwitchPromise;
     // These controls affect only future PCM frames or translation requests.
     // Reopening STT here flushes a segment and competes with its finalization.
-    if(!inputSwitchPromise && Object.keys(patch).every(key=>['glassesInput','translationEngine','chatInputMode'].includes(key))){
+    if(!inputSwitchPromise && Object.keys(patch).every(key=>['glassesInput','translationEngine','chatInputMode','sttTranscriptMode'].includes(key))){
       Object.assign(config,patch);settingsEdited=true;config.chromeTranslation=config.translationEngine!=='llm';
       if(patch.chatInputMode){
         config.chatInputMode=normalizeChatInputMode(config.chatInputMode);
         chatLongPressListening=false;
-        if(isChatLongPressMode()){
+        chatHoldListening=false;
+        if(isChatManualInputMode()){
           if(isRecording)stopVoiceRecording(false).catch(console.warn);
         }else{
           ensureAlwaysOnMic();
@@ -2484,19 +2542,20 @@ import { LocalAgreement } from './local-agreement.mjs';
           if(starting)await starting.catch(()=>{});
           if(micMayBeOpen || pendingMicOpen || micCloseUncertain || pendingMicCloses.size)throw Error('기존 마이크 종료를 확인한 뒤 다시 변경해 주세요.');
           const next=pendingSettings;pendingSettings={};
-          const wasChatLongPress=isChatLongPressMode();
+          const wasChatManual=isChatManualInputMode();
           const preserveDisplay=config.glassesMode==='translate' && (!next.glassesMode || next.glassesMode==='translate');
           Object.assign(config,next);config.chromeTranslation=config.translationEngine!=='llm';
           config.chatInputMode=normalizeChatInputMode(config.chatInputMode);
           chatLongPressListening=false;
+          chatHoldListening=false;
           recognitionEpoch++;
           resetQueuesForModeSwitch(config.glassesMode,true,preserveDisplay);
           syncCaptureSettings();await persistSettings();
           // Translation preparation may fall back to LLM; STT readiness is checked before opening.
           await prepareSelectedTranslation().catch(()=>{});
           if(Object.keys(pendingSettings).length)continue;
-          if(isChatLongPressMode())autoPrepareEngines();
-          else if(resumeAfterSettings || (wasChatLongPress && shouldKeepMicOn()))await toggleVoiceRecording({fromSourceSwitch:true});
+          if(isChatManualInputMode())autoPrepareEngines();
+          else if(resumeAfterSettings || (wasChatManual && shouldKeepMicOn()))await toggleVoiceRecording({fromSourceSwitch:true});
           else autoPrepareEngines();
         }while(Object.keys(pendingSettings).length);
       }catch(error){pendingSettings={};syncCaptureSettings();els.hintStatus.textContent=`설정 변경 실패 · ${error.message}`;setVoiceHint(`설정 변경 실패 · ${error.message}`);}
@@ -2536,7 +2595,9 @@ import { LocalAgreement } from './local-agreement.mjs';
     config.speechFilter = els.speechFilter.value === 'standard' ? 'standard' : 'strict';
     config.audioInputSource=els.audioInputSource.value==='phone'?'phone':'glasses';
     config.glassesInput=readGlassesInputControls();
-    config.sttEngine=['qwen3-asr','chrome-online','apple'].includes(els.sttEngine.value)?els.sttEngine.value:'whisper';config.sttFallback=els.sttFallback.checked!==false;
+    config.sttEngine=normalizeSTTEngine(els.sttEngine.value);config.sttFallback=els.sttFallback.checked!==false;
+    if(els.sttTranscriptMode)config.sttTranscriptMode=els.sttTranscriptMode.value==='verbatim'?'verbatim':'clean';
+    syncCohereTranscriptModeUI(config.sttEngine);
     config.speakerScope = els.speakerScope.value === 'self' ? 'self' : 'conversation';
     config.translateExcludeSelf=els.translateExcludeSelf?.checked!==false;
     config.chromeTranslation=els.chromeTranslation?.checked!==false;
@@ -2551,12 +2612,12 @@ import { LocalAgreement } from './local-agreement.mjs';
     const captureAudioSource=activeAudioInputSource;els.audioInputSource.disabled=false;syncGlassesInputUI();
     if(activeSttEngine!=='whisper'){
       try{await prepareSelectedStt(signal,true);}
-      catch(error){if(signal.aborted)throw error;if(!config.sttFallback)throw error;const failedEngine=activeSttEngine;activeSttEngine='whisper';els.sttEngineStatus.textContent=`${failedEngine==='qwen3-asr'?'Qwen3-ASR':failedEngine==='apple'?'Apple':'Chrome'} 준비 실패 · Whisper 사용 (${error.message})`;}
+      catch(error){if(signal.aborted)throw error;if(!config.sttFallback)throw error;const failedEngine=activeSttEngine;activeSttEngine='whisper';els.sttEngineStatus.textContent=`${sttEngineLabel(failedEngine)} 준비 실패 · Whisper 사용 (${error.message})`;}
     }
     if(activeSttEngine==='whisper'){
     setHUDNotice('음성 엔진 준비 중');
     await prepareSelectedStt(signal,true,'whisper');
-    }else els.sttEngineStatus.textContent=activeSttEngine==='qwen3-asr'?'Qwen3-ASR 로컬 STT · 서버에서 음성 처리 중':activeSttEngine==='chrome-online'?'Chrome 온라인 STT · 음성은 Google로 전송됩니다':'Apple 로컬 STT · 서버에서 음성 처리 중';
+    }else els.sttEngineStatus.textContent=activeSttEngine==='chrome-online'?'Chrome 온라인 STT · 음성은 Google로 전송됩니다':`${sttEngineLabel(activeSttEngine)} 로컬 STT · 서버에서 음성 처리 중`;
     if(generation!==captureGeneration || signal.aborted)return;
     captureFailure = '';
     for(const clip of pendingClips)clip.attempts=0;
@@ -2604,7 +2665,7 @@ import { LocalAgreement } from './local-agreement.mjs';
         updateHUD(captureFailure);
       }
     }, 6000);
-    if (!continuousCapture) manualTimer = setTimeout(() => stopVoiceRecording().catch(console.warn), 25000);
+    if (!continuousCapture) manualTimer = setTimeout(() => { chatHoldListening = false; stopVoiceRecording().catch(console.warn); }, 60000);
     setVoiceHint(`${captureAudioSource===AudioInputSource.Phone?'휴대폰':'안경'} 마이크 켜짐 · ${receivedCaptureAudio?'오디오 수신 중':'오디오 수신 대기'}`);
     syncKWSConnection(mode);
     if (pendingClips.length) drainClips();
@@ -2662,13 +2723,12 @@ import { LocalAgreement } from './local-agreement.mjs';
     setVoiceHint(`${continuousCapture ? '연속 감지 중' : '녹음 중'} · ${(recordedBytes/32000).toFixed(1)}초 · 음량 ${Math.round(level*1000)} · 대기 ${pendingClips.length}`);
     if (!continuousCapture) {
       audioBuffer.push(bytes);
-      if(!localSTTEngine(activeSttEngine)){
-        if(!activeUtterance)activeUtterance={id:newID(),revision:0,lastPreviewBytes:0,agreement:new LocalAgreement()};
-        if(recordedBytes-activeUtterance.lastPreviewBytes>=8000){
-          activeUtterance.lastPreviewBytes=recordedBytes;
-          pendingPreview={bytes:mergePCM(audioBuffer),sessionId,segmentId:activeUtterance.id,engine:activeSttEngine,revision:++activeUtterance.revision,startedAt:new Date(recordingStarted).toISOString(),endedAt:new Date(recordingStarted+recordedBytes/32).toISOString(),mode:normalizeGlassesMode(config.glassesMode),sourceLang:config.translateSourceLang,targetLang:config.translateTargetLang,speechFilter:config.speechFilter};
-          drainPreview();
-        }
+      const previewStep = localSTTEngine(activeSttEngine) ? 32000 : 8000;
+      if(!activeUtterance)activeUtterance={id:newID(),revision:0,lastPreviewBytes:0,agreement:new LocalAgreement()};
+      if(recordedBytes-activeUtterance.lastPreviewBytes>=previewStep){
+        activeUtterance.lastPreviewBytes=recordedBytes;
+        pendingPreview={bytes:mergePCM(audioBuffer),sessionId,segmentId:activeUtterance.id,engine:activeSttEngine,revision:++activeUtterance.revision,startedAt:new Date(recordingStarted).toISOString(),endedAt:new Date(recordingStarted+recordedBytes/32).toISOString(),mode:normalizeGlassesMode(config.glassesMode),sourceLang:config.translateSourceLang || 'auto',targetLang:config.translateTargetLang || 'ko',speechFilter:config.speechFilter};
+        drainPreview();
       }
       return;
     }
@@ -2730,7 +2790,9 @@ import { LocalAgreement } from './local-agreement.mjs';
     const rawBytes=clip.bytes || new Uint8Array(0);
     const wireBytes=(useAdpcm && rawBytes.length>0)?encodeIMAADPCM(rawBytes):rawBytes;
     const format=useAdpcm?'adpcm':'pcm';
-    return {engine:clip.engine || activeSttEngine,fallback:config.sttFallback!==false,audio:uint8ArrayToBase64(wireBytes),format,sampleRate:16000,language:lang,
+    const engine=clip.engine || activeSttEngine;
+    return {engine,fallback:config.sttFallback!==false,audio:uint8ArrayToBase64(wireBytes),format,sampleRate:16000,language:lang,
+      ...(isCohereSTTEngine(engine)?{transcriptMode:config.sttTranscriptMode==='verbatim'?'verbatim':'clean'}:{}),
       realtime:clip.mode==='ai',sessionId:clip.sessionId,segmentId:clip.segmentId,revision:clip.revision || 0,
       startedAt:clip.startedAt,endedAt:clip.endedAt,triggerWord:clip.triggerWord || '',speechFilter:clip.speechFilter};
   }
@@ -2853,7 +2915,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     const continuousCapture = isContinuousCaptureMode();
     ++captureGeneration;
     captureAbort?.abort();capturePreparing=false;
-    isRecording=false;resetCaptureTimers();
+    isRecording=false;chatHoldListening=false;resetCaptureTimers();
     const segmentId=activeUtterance?.id || newID();
     if(!flush)stopChromeSegment(segmentId);
     activeUtterance=null;abortPendingPreview();
@@ -2999,9 +3061,10 @@ import { LocalAgreement } from './local-agreement.mjs';
           aiChatHistory.startTurn(chatTurnId,prompt);
           els.chatQuestion.textContent=prompt;
           els.hintStatus.textContent='AI 채팅 · 대화 히스토리에 추가됨';
-          if(isChatLongPressMode()){
+          if(isChatManualInputMode()){
             chatLongPressListening=false;
-            stopVoiceRecording(false).catch(console.warn);
+            chatHoldListening=false;
+            if(isRecording)stopVoiceRecording(false).catch(console.warn);
           }
           renderLiveHUD();
           enqueueAI(clip.segmentId,prompt,'','chat',clipTargetLang,{directQuestion:true,forceSearch:directIntent.search,chatSession:true,chatTurnId,traceId:clip.segmentId,chatEpoch});
@@ -3910,15 +3973,24 @@ import { LocalAgreement } from './local-agreement.mjs';
     } catch (_) {}
   }
 
-  async function fetchQwenCapabilities(){
-    try{
-      const response=await gatewayFetch(`${config.serverUrl}/api/stt/status?engine=qwen3-asr`,{headers:getAuthHeaders()});
-      const status=await response.json();
-      document.getElementById('stt-option-qwen').disabled=!response.ok || status.modelId!=='qwen3-asr-0.6b-mlx' || status.canDownload===false;
-    }catch{document.getElementById('stt-option-qwen').disabled=true;}
+  async function fetchLocalSTTCapabilities(){
+    const checks=[
+      ['qwen3-asr','qwen3-asr-0.6b-mlx','stt-option-qwen'],
+      ['cohere-transcribe-2.0-nano','cohere-transcribe-2.0-nano','stt-option-cohere-nano'],
+      ['cohere-transcribe-2.0','cohere-transcribe-2.0','stt-option-cohere-full'],
+    ];
+    await Promise.all(checks.map(async([engine,modelId,optionId])=>{
+      const option=document.getElementById(optionId);
+      if(!option)return;
+      try{
+        const response=await gatewayFetch(`${config.serverUrl}/api/stt/status?engine=${encodeURIComponent(engine)}`,{headers:getAuthHeaders()});
+        const status=await response.json();
+        option.disabled=!response.ok || status.modelId!==modelId || status.canDownload===false;
+      }catch{option.disabled=true;}
+    }));
   }
   async function fetchAppleCapabilities(){
-    fetchQwenCapabilities().catch(()=>{});
+    fetchLocalSTTCapabilities().catch(()=>{});
     try{
       const response=await gatewayFetch(`${config.serverUrl}/api/apple/status`,{headers:getAuthHeaders()});
       const status=await response.json();
@@ -4039,7 +4111,8 @@ import { LocalAgreement } from './local-agreement.mjs';
         settingsEdited = true;
         config.chatInputMode = normalizeChatInputMode(els.chatInputMode.value);
         chatLongPressListening = false;
-        if (isChatLongPressMode()) {
+        chatHoldListening = false;
+        if (isChatManualInputMode()) {
           if (isRecording) stopVoiceRecording(false).catch(console.warn);
         } else {
           ensureAlwaysOnMic();
@@ -4081,7 +4154,8 @@ import { LocalAgreement } from './local-agreement.mjs';
     els.glassesSensitivity.addEventListener('change',()=>applyLiveSettings({glassesInput:readGlassesInputControls()}));
     els.glassesGain.addEventListener('change',()=>applyLiveSettings({glassesInput:readGlassesInputControls()}));
     els.audioInputSource.addEventListener('change',()=>applyLiveSettings({audioInputSource:els.audioInputSource.value==='phone'?'phone':'glasses'}));
-    els.sttEngine.addEventListener('change',()=>applyLiveSettings({sttEngine:els.sttEngine.value}));
+    els.sttEngine.addEventListener('change',()=>{syncCohereTranscriptModeUI(els.sttEngine.value);return applyLiveSettings({sttEngine:els.sttEngine.value});});
+    if(els.sttTranscriptMode)els.sttTranscriptMode.addEventListener('change',()=>applyLiveSettings({sttTranscriptMode:els.sttTranscriptMode.value==='verbatim'?'verbatim':'clean'}));
     els.sttFallback.addEventListener('change',()=>{settingsEdited=true;config.sttFallback=els.sttFallback.checked;persistSettings().catch(console.warn);});
     els.btnPrepareStt.addEventListener('click',()=>prepareSelectedStt(undefined,true).catch(()=>{}));
     els.chromeTranslation?.addEventListener('change',()=>applyLiveSettings({translationEngine:els.chromeTranslation.checked?'chrome':'llm'}));

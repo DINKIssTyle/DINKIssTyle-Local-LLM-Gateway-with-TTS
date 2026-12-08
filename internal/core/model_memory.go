@@ -83,6 +83,11 @@ func (m *idleModel) scheduleLocked() {
 		log.Printf("[model-memory] Released idle %s runtime", m.name)
 	})
 }
+func (m *idleModel) inUse() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.users > 0
+}
 func (m *idleModel) reschedule() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -100,12 +105,13 @@ func (m *idleModel) stop() {
 
 var whisperModelMemory = newIdleModel("Whisper", closeWhisperSTTRuntime)
 var qwenModelMemory = newIdleModel("Qwen3-ASR", closeQwenSTTRuntime)
+var cohereModelMemory = newIdleModel("Cohere Transcribe 2.0", closeCohereSTTRuntime)
 var kwsModelMemory = newIdleModel("Sherpa-ONNX KWS", closeKWSRuntime)
 var ttsModelMemory = newIdleModel("Supertonic TTS", unloadIdleTTS)
 var embeddingModelMemory = newIdleModel("Embedding / MediaPipe", unloadIdleEmbedding)
 var appleModelMemory = newIdleModel("Apple speech / translation", func() { appleNative.Close() })
 var chromeModelMemory = newIdleModel("Chrome speech / translation", func() { chromeTranslation.Close() })
-var localModelMemories = []*idleModel{whisperModelMemory, qwenModelMemory, kwsModelMemory, ttsModelMemory, embeddingModelMemory, appleModelMemory, chromeModelMemory}
+var localModelMemories = []*idleModel{whisperModelMemory, qwenModelMemory, cohereModelMemory, kwsModelMemory, ttsModelMemory, embeddingModelMemory, appleModelMemory, chromeModelMemory}
 
 func setModelIdleMinutes(minutes int) error {
 	if minutes < 0 || minutes > 120 {
@@ -146,4 +152,121 @@ func unloadIdleEmbedding() {
 	if rt := getEmbeddingRuntime(); rt != nil {
 		rt.unloadForIdle()
 	}
+}
+
+func getManagedModelRuntimeState(item ManagedModelStatus) string {
+	if item.Status == "unsupported" || (!item.CanDownload && !item.Installed) {
+		return "unsupported"
+	}
+	if item.Downloading || item.Status == "downloading" || item.Status == "queued" || item.Status == "finalizing" {
+		return "downloading"
+	}
+	if !item.Installed {
+		return "not-installed"
+	}
+	if item.Status == "runtime-missing" {
+		return "runtime-missing"
+	}
+
+	switch item.Key {
+	case "tts:supertonic":
+		if ttsModelMemory.inUse() {
+			return "in-use"
+		}
+		globalTTSMutex.RLock()
+		loaded := globalTTS != nil
+		globalTTSMutex.RUnlock()
+		if loaded {
+			return "loaded"
+		}
+		return "unloaded"
+
+	case "embedding:" + jevModelID:
+		if embeddingModelMemory.inUse() {
+			return "in-use"
+		}
+		if rt := getEmbeddingRuntime(); rt != nil && rt.IsUsable() {
+			return "loaded"
+		}
+		return "unloaded"
+
+	case onnxRerankerModelKey:
+		if onnxReranker.IsReady() {
+			return "loaded"
+		}
+		return "unloaded"
+
+	case "stt:" + defaultSTTModelID, "stt:" + mlxSTTModelID:
+		if sttLock.TryLock() {
+			loaded := activeSTTWorker != nil && activeSTTModelID == item.ModelID
+			sttLock.Unlock()
+			if loaded {
+				if whisperModelMemory.inUse() {
+					return "in-use"
+				}
+				return "loaded"
+			}
+			return "unloaded"
+		}
+		if whisperModelMemory.inUse() && selectedSTTModelID() == item.ModelID {
+			return "in-use"
+		}
+		return "unloaded"
+
+	case "stt:" + qwenSTTModelID:
+		if qwenSTTLock.TryLock() {
+			loaded := activeQwenSTTWorker != nil
+			qwenSTTLock.Unlock()
+			if loaded {
+				if qwenModelMemory.inUse() {
+					return "in-use"
+				}
+				return "loaded"
+			}
+			return "unloaded"
+		}
+		if qwenModelMemory.inUse() {
+			return "in-use"
+		}
+		return "unloaded"
+
+	case "stt:" + cohereSTTModelIDNano, "stt:" + cohereSTTModelIDFull:
+		if cohereSTTLock.TryLock() {
+			loaded := activeCohereSTTWorker != nil && activeCohereSTTModelID == item.ModelID
+			cohereSTTLock.Unlock()
+			if loaded {
+				if cohereModelMemory.inUse() {
+					return "in-use"
+				}
+				return "loaded"
+			}
+			return "unloaded"
+		}
+		if cohereModelMemory.inUse() {
+			return "in-use"
+		}
+		return "unloaded"
+
+	case "stt:" + kwsModelIDKo, "stt:" + kwsModelIDEn, "stt:" + kwsModelIDZhEn:
+		if kwsLock.TryLock() {
+			loaded := activeKWSWorkers[item.ModelID] != nil
+			kwsLock.Unlock()
+			if loaded {
+				if kwsModelMemory.inUse() {
+					return "in-use"
+				}
+				return "loaded"
+			}
+			return "unloaded"
+		}
+		if kwsModelMemory.inUse() {
+			return "in-use"
+		}
+		return "unloaded"
+	}
+
+	if item.Active {
+		return "loaded"
+	}
+	return "unloaded"
 }

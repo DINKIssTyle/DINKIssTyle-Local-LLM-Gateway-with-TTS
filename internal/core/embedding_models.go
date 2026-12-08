@@ -20,23 +20,28 @@ type EmbeddingModelConfig struct {
 }
 
 type ManagedModelStatus struct {
-	Key          string  `json:"key"`
-	Kind         string  `json:"kind"`
-	DisplayName  string  `json:"displayName"`
-	Provider     string  `json:"provider"`
-	ModelID      string  `json:"modelId"`
-	Backend      string  `json:"backend,omitempty"`
-	Installed    bool    `json:"installed"`
-	Active       bool    `json:"active"`
-	Status       string  `json:"status"`
-	Message      string  `json:"message"`
-	InstallDir   string  `json:"installDir"`
-	DownloadURL  string  `json:"downloadUrl,omitempty"`
-	CanDownload  bool    `json:"canDownload"`
-	Downloading  bool    `json:"downloading"`
-	CurrentFile  string  `json:"currentFile,omitempty"`
-	ProgressPct  float64 `json:"progressPct,omitempty"`
-	ProgressText string  `json:"progressText,omitempty"`
+	Key            string  `json:"key"`
+	Kind           string  `json:"kind"`
+	DisplayName    string  `json:"displayName"`
+	Provider       string  `json:"provider"`
+	ModelID        string  `json:"modelId"`
+	Backend        string  `json:"backend,omitempty"`
+	Installed      bool    `json:"installed"`
+	Active         bool    `json:"active"`
+	Status         string  `json:"status"`
+	RuntimeState   string  `json:"runtimeState,omitempty"`
+	Message        string  `json:"message"`
+	InstallDir     string  `json:"installDir"`
+	DownloadURL    string  `json:"downloadUrl,omitempty"`
+	DiskBytes      int64   `json:"diskBytes,omitempty"`
+	EstimatedBytes int64   `json:"estimatedBytes,omitempty"`
+	CanDownload    bool    `json:"canDownload"`
+	CanUninstall   bool    `json:"canUninstall"`
+	CanUpdate      bool    `json:"canUpdate"`
+	Downloading    bool    `json:"downloading"`
+	CurrentFile    string  `json:"currentFile,omitempty"`
+	ProgressPct    float64 `json:"progressPct,omitempty"`
+	ProgressText   string  `json:"progressText,omitempty"`
 }
 
 var embeddingConfig = defaultEmbeddingConfig()
@@ -172,13 +177,12 @@ func applyEmbeddingRuntimeConfig() error {
 	defer releaseMemory()
 	cfg := currentEmbeddingModelConfig()
 	status := getEmbeddingModelStatus(cfg)
-	assetsEnabled := globalApp == nil || globalApp.enableTTS
-	if assetsEnabled && isONNXRerankerInstalled() {
+	if isONNXRerankerInstalled() {
 		if err := onnxReranker.Load(); err != nil {
 			log.Printf("[ONNX-Reranker] Startup load warning: %v", err)
 		}
 	}
-	if assetsEnabled && status.Installed && cfg.Enabled {
+	if status.Installed && cfg.Enabled {
 		if rt := getEmbeddingRuntime(); rt != nil && rt.modelID == cfg.ModelID && getEmbeddingRuntimeInfo().Ready && rt.IsUsable() {
 			installJevChoiceProvider(rt, cfg.UseJevDecisions)
 			return nil
@@ -245,6 +249,8 @@ func (a *App) GetManagedModels() []ManagedModelStatus {
 		getSTTModelStatusFor(defaultSTTModelID),
 		getSTTModelStatusFor(mlxSTTModelID),
 		getSTTModelStatusFor(qwenSTTModelID),
+		getSTTModelStatusFor(cohereSTTModelIDNano),
+		getSTTModelStatusFor(cohereSTTModelIDFull),
 		getKWSModelStatusFor(kwsModelIDKo),
 		getKWSModelStatusFor(kwsModelIDEn),
 		getKWSModelStatusFor(kwsModelIDZhEn),
@@ -263,8 +269,68 @@ func (a *App) GetManagedModels() []ManagedModelStatus {
 				items[i].Message = state.Message
 			}
 		}
+		items[i].EstimatedBytes = estimatedManagedModelBytes(items[i].Key)
+		if items[i].InstallDir != "" {
+			items[i].DiskBytes = dirDiskUsageBytes(items[i].InstallDir)
+		}
+		items[i].CanUninstall = (items[i].Installed || items[i].DiskBytes > 0) && !items[i].Downloading
+		items[i].CanUpdate = items[i].Installed && items[i].CanDownload && !items[i].Downloading
+		items[i].RuntimeState = getManagedModelRuntimeState(items[i])
 	}
 	return items
+}
+
+func dirDiskUsageBytes(dir string) int64 {
+	if strings.TrimSpace(dir) == "" {
+		return 0
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return 0
+	}
+	if !info.IsDir() {
+		return info.Size()
+	}
+	var total int64
+	_ = filepath.WalkDir(dir, func(_ string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		if fi, err := d.Info(); err == nil {
+			total += fi.Size()
+		}
+		return nil
+	})
+	return total
+}
+
+func estimatedManagedModelBytes(key string) int64 {
+	switch key {
+	case "tts:supertonic":
+		return 265 << 20
+	case "embedding:" + jevModelID:
+		return 440 << 20
+	case onnxRerankerModelKey:
+		return 280 << 20
+	case "stt:" + defaultSTTModelID:
+		return 210 << 20
+	case "stt:" + mlxSTTModelID:
+		return 1600 << 20
+	case "stt:" + qwenSTTModelID:
+		return 910 << 20
+	case "stt:" + cohereSTTModelIDNano:
+		return 915 << 20
+	case "stt:" + cohereSTTModelIDFull:
+		return 4300 << 20
+	case "stt:" + kwsModelIDKo:
+		return 15 << 20
+	case "stt:" + kwsModelIDEn:
+		return 15 << 20
+	case "stt:" + kwsModelIDZhEn:
+		return 17 << 20
+	default:
+		return 0
+	}
 }
 
 func (a *App) GetModelsRootDir() string {

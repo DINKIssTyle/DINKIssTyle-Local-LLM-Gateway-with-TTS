@@ -314,6 +314,28 @@ func (a *App) getManagedModelDownloadPlan(key string) (ManagedModelStatus, []Dow
 		}
 		return getSTTModelStatusFor(qwenSTTModelID), specs, installQwenSTTDependencies, nil
 
+	case "stt:" + cohereSTTModelIDNano, "stt:" + cohereSTTModelIDFull:
+		modelID := strings.TrimPrefix(key, "stt:")
+		_, modelURL, revision, _ := cohereSTTModelMeta(modelID)
+		dir := getWritableSTTAssetsDir(modelID)
+		specs := []DownloadFileSpec{}
+		for _, name := range cohereSTTFiles() {
+			url := modelURL + "/resolve/" + revision + "/" + name
+			if name == "silero_vad.onnx" {
+				url = "https://raw.githubusercontent.com/snakers4/silero-vad/066409f3d9db45a30d21dfcbf9147826ffdd7052/src/silero_vad/data/silero_vad.onnx"
+			}
+			specs = append(specs, DownloadFileSpec{URL: url, DestPath: filepath.Join(dir, filepath.FromSlash(name)), Label: name})
+		}
+		return getSTTModelStatusFor(modelID), specs, func() error {
+			if err := installCohereSTTDependencies(); err != nil {
+				return err
+			}
+			if a.ctx != nil {
+				wruntime.EventsEmit(a.ctx, "assets-ready")
+			}
+			return nil
+		}, nil
+
 	case "stt:" + kwsModelIDEn:
 		dir := getWritableSTTAssetsDir(kwsModelIDEn)
 		archivePath := filepath.Join(dir, "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2")

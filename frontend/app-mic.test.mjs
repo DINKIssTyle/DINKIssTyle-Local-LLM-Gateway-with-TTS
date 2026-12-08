@@ -39,7 +39,14 @@ function setup(settings = {}) {
         } } },
         async fetch(url, options) {
             requests.push({ url, options });
-            return { ok: true, json: async () => url.includes('/status') ? { status: 'ready', ...(url.includes('qwen3-asr') ? { modelId: 'qwen3-asr-0.6b-mlx' } : {}) } : { text: '안녕하세요' } };
+            const statusModelId = url.includes('qwen3-asr')
+                ? { modelId: 'qwen3-asr-0.6b-mlx' }
+                : url.includes('cohere-transcribe-2.0-nano')
+                    ? { modelId: 'cohere-transcribe-2.0-nano' }
+                    : url.includes('cohere-transcribe-2.0')
+                        ? { modelId: 'cohere-transcribe-2.0' }
+                        : {};
+            return { ok: true, json: async () => url.includes('/status') ? { status: 'ready', ...statusModelId } : { text: '안녕하세요' } };
         },
         alert: text => alerts.push(text),
         setTimeout(fn) { timers.set(++timerID, fn); return timerID; },
@@ -242,6 +249,35 @@ for (const [name,status,errorKey] of [
     assert.match(h.alerts[0],new RegExp(errorKey));
     assert.equal(h.recognitions.length,0);
 });
+
+for (const engine of ['cohere-transcribe-2.0-nano', 'cohere-transcribe-2.0']) {
+    test(`${engine} uses its own status endpoint and passes transcriptMode`, async () => {
+        for (const mode of ['clean', 'verbatim']) {
+            const h = setup({ sttMethod: engine, sttTranscriptMode: mode });
+            h.controller.start(); await flush();
+            assert.equal(h.requests[0].url, `/api/stt/status?engine=${engine}`);
+            const process = h.contexts[0].processor.onaudioprocess;
+            const frame = value => ({ inputBuffer: { getChannelData: () => new Float32Array(4096).fill(value) } });
+            process(frame(0.1)); for (let i = 0; i < 4; i++) process(frame(0));
+            await flush();
+            const payload = JSON.parse(h.requests.find(r => r.url.endsWith('/transcribe')).options.body);
+            assert.equal(payload.engine, engine);
+            assert.equal(payload.transcriptMode, mode);
+            assert.equal(payload.language, 'ko');
+            assert.equal(h.sent[0].text, '안녕하세요');
+        }
+    });
+
+    test(`${engine} missing assets stops without opening microphone`, async () => {
+        const h = setup({ sttMethod: engine });
+        h.window.fetch = async () => ({ ok: true, json: async () => ({ status: 'missing', modelId: engine }) });
+        h.controller.start(); await flush();
+        assert.equal(h.state.input.isSTTActive, false);
+        assert.equal(h.tracks.length, 0);
+        assert.equal(h.contexts[0].state, 'closed');
+        assert.match(h.alerts[0], /sttModelMissing/);
+    });
+}
 
 test('continuous STT shows speaking placeholder during TTS playback and live interim text while listening', async () => {
     const intervals = [];

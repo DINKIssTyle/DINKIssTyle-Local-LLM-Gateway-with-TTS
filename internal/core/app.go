@@ -402,7 +402,7 @@ func (a *App) loadConfig() {
 	}
 	a.llmApiToken = cfg.LLMApiToken
 	a.llmConnections = cfg.LLMConnections
-	a.enableTTS = cfg.EnableTTS
+	a.enableTTS = true
 	if cfg.EnableTools != nil {
 		a.enableTools = *cfg.EnableTools
 	}

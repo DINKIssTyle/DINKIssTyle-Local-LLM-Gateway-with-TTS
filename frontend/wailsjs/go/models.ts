@@ -9,6 +9,10 @@ export namespace core {
 	    executablePath: string;
 	    installDir: string;
 	    message: string;
+	    diskBytes?: number;
+	    estimatedBytes?: number;
+	    runtimeState?: string;
+	    canUninstall: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new BrowserAssetStatus(source);
@@ -24,6 +28,10 @@ export namespace core {
 	        this.executablePath = source["executablePath"];
 	        this.installDir = source["installDir"];
 	        this.message = source["message"];
+	        this.diskBytes = source["diskBytes"];
+	        this.estimatedBytes = source["estimatedBytes"];
+	        this.runtimeState = source["runtimeState"];
+	        this.canUninstall = source["canUninstall"];
 	    }
 	}
 	export class DebugTraceEntry {
@@ -186,10 +194,15 @@ export namespace core {
 	    installed: boolean;
 	    active: boolean;
 	    status: string;
+	    runtimeState?: string;
 	    message: string;
 	    installDir: string;
 	    downloadUrl?: string;
+	    diskBytes?: number;
+	    estimatedBytes?: number;
 	    canDownload: boolean;
+	    canUninstall: boolean;
+	    canUpdate: boolean;
 	    downloading: boolean;
 	    currentFile?: string;
 	    progressPct?: number;
@@ -210,10 +223,15 @@ export namespace core {
 	        this.installed = source["installed"];
 	        this.active = source["active"];
 	        this.status = source["status"];
+	        this.runtimeState = source["runtimeState"];
 	        this.message = source["message"];
 	        this.installDir = source["installDir"];
 	        this.downloadUrl = source["downloadUrl"];
+	        this.diskBytes = source["diskBytes"];
+	        this.estimatedBytes = source["estimatedBytes"];
 	        this.canDownload = source["canDownload"];
+	        this.canUninstall = source["canUninstall"];
+	        this.canUpdate = source["canUpdate"];
 	        this.downloading = source["downloading"];
 	        this.currentFile = source["currentFile"];
 	        this.progressPct = source["progressPct"];

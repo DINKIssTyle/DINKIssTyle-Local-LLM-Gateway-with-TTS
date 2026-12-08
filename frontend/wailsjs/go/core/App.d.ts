@@ -225,6 +225,10 @@ export function StopServer():Promise<void>;
 
 export function TestEvenWebGatewayConnection(arg1:string,arg2:string):Promise<evenwebgateway.HealthStatus>;
 
+export function UninstallBrowserAsset():Promise<void>;
+
+export function UninstallManagedModel(arg1:string):Promise<void>;
+
 export function UnloadModel(arg1:string):Promise<void>;
 
 export function UnloadModelWithConfig(arg1:string,arg2:string,arg3:string,arg4:string):Promise<void>;

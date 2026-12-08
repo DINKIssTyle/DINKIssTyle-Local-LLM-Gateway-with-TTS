@@ -42,6 +42,9 @@ func getRequiredSTTFiles(modelID string) []string {
 	if modelID == qwenSTTModelID {
 		return qwenSTTFiles()
 	}
+	if isCohereSTTModelID(modelID) {
+		return cohereSTTFiles()
+	}
 	if modelID == mlxSTTModelID {
 		return []string{"config.json", "weights.safetensors", "silero_vad.onnx"}
 	}
@@ -96,6 +99,12 @@ func getSTTModelStatusFor(modelID string) ManagedModelStatus {
 		downloadURL = qwenSTTModelURL
 		provider = "mlx"
 		python = qwenSTTPythonPath()
+	} else if name, url, _, ok := cohereSTTModelMeta(modelID); ok {
+		marker = "installed"
+		displayName = name
+		downloadURL = url
+		provider = "local"
+		python = cohereSTTPythonPath()
 	}
 	installDir := getWritableSTTAssetsDir(modelID)
 	installed := isSTTModelInstalled(modelID)
@@ -107,6 +116,8 @@ func getSTTModelStatusFor(modelID string) ManagedModelStatus {
 	runtimeDir := sttRuntimeDir()
 	if modelID == qwenSTTModelID {
 		runtimeDir = qwenSTTRuntimeDir()
+	} else if isCohereSTTModelID(modelID) {
+		runtimeDir = cohereSTTRuntimeDir()
 	}
 
 	if supported && installed && fileExists(python) && fileExists(filepath.Join(runtimeDir, marker)) {
@@ -146,6 +157,10 @@ func handleSTTStatus(app *App) http.HandlerFunc {
 		case "", "whisper":
 		case "qwen3-asr":
 			status = getSTTModelStatusFor(qwenSTTModelID)
+		case cohereSTTModelIDNano:
+			status = getSTTModelStatusFor(cohereSTTModelIDNano)
+		case cohereSTTModelIDFull:
+			status = getSTTModelStatusFor(cohereSTTModelIDFull)
 		case "kws", "kws-en":
 			status = getKWSModelStatusFor(kwsModelIDEn)
 		case "kws-ko":
@@ -176,9 +191,10 @@ type STTTranscribeRequest struct {
 	SegmentID    string `json:"segmentId"`
 	StartedAt    string `json:"startedAt"`
 	EndedAt      string `json:"endedAt"`
-	TriggerWord  string `json:"triggerWord"`
-	SpeechFilter string `json:"speechFilter"`
-	Revision     int    `json:"revision"`
+	TriggerWord    string `json:"triggerWord"`
+	SpeechFilter   string `json:"speechFilter"`
+	TranscriptMode string `json:"transcriptMode,omitempty"`
+	Revision       int    `json:"revision"`
 }
 
 type STTTranscribeResponse struct {
@@ -294,9 +310,15 @@ func handleSTTAudio(app *App, preview bool) http.HandlerFunc {
 			}
 		}
 
-		if len(metadata.SessionID) > 100 || len(metadata.SegmentID) > 100 || len(metadata.Engine) > 32 || len(lang) > 16 {
+		if len(metadata.SessionID) > 100 || len(metadata.SegmentID) > 100 || len(metadata.Engine) > 32 || len(lang) > 16 || len(metadata.TranscriptMode) > 16 {
 			http.Error(w, "Invalid upload metadata", 400)
 			return
+		}
+		if metadata.TranscriptMode != "" {
+			if _, modeErr := normalizeCohereTranscriptMode(metadata.TranscriptMode); modeErr != nil {
+				http.Error(w, modeErr.Error(), http.StatusBadRequest)
+				return
+			}
 		}
 		uploadedBytes := len(audioBytes)
 		if format == "adpcm" {
@@ -374,7 +396,7 @@ func handleSTTAudio(app *App, preview bool) http.HandlerFunc {
 		if engine == "" {
 			engine = "whisper"
 		}
-		if engine != "whisper" && engine != "qwen3-asr" && engine != "apple" && !chromeSTTEngine(engine) {
+		if engine != "whisper" && engine != "qwen3-asr" && !isCohereSTTModelID(engine) && engine != "apple" && !chromeSTTEngine(engine) {
 			http.Error(w, "unknown STT engine", 400)
 			return
 		}
@@ -382,11 +404,13 @@ func handleSTTAudio(app *App, preview bool) http.HandlerFunc {
 		inferenceStarted := time.Now()
 		var inference sttWorkerReply
 		warning := ""
-		if chromeSTTEngine(engine) || engine == "apple" || engine == "qwen3-asr" {
+		if chromeSTTEngine(engine) || engine == "apple" || engine == "qwen3-asr" || isCohereSTTModelID(engine) {
 			metadata.Language = lang
 			metadata.Format = format
 			if engine == "qwen3-asr" {
 				inference, err = runQwenSTTInference(audioBytes, format, lang, metadata.SpeechFilter, preview || metadata.Realtime)
+			} else if isCohereSTTModelID(engine) {
+				inference, err = runCohereSTTInference(engine, audioBytes, format, lang, metadata.SpeechFilter, metadata.TranscriptMode, preview || metadata.Realtime)
 			} else if engine == "apple" {
 				inference, err = runAppleSpeech(r.Context(), metadata, audioBytes, preview, r.Header.Get("X-User-ID"))
 			} else {
