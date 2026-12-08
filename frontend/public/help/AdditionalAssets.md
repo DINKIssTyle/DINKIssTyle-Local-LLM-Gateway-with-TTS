@@ -7,7 +7,7 @@
 
 **자산 관리자**에서는 다음 작업을 할 수 있습니다.
 
-- 로컬 모델(Embedding, Reranker, TTS, STT, KWS)과 전용 Chromium의 설치 상태, 디스크 용량, 실시간 메모리 로드 상태(`사용 중` / `로드됨` / `언로드됨`)를 표로 한눈에 확인합니다.
+- 로컬 모델(Embedding, Reranker, TTS, STT, KWS)과 전용 Chromium의 설치 상태, 디스크 용량, 실시간 메모리 로드 상태(`사용 중` / `로드됨` / `미로드`)를 표로 한눈에 확인합니다.
 - 필요한 모델을 설치하거나, 이미 설치된 모델을 재설치·업데이트·제거합니다.
 - TTS와 벡터 DB(임베딩·리랭커)는 별도 스위치 없이 에셋이 설치되어 있으면 자동으로 활성화되고, 제거하면 런타임이 자동 해제됩니다.
 - 다운로드 진행률과 현재 처리 중인 파일을 확인합니다.
@@ -91,7 +91,7 @@ Additional assets extend the base chat server with local speech synthesis, seman
 
 The **Asset Manager** lets you:
 
-- Inspect local models (Embedding, Reranker, TTS, STT, KWS) and dedicated Chromium in a single table with disk size and live runtime status (`In Use` / `Loaded` / `Unloaded`).
+- Inspect local models (Embedding, Reranker, TTS, STT, KWS) and dedicated Chromium in a single table with disk size and live runtime status (`In Use` / `Loaded` / `Not loaded`).
 - Install, reinstall/update, or uninstall individual assets.
 - Local TTS and vector-database (embedding/reranker) features activate automatically when their assets are installed and unload automatically when uninstalled.
 - Follow download progress and the file currently being processed.
