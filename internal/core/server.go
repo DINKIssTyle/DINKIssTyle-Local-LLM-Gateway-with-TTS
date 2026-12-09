@@ -2712,8 +2712,8 @@ func ensureSelfSignedCert(appDataDir string, certDomain string) (string, string,
 
 // callLLMInternal makes a background request to the LLM for summary/validation
 func callLLMInternal(ctx context.Context, prompt string, opts savedTurnTitleOptions) string {
-	if globalApp == nil || globalApp.llmEndpoint == "" {
-		AddDebugTrace("saved-turn-title", "llm.skipped", "Skipped title generation request because LLM endpoint is empty", nil)
+	if globalApp == nil || (strings.TrimSpace(globalApp.llmEndpoint) == "" && len(globalApp.GetLLMConnections()) == 0) {
+		AddDebugTrace("saved-turn-title", "llm.skipped", "Skipped title generation request because no LLM endpoints are configured", nil)
 		return ""
 	}
 
@@ -2753,6 +2753,14 @@ func callLLMInternal(ctx context.Context, prompt string, opts savedTurnTitleOpti
 		titleToken = connection.APIKey
 		llmMode = connection.Mode
 		modelID = rawModel
+	} else if strings.TrimSpace(endpoint) == "" {
+		if connection, ok := globalApp.resolveFallbackConnection(opts.UserID, llmMode, globalApp.authMgr); ok {
+			endpoint = connection.Endpoint
+			titleToken = connection.APIKey
+			llmMode = connection.Mode
+		} else {
+			return ""
+		}
 	}
 	systemPrompt := "You are a master at writing concise saved-chat titles. Return only valid JSON in the form {\"title\":\"...\"}. No markdown fences. No explanations."
 	var (
@@ -5194,7 +5202,7 @@ func handleModels(w http.ResponseWriter, r *http.Request, app *App, authMgr *Aut
 		return
 	}
 
-	if len(app.GetLLMConnections()) > 0 {
+	if len(app.GetLLMConnections()) > 0 || strings.TrimSpace(app.llmEndpoint) == "" {
 		mergedModelCatalog(w, r, app, authMgr)
 		return
 	}
@@ -5617,6 +5625,18 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		}
 		routedBody["model"] = rawModel
 		body, _ = json.Marshal(routedBody)
+	} else if strings.TrimSpace(endpointRaw) == "" {
+		if connection, ok := app.resolveFallbackConnection(userID, llmMode, authMgr); ok {
+			endpointRaw = connection.Endpoint
+			tokenRaw = connection.APIKey
+			if !aliasApplied {
+				llmMode = connection.Mode
+				contextStrategy = normalizeContextStrategyForMode(llmMode, contextStrategy)
+			}
+		} else {
+			http.Error(w, "등록된 LLM 엔드포인트가 없습니다. 게이트웨이 서버 설정에서 엔드포인트를 추가하세요.", http.StatusServiceUnavailable)
+			return
+		}
 	}
 	hintLookupEnabled := enableTools
 	if glassesHint && hintPhase == "answer" && (hintResearch.Source == "internal" || hintResearch.RequireGrounding) {

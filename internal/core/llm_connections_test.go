@@ -331,3 +331,60 @@ func TestNativeContextTaskContractIsCompactAndQuoteBased(t *testing.T) {
 		t.Fatalf("unexpected contextual contract: %s", system)
 	}
 }
+
+func TestMigrateLegacyLLMEndpointAndUnifiedCatalog(t *testing.T) {
+	cfg := AppConfig{
+		LLMEndpoint: "http://127.0.0.1:8000/",
+		LLMMode:     "stateful",
+		LLMApiToken: "legacy-secret",
+		LLMConnections: []LLMConnection{
+			{ID: "second", Name: "2nd", Endpoint: "http://192.168.1.12:8001", Mode: "stateful"},
+		},
+	}
+	if !migrateLegacyLLMEndpoint(&cfg) {
+		t.Fatal("expected legacy endpoint to be migrated")
+	}
+	if cfg.LLMEndpoint != "" || cfg.LLMApiToken != "" {
+		t.Fatalf("expected legacy fields cleared, got endpoint=%q token=%q", cfg.LLMEndpoint, cfg.LLMApiToken)
+	}
+	if len(cfg.LLMConnections) != 2 || cfg.LLMConnections[0].ID != "llm_default" || cfg.LLMConnections[0].APIKey != "legacy-secret" {
+		t.Fatalf("unexpected migrated connections: %+v", cfg.LLMConnections)
+	}
+
+	// Zero endpoints should return empty catalog (no phantom primary endpoint).
+	emptyApp := &App{}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/models", nil)
+	mergedModelCatalog(rec, req, emptyApp, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("empty catalog status=%d", rec.Code)
+	}
+	var body struct {
+		Data        []any `json:"data"`
+		Connections []any `json:"connections"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode empty catalog: %v", err)
+	}
+	if len(body.Data) != 0 || len(body.Connections) != 0 {
+		t.Fatalf("expected empty catalog, got data=%d connections=%d", len(body.Data), len(body.Connections))
+	}
+
+	// CheckHealth with 0 endpoints reports unconfigured; with 1 live endpoint reports 1/1 Connected.
+	h0 := emptyApp.CheckHealth()
+	if h0.LLMStatus != "error" {
+		t.Fatalf("expected error status for 0 endpoints, got %+v", h0)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"test-model"}]}`))
+	}))
+	defer srv.Close()
+	liveApp := &App{
+		llmConnections: []LLMConnection{{ID: "c1", Name: "Local", Endpoint: srv.URL, Mode: "standard"}},
+	}
+	h1 := liveApp.CheckHealth()
+	if h1.LLMStatus != "ok" || !strings.Contains(h1.LLMMessage, "1/1") {
+		t.Fatalf("expected 1/1 Connected health, got %+v", h1)
+	}
+}

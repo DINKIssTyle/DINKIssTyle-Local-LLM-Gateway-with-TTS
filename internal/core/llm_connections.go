@@ -67,9 +67,11 @@ func (a *App) GetLLMConnections() []LLMConnection {
 	}
 	return result
 }
+const maxLLMConnections = 12
+
 func (a *App) SetLLMConnections(updates []LLMConnectionUpdate) error {
-	if len(updates) > 8 {
-		return fmt.Errorf("추가 LLM 연결은 최대 8개입니다")
+	if len(updates) > maxLLMConnections {
+		return fmt.Errorf("LLM 엔드포인트 연결은 최대 %d개입니다", maxLLMConnections)
 	}
 	a.serverMux.Lock()
 	old := make(map[string]string)
@@ -108,9 +110,37 @@ func (a *App) SetLLMConnections(updates []LLMConnectionUpdate) error {
 	}
 	a.serverMux.Lock()
 	a.llmConnections = next
+	a.llmEndpoint = ""
+	a.llmApiToken = ""
 	defer a.serverMux.Unlock()
 	a.saveConfig()
+	a.modelCacheMux.Lock()
+	a.modelCache = nil
+	a.modelCacheTime = time.Time{}
+	a.modelCacheMux.Unlock()
 	return nil
+}
+
+func (a *App) resolveFallbackConnection(userID, preferredMode string, am *AuthManager) (LLMConnection, bool) {
+	conns := a.GetLLMConnections()
+	if len(conns) == 0 {
+		return LLMConnection{}, false
+	}
+	chosenID := conns[0].ID
+	pref := strings.TrimSpace(preferredMode)
+	if pref != "" {
+		for _, c := range conns {
+			if strings.EqualFold(c.Mode, pref) {
+				chosenID = c.ID
+				break
+			}
+		}
+	}
+	resolved, err := a.resolveLLMConnection(chosenID, userID, am)
+	if err != nil {
+		return LLMConnection{}, false
+	}
+	return resolved, true
 }
 func (a *App) resolveLLMConnection(id, userID string, am *AuthManager) (LLMConnection, error) {
 	a.serverMux.Lock()
@@ -163,7 +193,7 @@ func (a *App) setConnectionKeys(am *AuthManager, userID string, keys map[string]
 	if am == nil {
 		return fmt.Errorf("로그인이 필요합니다")
 	}
-	if len(keys) > 8 {
+	if len(keys) > maxLLMConnections {
 		return fmt.Errorf("연결 수가 너무 많습니다")
 	}
 	valid := map[string]bool{}
@@ -235,13 +265,26 @@ func fetchConnectionCatalog(ctx context.Context, c LLMConnection) ([]map[string]
 	return models, nil
 }
 func mergedModelCatalog(w http.ResponseWriter, r *http.Request, app *App, am *AuthManager) {
-	endpoint, token, mode := resolveModelAPIConfig(r, app, am, r.URL.Query().Get("mode"))
-	connections := []LLMConnection{{Name: "기본 LLM", Endpoint: endpoint, Mode: mode, APIKey: token}}
+	var connections []LLMConnection
+	if strings.TrimSpace(app.llmEndpoint) != "" {
+		endpoint, token, mode := resolveModelAPIConfig(r, app, am, r.URL.Query().Get("mode"))
+		connections = append(connections, LLMConnection{Name: "기본 LLM", Endpoint: endpoint, Mode: mode, APIKey: token})
+	}
 	for _, c := range app.GetLLMConnections() {
 		resolved, err := app.resolveLLMConnection(c.ID, r.Header.Get("X-User-ID"), am)
 		if err == nil {
 			connections = append(connections, resolved)
 		}
+	}
+	if len(connections) == 0 {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Model-Source", "live")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object":      "list",
+			"data":        []any{},
+			"connections": []any{},
+		})
+		return
 	}
 	results := make([][]map[string]any, len(connections))
 	states := make([]map[string]string, len(connections))

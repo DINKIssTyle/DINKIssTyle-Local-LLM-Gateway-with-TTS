@@ -93,3 +93,26 @@ test('Anthropic option hides manage_models and oMLX option is gated to macOS (da
  const winValues=elements(elements(win.editor.ids['#llm-connection-editor'],'select')[0],'option').map(o=>o.value);
  assert.deepEqual(winValues,['standard','stateful','anthropic']);
 });
+
+test('mountSummary renders 12 slot boxes (6x2) with connection names and empty slots', async () => {
+ const { ui, root, document } = setup('ko');
+ let opened = 0;
+ await ui.mountSummary(root, {
+  load: async () => [
+   { id: 'c1', name: 'Default', endpoint: 'http://127.0.0.1:8094', mode: 'stateful' },
+   { id: 'c2', name: 'oMLX', endpoint: 'http://127.0.0.1:8093', mode: 'omlx' }
+  ],
+  onOpen: () => { opened++; }
+ });
+ const slots = elements(root, 'button');
+ assert.equal(slots.length, 12);
+ assert.equal(slots[0].children[0].textContent, 'Default');
+ assert.equal(slots[1].children[0].textContent, 'oMLX');
+ assert.equal(slots[2].children.length, 0);
+ assert.equal(slots[2].title, 'LLM 추가');
+ document.documentElement.lang = 'en';
+ ui.refreshI18n();
+ assert.equal(slots[2].title, 'Add LLM');
+ slots[0].onclick();
+ assert.equal(opened, 1);
+});

@@ -194,6 +194,14 @@ func stripLocalOnlySettings(settings UserSettings) UserSettings {
 
 func normalizePersistedSettings(settings UserSettings) UserSettings {
 	settings = stripLocalOnlySettings(settings)
+	if settings.ApiToken != nil && strings.TrimSpace(*settings.ApiToken) != "" {
+		if settings.LLMAPIKeys == nil {
+			settings.LLMAPIKeys = map[string]string{}
+		}
+		if _, exists := settings.LLMAPIKeys["llm_default"]; !exists {
+			settings.LLMAPIKeys["llm_default"] = sanitizeLLMToken(*settings.ApiToken)
+		}
+	}
 	settings.DisabledTools = expandDisabledToolAliases(settings.DisabledTools)
 	if settings.DisabledTools == nil {
 		settings.DisabledTools = []string{}

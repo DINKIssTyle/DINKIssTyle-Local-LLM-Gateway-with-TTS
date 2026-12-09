@@ -360,10 +360,12 @@ func (a *App) reloadUsersFromCurrentStorage() error {
 }
 
 func (a *App) loadConfig() {
-	// Set defaults
+	// Set defaults (0 LLM endpoints on fresh install)
 	_ = setModelIdleMinutes(defaultModelIdleMinutes)
 	a.port = "8080"
-	a.llmEndpoint = "http://127.0.0.1:1234"
+	a.llmEndpoint = ""
+	a.llmApiToken = ""
+	a.llmConnections = nil
 	a.enableTTS = true
 	a.enableTools = true
 	a.llmMode = "stateful"
@@ -395,9 +397,6 @@ func (a *App) loadConfig() {
 	if cfg.Port != "" {
 		a.port = cfg.Port
 	}
-	if cfg.LLMEndpoint != "" {
-		a.llmEndpoint = cfg.LLMEndpoint
-	}
 	// Default to LM Studio if empty
 	a.llmMode = "stateful"
 	if cfg.LLMMode != "" {
@@ -406,6 +405,8 @@ func (a *App) loadConfig() {
 	if cfg.ModelIdleMinutes != nil {
 		_ = setModelIdleMinutes(*cfg.ModelIdleMinutes)
 	}
+	migratedLegacyLLM := migrateLegacyLLMEndpoint(&cfg)
+	a.llmEndpoint = cfg.LLMEndpoint
 	a.llmApiToken = cfg.LLMApiToken
 	a.llmConnections = cfg.LLMConnections
 	a.enableTTS = true
@@ -425,7 +426,7 @@ func (a *App) loadConfig() {
 	}
 
 	fmt.Printf("[loadConfig] Loaded Config from %s\n", cfgPath)
-	fmt.Printf("   -> Port: %s, Endpoint: %s, Mode: %s\n", a.port, a.llmEndpoint, a.llmMode)
+	fmt.Printf("   -> Port: %s, Connections: %d\n", a.port, len(a.llmConnections))
 
 	// Update global TTS config if loaded values are valid
 	if cfg.TTS.Engine != "" {
@@ -451,6 +452,42 @@ func (a *App) loadConfig() {
 	}
 	embeddingConfig = normalizeEmbeddingConfig(cfg.Embedding)
 	applyEmbeddingRuntimeConfig()
+	if migratedLegacyLLM {
+		a.saveConfig()
+	}
+}
+
+func migrateLegacyLLMEndpoint(cfg *AppConfig) bool {
+	if cfg == nil {
+		return false
+	}
+	legacyEndpoint := strings.TrimSpace(cfg.LLMEndpoint)
+	if legacyEndpoint == "" {
+		return false
+	}
+	normEndpoint := normalizeLLMEndpoint(legacyEndpoint)
+	exists := false
+	for _, c := range cfg.LLMConnections {
+		if c.ID == "llm_default" || normalizeLLMEndpoint(c.Endpoint) == normEndpoint {
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		mode := normalizeLLMMode(cfg.LLMMode)
+		migrated := LLMConnection{
+			ID:           "llm_default",
+			Name:         "Default",
+			Endpoint:     normEndpoint,
+			Mode:         mode,
+			ManageModels: mode != "anthropic",
+			APIKey:       cfg.LLMApiToken,
+		}
+		cfg.LLMConnections = append([]LLMConnection{migrated}, cfg.LLMConnections...)
+	}
+	cfg.LLMEndpoint = ""
+	cfg.LLMApiToken = ""
+	return true
 }
 
 func (a *App) saveConfig() {
@@ -605,12 +642,15 @@ func (a *App) GetServerStatus() map[string]interface{} {
 
 	llmBusy := currentLLMActivityBusy()
 
+	conns := a.GetLLMConnections()
 	return map[string]interface{}{
-		"running":          running,
-		"llmBusy":          llmBusy,
-		"port":             port,
-		"llmEndpoint":      llmEndpoint,
-		"llmMode":          llmMode,
+		"running":            running,
+		"llmBusy":            llmBusy,
+		"port":               port,
+		"llmEndpoint":        llmEndpoint,
+		"llmConnections":     conns,
+		"llmConnectionCount": len(conns),
+		"llmMode":            llmMode,
 		"hasApiToken":      hasAPIToken,
 		"enableTTS":        enableTTS,
 		"enableTools":      enableTools,
@@ -1623,48 +1663,55 @@ func (a *App) CheckHealth() HealthCheckResult {
 		TTSMessage: "Ready",
 	}
 
-	// 1. Check LLM Connectivity
-	client := &http.Client{Timeout: 2 * time.Second}
-	req, err := http.NewRequest("GET", a.llmEndpoint+"/v1/models", nil)
-	if err != nil {
+	// 1. Check LLM Connectivity across all configured endpoints
+	conns := a.GetLLMConnections()
+	if len(conns) == 0 && strings.TrimSpace(a.llmEndpoint) != "" {
+		conns = []LLMConnection{{
+			ID:       "",
+			Name:     "Default",
+			Endpoint: a.llmEndpoint,
+			Mode:     a.llmMode,
+			APIKey:   a.llmApiToken,
+		}}
+	}
+	if len(conns) == 0 {
 		result.LLMStatus = "error"
-		result.LLMMessage = fmt.Sprintf("Request Error: %v", err)
+		result.LLMMessage = "No LLM endpoints configured"
 	} else {
-		// Add API Token if present
-		if a.llmApiToken != "" {
-			req.Header.Set("Authorization", "Bearer "+a.llmApiToken)
-		}
-
-		resp, err := client.Do(req)
-		if err != nil {
-			result.LLMStatus = "error"
-			result.LLMMessage = fmt.Sprintf("Unreachable: %v", err)
-		} else {
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				result.LLMStatus = "error"
-				result.LLMMessage = fmt.Sprintf("Error: HTTP %d", resp.StatusCode)
-			} else {
-				// Try to parse model name
-				var modelResp struct {
-					Data []struct {
-						ID string `json:"id"`
-					} `json:"data"`
-				}
-				if err := json.NewDecoder(resp.Body).Decode(&modelResp); err == nil && len(modelResp.Data) > 0 {
-					// Only report ServerModel if there is exactly one (typical for single-model loaders like LM Studio)
-					// If multiple, we can't guess which one is active/intended without more info.
-					if len(modelResp.Data) == 1 {
-						result.ServerModel = modelResp.Data[0].ID
-					} else {
-						// Multiple models available, don't confuse user by picking first one
-						result.ServerModel = ""
-					}
-					result.LLMMessage = "Connected"
-				} else {
-					result.LLMMessage = "Connected (No models)"
-				}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		okCount := 0
+		failedNames := make([]string, 0)
+		var healthMu sync.Mutex
+		var wg sync.WaitGroup
+		for _, c := range conns {
+			resolved, err := a.resolveLLMConnection(c.ID, "", nil)
+			if err != nil {
+				resolved = c
 			}
+			wg.Add(1)
+			go func(conn LLMConnection) {
+				defer wg.Done()
+				_, err := fetchConnectionCatalog(ctx, conn)
+				healthMu.Lock()
+				defer healthMu.Unlock()
+				if err == nil {
+					okCount++
+				} else {
+					failedNames = append(failedNames, conn.Name)
+				}
+			}(resolved)
+		}
+		wg.Wait()
+		if okCount == len(conns) {
+			result.LLMStatus = "ok"
+			result.LLMMessage = fmt.Sprintf("%d/%d Connected", okCount, len(conns))
+		} else if okCount > 0 {
+			result.LLMStatus = "ok"
+			result.LLMMessage = fmt.Sprintf("%d/%d Connected (Offline: %s)", okCount, len(conns), strings.Join(failedNames, ", "))
+		} else {
+			result.LLMStatus = "error"
+			result.LLMMessage = fmt.Sprintf("0/%d Connected (%s)", len(conns), strings.Join(failedNames, ", "))
 		}
 	}
 
