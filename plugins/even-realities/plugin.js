@@ -728,6 +728,7 @@ import { LocalAgreement } from './local-agreement.mjs';
 
   function isCohereSTTEngine(engine){return engine==='cohere-transcribe-2.0-nano' || engine==='cohere-transcribe-2.0';}
   function localSTTEngine(engine){return engine==='whisper' || engine==='qwen3-asr' || isCohereSTTEngine(engine);}
+  function previewStepBytes(engine){return engine==='cohere-transcribe-2.0-nano'?16000:localSTTEngine(engine)?32000:8000;}
   function normalizeSTTEngine(engine){return ['qwen3-asr','cohere-transcribe-2.0-nano','cohere-transcribe-2.0','chrome-online','apple'].includes(engine)?engine:'whisper';}
   function sttEngineLabel(engine){return ({whisper:'Whisper','qwen3-asr':'Qwen3-ASR','cohere-transcribe-2.0-nano':'Cohere 2.0 Nano','cohere-transcribe-2.0':'Cohere 2.0',apple:'Apple','chrome-online':'Chrome'})[engine] || 'Chrome';}
   function expectedLocalSTTModelId(engine){return engine==='qwen3-asr'?'qwen3-asr-0.6b-mlx':isCohereSTTEngine(engine)?engine:'';}
@@ -2723,7 +2724,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     setVoiceHint(`${continuousCapture ? '연속 감지 중' : '녹음 중'} · ${(recordedBytes/32000).toFixed(1)}초 · 음량 ${Math.round(level*1000)} · 대기 ${pendingClips.length}`);
     if (!continuousCapture) {
       audioBuffer.push(bytes);
-      const previewStep = localSTTEngine(activeSttEngine) ? 32000 : 8000;
+      const previewStep = previewStepBytes(activeSttEngine);
       if(!activeUtterance)activeUtterance={id:newID(),revision:0,lastPreviewBytes:0,agreement:new LocalAgreement()};
       if(recordedBytes-activeUtterance.lastPreviewBytes>=previewStep){
         activeUtterance.lastPreviewBytes=recordedBytes;
@@ -2745,7 +2746,7 @@ import { LocalAgreement } from './local-agreement.mjs';
     }
     if (!segmenter.parts.length) { activeUtterance = null; pendingPreview = null; return; }
     if (!activeUtterance) activeUtterance = {id:newID(),revision:0,lastPreviewBytes:0,agreement:new LocalAgreement()};
-    if (recordedBytes-activeUtterance.lastPreviewBytes < (localSTTEngine(activeSttEngine)?32000:8000)) return;
+    if (recordedBytes-activeUtterance.lastPreviewBytes < previewStepBytes(activeSttEngine)) return;
     const snapshot = segmenter.snapshot();
     if (!snapshot) return;
     activeUtterance.lastPreviewBytes = recordedBytes;
@@ -3407,11 +3408,13 @@ import { LocalAgreement } from './local-agreement.mjs';
         if(!chromeText)els.chatOutput.textContent = answerText;
         renderLiveHUD();
       }
+      const chatTurnId = activeMode === 'chat' ? (options.chatTurnId || '') : '';
+      const chatHeaders = getAuthHeaders({ 'Content-Type': 'application/json' });
       if(options.traceId)voiceLatency.mark(options.traceId,'chat_sent');
       if(options.hint && !hintGate.beginGeneration(options)){hintSkipReason='canceled_before_generation';els.hintStatus.textContent='힌트 요청 전 취소 · 새 발화 대기';return;}
       if(options.hint)auditHint(options,'generation',{reason:'request_sent',text:JSON.stringify({model:payload.model,task:request.task}),topic:enrichmentPlan.topic,kind:enrichmentPlan.kind || options.hintPlan?.kind || 'key',source:enrichmentPlan.source});
       let res = await gatewayFetch(`${config.serverUrl}/api/chat`, {
-        method:'POST',headers:getAuthHeaders({'Content-Type':'application/json'}),body:JSON.stringify(payload), signal: controller.signal
+        method:'POST',headers:chatHeaders,body:JSON.stringify(payload), signal: controller.signal
       });
       if(options.hint && res.status===422){const detail=await res.text();if(detail.includes('hint_task_not_actionable')){hintSkipReason='unresolved_hint_task';return;}throw Error(detail);}
       if(!res.ok && res.status!==401 && res.status!==403 && res.status!==424){
@@ -3422,7 +3425,7 @@ import { LocalAgreement } from './local-agreement.mjs';
           if(loaded){
             aiPhaseTitle=activeMode==='translate'?'번역 및 답변 생성 중':'생각 중';aiPhaseDetail='';renderLiveHUD();
             res=await gatewayFetch(`${config.serverUrl}/api/chat`,{
-              method:'POST',headers:getAuthHeaders({'Content-Type':'application/json'}),body:JSON.stringify(payload),signal:controller.signal
+              method:'POST',headers:chatHeaders,body:JSON.stringify(payload),signal:controller.signal
             });
           }else{
             throw new Error('모델 자동 로딩 실패 · '+(modelLoadErrors.get(modelLoadKey(payload.model)) || detail));
@@ -3456,7 +3459,6 @@ import { LocalAgreement } from './local-agreement.mjs';
 
       let rawAnswer = '';
       let rawReasoning = '';
-      const chatTurnId = activeMode === 'chat' ? (options.chatTurnId || '') : '';
       let chatToolSeq = 0;
       let activeChatToolKey = '';
       function recordChatActivity(key, text, live = false) {
@@ -3599,6 +3601,7 @@ import { LocalAgreement } from './local-agreement.mjs';
         let buffered = '';
         let eventName='';
         let streamComplete=false;
+        let serverTurnId='';
         function consumeLine(line) {
           if(streamComplete)return;
           if(options.chatEpoch && options.chatEpoch!==chatEpoch)return;
@@ -3611,6 +3614,7 @@ import { LocalAgreement } from './local-agreement.mjs';
           if(dataStr==='[DONE]')return;
           if(eventName==='error')throw new Error(dataStr);
           const parsed = JSON.parse(dataStr);
+          if (typeof parsed.turn_id === 'string' && parsed.turn_id.trim()) serverTurnId = parsed.turn_id.trim();
           if (parsed.error) throw new Error(typeof parsed.error === 'string' ? parsed.error : parsed.error.message || JSON.stringify(parsed.error));
           const type=parsed.type || eventName;
           if(type==='error')throw new Error(parsed.message || 'LLM 응답 오류');
@@ -3623,7 +3627,10 @@ import { LocalAgreement } from './local-agreement.mjs';
           }
 
           const statusChanged = applyStreamStatusEvent(type, parsed);
-          if(type==='tool_call.start'){rawAnswer='';}
+          if(type==='tool_call.start'){
+            rawAnswer='';
+            if(chatTurnId)aiChatHistory.setAnswer(chatTurnId,'');
+          }
 
           const final=finalChatText(parsed);
           if(final!==null)rawAnswer=final;
@@ -3646,18 +3653,100 @@ import { LocalAgreement } from './local-agreement.mjs';
           setVisibleAnswer(rawAnswer);
           if(config.connectionMode==='sse' || statusChanged)renderLiveHUD();
         }
-        while (true) {
-          const { done, value } = await abortableWait(reader.read(),controller.signal,()=>{Promise.resolve(reader.cancel?.()).catch(()=>{});});
-          if(value?.length)deadline.touch();
-          buffered += decoder.decode(value, { stream: !done });
-          const lines = buffered.split('\n');
-          buffered = lines.pop();
-          for (const line of lines) consumeLine(line);
-          if(streamComplete){Promise.resolve(reader.cancel?.()).catch(()=>{});break;}
-          if (done) {
-            if (buffered.trim()) consumeLine(buffered);
+        let streamReadError = null;
+        try {
+          while (true) {
+            const { done, value } = await abortableWait(reader.read(),controller.signal,()=>{Promise.resolve(reader.cancel?.()).catch(()=>{});});
+            if(value?.length)deadline.touch();
+            buffered += decoder.decode(value, { stream: !done });
+            const lines = buffered.split('\n');
+            buffered = lines.pop();
+            for (const line of lines) consumeLine(line);
+            if(streamComplete){Promise.resolve(reader.cancel?.()).catch(()=>{});break;}
+            if (done) {
+              if (buffered.trim()) consumeLine(buffered);
+              break;
+            }
+          }
+        } catch (readErr) {
+          if (controller.signal.aborted || !(options.chatSession && !options.hint)) throw readErr;
+          streamReadError = readErr;
+        }
+        if (!streamComplete && options.chatSession && !options.hint && !controller.signal.aborted && (!options.chatEpoch || options.chatEpoch === chatEpoch)) {
+          let pollFailures = 0;
+          const normalizedPrompt = String(prompt || '').trim();
+          while (!controller.signal.aborted && (!options.chatEpoch || options.chatEpoch === chatEpoch)) {
+            let turn = null;
+            try {
+              const sessionRes = await gatewayFetch(`${config.serverUrl}/api/chat-session/current`, {
+                method: 'GET',
+                headers: getAuthHeaders(),
+                signal: controller.signal,
+              });
+              if (!sessionRes.ok) break;
+              const sessionData = await sessionRes.json();
+              const uiRaw = sessionData?.item?.ui_state_json;
+              const uiState = typeof uiRaw === 'string' && uiRaw.trim() ? JSON.parse(uiRaw) : (uiRaw && typeof uiRaw === 'object' ? uiRaw : null);
+              const turns = Array.isArray(uiState?.turns) ? uiState.turns : [];
+              if (serverTurnId) {
+                turn = turns.find(item => String(item?.turn_id || '').trim() === serverTurnId) || null;
+              }
+              if (!turn && normalizedPrompt) {
+                for (let i = turns.length - 1; i >= 0; i -= 1) {
+                  if (String(turns[i]?.user_content || '').trim() === normalizedPrompt) {
+                    turn = turns[i];
+                    break;
+                  }
+                }
+              }
+              pollFailures = 0;
+            } catch {
+              pollFailures += 1;
+              if (!streamReadError || pollFailures >= 3) break;
+              await abortableWait(new Promise(resolve => setTimeout(resolve, 1000)), controller.signal);
+              continue;
+            }
+            if (!turn) break;
+            deadline.touch();
+            const turnStatus = String(turn.status || '').trim().toLowerCase();
+            const serverContent = typeof turn.assistant_content === 'string' ? turn.assistant_content : '';
+            if (turnStatus === 'completed') {
+              if (serverContent) {
+                rawAnswer = serverContent;
+                setVisibleAnswer(rawAnswer);
+                renderLiveHUD();
+              }
+              streamComplete = true;
+              streamReadError = null;
+              break;
+            }
+            if (turnStatus === 'cancelled' || turnStatus === 'interrupted') {
+              if (serverContent) {
+                rawAnswer = serverContent;
+                setVisibleAnswer(rawAnswer);
+                renderLiveHUD();
+                streamReadError = null;
+              }
+              break;
+            }
+            if (turnStatus === 'streaming') {
+              if (turn.tool?.state === 'running') {
+                const toolName = turn.tool.tool_name || turn.tool.summary || '';
+                aiPhaseTitle = toolName ? `${formatChatToolLabel(toolName)} 실행 중` : '도구 실행 중';
+                recordChatActivity('tool', `${formatChatToolLabel(toolName)}...`, true);
+                if (!serverContent && chatTurnId) aiChatHistory.setAnswer(chatTurnId, '');
+              }
+              if (serverContent && serverContent !== rawAnswer) {
+                rawAnswer = serverContent;
+                setVisibleAnswer(rawAnswer);
+              }
+              renderLiveHUD();
+              await abortableWait(new Promise(resolve => setTimeout(resolve, 1000)), controller.signal);
+              continue;
+            }
             break;
           }
+          if (streamReadError) throw streamReadError;
         }
       } else {
         const data = await abortableWait(res.json(),controller.signal);

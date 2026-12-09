@@ -1070,6 +1070,37 @@
         .asset-table tr.asset-row-desc td {
             padding: 0 10px 9px 10px;
             border: none;
+            vertical-align: middle;
+        }
+
+        .asset-os-cell {
+            width: 1%;
+            white-space: nowrap;
+        }
+
+        .asset-os-icons {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            color: var(--text-secondary);
+            opacity: 0.78;
+            line-height: 1;
+        }
+
+        .asset-os-icon {
+            width: 12px;
+            height: 12px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex: 0 0 12px;
+        }
+
+        .asset-os-icon svg {
+            width: 12px;
+            height: 12px;
+            fill: currentColor;
+            display: block;
         }
 
         .asset-type-cell {
@@ -4132,6 +4163,33 @@
             }
         }
 
+        const ASSET_OS_SVGS = {
+            win: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 2.75 7.25 1.9v5.45H1.5V2.75zm6.75-.98L14.5.85v6.5H8.25V1.77zM1.5 8.65h5.75v5.45L1.5 13.25V8.65zm6.75 0h6.25v6.5l-6.25-.92V8.65z"/></svg>',
+            mac: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.6 8.45c-.02-1.82 1.49-2.7 1.56-2.74-.85-1.25-2.18-1.42-2.65-1.44-1.12-.11-2.2.66-2.77.66-.57 0-1.45-.65-2.39-.63-1.23.02-2.37.72-3 1.82-1.29 2.24-.33 5.55.92 7.36.61.89 1.34 1.88 2.3 1.84.93-.04 1.28-.6 2.4-.6 1.12 0 1.44.6 2.41.58 1-.02 1.63-.9 2.24-1.8.71-1.03 1-2.03 1.02-2.08-.02-.01-1.92-.74-1.94-2.97zM9.82 3.1c.51-.62.86-1.48.76-2.34-.74.03-1.64.49-2.17 1.11-.47.55-.89 1.43-.78 2.27.83.06 1.68-.42 2.19-1.04z"/></svg>',
+            linux: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.2c-1.85 0-3 1.35-3 3.2 0 .95.25 1.8.55 2.45-.95 1.1-1.7 2.65-1.8 4.25-.05.8.25 1.45.75 1.85-.45.25-.9.55-.9 1.05 0 .55.7.8 1.65.8.85 0 1.55-.25 2.05-.6.22.05.46.08.7.08s.48-.03.7-.08c.5.35 1.2.6 2.05.6.95 0 1.65-.25 1.65-.8 0-.5-.45-.8-.9-1.05.5-.4.8-1.05.75-1.85-.1-1.6-.85-3.15-1.8-4.25.3-.65.55-1.5.55-2.45 0-1.85-1.15-3.2-3-3.2zm-1.1 2.75a.55.55 0 1 1 0 1.1.55.55 0 0 1 0-1.1zm2.2 0a.55.55 0 1 1 0 1.1.55.55 0 0 1 0-1.1zM8 5.25c.75 0 1.35.38 1.35.72 0 .35-.6.68-1.35.68s-1.35-.33-1.35-.68c0-.34.6-.72 1.35-.72zm0 2.4c1.35 0 2.35 1.65 2.35 3.6 0 1.2-.55 1.95-1.45 2.15-.3.06-.6.1-.9.1s-.6-.04-.9-.1c-.9-.2-1.45-.95-1.45-2.15 0-1.95 1-3.6 2.35-3.6z"/></svg>'
+        };
+
+        function getAssetSupportedOS(key) {
+            if (key === 'stt:whisper-large-v3-turbo-mlx' || key === 'stt:qwen3-asr-0.6b-mlx') return ['mac'];
+            return ['win', 'mac', 'linux'];
+        }
+
+        function renderAssetOSIcons(key) {
+            const ko = currentServerLanguage === 'ko';
+            const labels = {
+                win: 'Windows',
+                mac: (key === 'stt:whisper-large-v3-turbo-mlx' || key === 'stt:qwen3-asr-0.6b-mlx')
+                    ? (ko ? 'macOS (Apple Silicon)' : 'macOS (Apple Silicon)')
+                    : 'macOS',
+                linux: 'Linux'
+            };
+            const list = getAssetSupportedOS(key);
+            const icons = list.map((os) => `
+                <span class="asset-os-icon" title="${escapeHtml(labels[os])}" aria-label="${escapeHtml(labels[os])}">${ASSET_OS_SVGS[os]}</span>
+            `).join('');
+            return `<div class="asset-os-icons">${icons}</div>`;
+        }
+
         function renderBrowserAssetTableRow(status) {
             const ko = currentServerLanguage === 'ko';
             const installed = !!status?.installed;
@@ -4192,7 +4250,8 @@
                         <td class="asset-actions-cell"><div class="asset-actions">${actionButtons}</div></td>
                     </tr>
                     <tr class="asset-row-desc">
-                        <td colspan="5" class="asset-desc">${escapeHtml(desc)}</td>
+                        <td class="asset-os-cell">${renderAssetOSIcons('browser:chromium')}</td>
+                        <td colspan="4" class="asset-desc">${escapeHtml(desc)}</td>
                     </tr>
                 </tbody>
             `;
@@ -4258,7 +4317,8 @@
                         </td>
                     </tr>
                     <tr class="asset-row-desc">
-                        <td colspan="5">
+                        <td class="asset-os-cell">${renderAssetOSIcons(key)}</td>
+                        <td colspan="4">
                             <div class="asset-desc">${escapeHtml(presentation.desc)}</div>
                             <div class="asset-row-progress" id="manager-managed-model-progress-${domKey}" style="${downloading ? '' : 'display:none;'}">
                                 <div class="asset-row-progress-track">

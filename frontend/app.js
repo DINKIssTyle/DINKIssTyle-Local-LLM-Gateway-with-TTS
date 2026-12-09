@@ -128,7 +128,8 @@ let AppState = {
         sttPlaceholderIndex: 0,
         sttSuppressAutoSend: false,
         sttStopFallbackTimer: null,
-        pendingImage: null
+        pendingImage: null,
+        pendingFiles: []
     },
     ui: {
         activeStreamingMessageId: null,
@@ -6233,35 +6234,70 @@ function setupEventListeners() {
         updateInlineComposerActionVisibility();
     });
 
-    // Paste Handle
+    // Paste Handle (images + files + plain text)
     messageInput.addEventListener('paste', (e) => {
-        const items = (e.clipboardData || e.originalEvent.clipboardData).items;
-        let hasImage = false;
-        for (let index in items) {
-            const item = items[index];
-            if (item.kind === 'file' && item.type.startsWith('image/')) {
-                hasImage = true;
-                const blob = item.getAsFile();
-                const reader = new FileReader();
-                reader.onload = function (event) {
-                    AppState.input.pendingImage = event.target.result; // Base64 string
-                    imagePreviewVal.src = AppState.input.pendingImage;
-                    previewContainer.style.display = 'block';
-                    updateInlineComposerActionVisibility();
-                };
-                reader.readAsDataURL(blob);
+        const clipboard = e.clipboardData || e.originalEvent?.clipboardData;
+        if (!clipboard) return;
+        const pastedFiles = [];
+        if (clipboard.files && clipboard.files.length > 0) {
+            for (const f of clipboard.files) pastedFiles.push(f);
+        } else if (clipboard.items) {
+            for (const item of clipboard.items) {
+                if (item.kind === 'file') {
+                    const f = item.getAsFile();
+                    if (f) pastedFiles.push(f);
+                }
             }
         }
-        // If an image was found, prevent default to avoid pasting source URLs or other metadata
-        if (hasImage) {
+        if (pastedFiles.length > 0) {
             e.preventDefault();
+            attachFiles(pastedFiles);
             return;
         }
 
-        const plainText = (e.clipboardData || e.originalEvent.clipboardData).getData('text/plain');
+        const plainText = clipboard.getData('text/plain');
         if (typeof plainText === 'string') {
             e.preventDefault();
             insertPlainTextAtCursor(plainText);
+        }
+    });
+
+    // Drag-and-drop file upload across the chat window
+    let fileDragDepth = 0;
+    const dropOverlay = document.getElementById('file-drop-overlay');
+    const hasDraggedFiles = (e) => {
+        const types = e.dataTransfer?.types;
+        if (!types) return false;
+        return Array.from(types).includes('Files');
+    };
+    const setDropOverlayVisible = (visible) => {
+        if (!dropOverlay) return;
+        dropOverlay.hidden = !visible;
+        dropOverlay.setAttribute('aria-hidden', visible ? 'false' : 'true');
+    };
+    document.addEventListener('dragenter', (e) => {
+        if (!hasDraggedFiles(e)) return;
+        e.preventDefault();
+        fileDragDepth += 1;
+        setDropOverlayVisible(true);
+    });
+    document.addEventListener('dragover', (e) => {
+        if (!hasDraggedFiles(e)) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    });
+    document.addEventListener('dragleave', (e) => {
+        if (fileDragDepth <= 0) return;
+        fileDragDepth = Math.max(0, fileDragDepth - 1);
+        if (fileDragDepth === 0) setDropOverlayVisible(false);
+    });
+    document.addEventListener('drop', (e) => {
+        if (!hasDraggedFiles(e)) return;
+        e.preventDefault();
+        fileDragDepth = 0;
+        setDropOverlayVisible(false);
+        if (e.dataTransfer?.files?.length) {
+            attachFiles(e.dataTransfer.files);
         }
     });
 
@@ -6299,16 +6335,189 @@ function autoResizeInput() {
     updateComposerLayoutMetrics();
 }
 
+const MAX_ATTACHED_FILES = 5;
+const MAX_CLIENT_TEXT_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_EXTRACT_FILE_BYTES = 20 * 1024 * 1024;
+const TEXT_FILE_EXTENSIONS = new Set([
+    'txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'jsonl', 'yaml', 'yml', 'toml',
+    'xml', 'html', 'htm', 'css', 'scss', 'less', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx',
+    'py', 'go', 'rs', 'java', 'kt', 'kts', 'swift', 'c', 'h', 'cpp', 'cc', 'hpp', 'cs',
+    'rb', 'php', 'sh', 'bash', 'zsh', 'fish', 'ps1', 'bat', 'cmd', 'sql', 'graphql',
+    'log', 'ini', 'conf', 'cfg', 'env', 'properties', 'dockerfile', 'makefile', 'gitignore',
+    'vue', 'svelte', 'astro', 'r', 'lua', 'pl', 'dart', 'scala', 'ex', 'exs', 'clj', 'zig'
+]);
+
+function formatAttachmentSize(bytes) {
+    const n = Number(bytes || 0);
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    if (n >= 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+    return `${n} B`;
+}
+
+function getFileExtension(name) {
+    const base = String(name || '').trim().toLowerCase();
+    const dot = base.lastIndexOf('.');
+    return dot >= 0 ? base.slice(dot + 1) : base;
+}
+
+function isSupportedTextFile(file) {
+    if (!file) return false;
+    if (file.type && (file.type.startsWith('text/') || file.type === 'application/json' || file.type === 'application/xml' || file.type === 'application/javascript')) {
+        return true;
+    }
+    return TEXT_FILE_EXTENSIONS.has(getFileExtension(file.name));
+}
+
+function renderPendingAttachments() {
+    const imageCard = document.getElementById('image-preview-card');
+    const filesList = document.getElementById('file-attachments-list');
+    const hasImage = !!AppState.input.pendingImage;
+    const files = AppState.input.pendingFiles || [];
+
+    if (imageCard) {
+        imageCard.style.display = hasImage ? 'inline-block' : 'none';
+    }
+    if (filesList) {
+        filesList.innerHTML = files.map((item) => {
+            const sub = item.loading
+                ? t('attach.extracting')
+                : [formatAttachmentSize(item.size), item.pages ? `${item.pages}p` : '', item.truncated ? 'truncated' : ''].filter(Boolean).join(' · ');
+            return `
+                <div class="file-attachment-chip${item.loading ? ' loading' : ''}" data-file-id="${escapeAttr(item.id)}">
+                    <span class="material-icons-round">${item.loading ? 'hourglass_top' : 'description'}</span>
+                    <div class="file-attachment-chip__meta">
+                        <span class="file-attachment-chip__name" title="${escapeAttr(item.name)}">${escapeHtml(item.name)}</span>
+                        <span class="file-attachment-chip__sub">${escapeHtml(sub)}</span>
+                    </div>
+                    <button type="button" class="file-attachment-chip__remove" onclick="removeAttachedFile('${escapeAttr(item.id)}')" aria-label="Remove">
+                        <span class="material-icons-round">close</span>
+                    </button>
+                </div>
+            `;
+        }).join('');
+    }
+    if (previewContainer) {
+        previewContainer.style.display = (hasImage || files.length > 0) ? 'flex' : 'none';
+    }
+    updateInlineComposerActionVisibility();
+    updateComposerLayoutMetrics();
+}
+
+async function attachFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+
+    for (const file of files) {
+        if (!file) continue;
+        if (file.type && file.type.startsWith('image/')) {
+            const reader = new FileReader();
+            reader.onload = function (e) {
+                AppState.input.pendingImage = e.target.result;
+                if (imagePreviewVal) imagePreviewVal.src = AppState.input.pendingImage;
+                renderPendingAttachments();
+            };
+            reader.readAsDataURL(file);
+            continue;
+        }
+
+        if (AppState.input.pendingFiles.length >= MAX_ATTACHED_FILES) {
+            alert(t('attach.maxFiles'));
+            break;
+        }
+
+        const ext = getFileExtension(file.name);
+        if (ext === 'pdf' || ext === 'docx') {
+            if (file.size > MAX_EXTRACT_FILE_BYTES) {
+                alert(`${file.name}: ${t('attach.extractFailed')} (max 20MB)`);
+                continue;
+            }
+            const id = `file-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+            const entry = { id, name: file.name, size: file.size, kind: ext, text: '', pages: 0, truncated: false, loading: true };
+            AppState.input.pendingFiles.push(entry);
+            renderPendingAttachments();
+            try {
+                const formData = new FormData();
+                formData.append('file', file, file.name);
+                const resp = await fetch('/api/files/extract', { method: 'POST', credentials: 'same-origin', body: formData });
+                if (!resp.ok) throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+                const extracted = await resp.json();
+                entry.text = String(extracted.text || '');
+                entry.pages = Number(extracted.pages || 0);
+                entry.truncated = !!extracted.truncated;
+                entry.loading = false;
+                if (!entry.text) {
+                    AppState.input.pendingFiles = AppState.input.pendingFiles.filter((f) => f.id !== id);
+                    alert(`${file.name}: ${t('attach.extractFailed')} (empty text)`);
+                }
+            } catch (err) {
+                AppState.input.pendingFiles = AppState.input.pendingFiles.filter((f) => f.id !== id);
+                alert(`${file.name}: ${t('attach.extractFailed')} (${err?.message || err})`);
+            }
+            renderPendingAttachments();
+            continue;
+        }
+
+        if (isSupportedTextFile(file)) {
+            if (file.size > MAX_CLIENT_TEXT_FILE_BYTES) {
+                alert(`${file.name}: ${t('attach.extractFailed')} (max 5MB)`);
+                continue;
+            }
+            const id = `file-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+            try {
+                let text = await file.text();
+                let truncated = false;
+                if (text.length > 120000) {
+                    text = text.slice(0, 120000);
+                    truncated = true;
+                }
+                AppState.input.pendingFiles.push({
+                    id,
+                    name: file.name,
+                    size: file.size,
+                    kind: 'text',
+                    text,
+                    pages: 0,
+                    truncated,
+                    loading: false
+                });
+                renderPendingAttachments();
+            } catch (err) {
+                alert(`${file.name}: ${t('attach.extractFailed')} (${err?.message || err})`);
+            }
+            continue;
+        }
+
+        alert(`${file.name}: ${t('attach.unsupported')}`);
+    }
+}
+
+function removeAttachedFile(id) {
+    AppState.input.pendingFiles = AppState.input.pendingFiles.filter((f) => f.id !== id);
+    renderPendingAttachments();
+}
+
+function clearAttachedFiles() {
+    AppState.input.pendingFiles = [];
+    renderPendingAttachments();
+}
+
+function buildPromptWithFileAttachments(text, files) {
+    const readyFiles = (files || []).filter((f) => !f.loading && f.text);
+    if (readyFiles.length === 0) return text;
+    const blocks = readyFiles.map((f) => {
+        const ext = getFileExtension(f.name);
+        const fenceLang = (f.kind === 'text' && TEXT_FILE_EXTENSIONS.has(ext)) ? ext : '';
+        const meta = [formatAttachmentSize(f.size), f.pages ? `${f.pages} pages` : '', f.truncated ? 'truncated' : ''].filter(Boolean).join(', ');
+        return `[Attached File: ${f.name} (${meta})]\n\`\`\`${fenceLang}\n${f.text}\n\`\`\``;
+    });
+    const prefix = blocks.join('\n\n');
+    return text ? `${prefix}\n\n${text}` : prefix;
+}
+
 function handleImageUpload(input) {
-    if (input.files && input.files[0]) {
-        const reader = new FileReader();
-        reader.onload = function (e) {
-            AppState.input.pendingImage = e.target.result; // Base64 string
-            imagePreviewVal.src = AppState.input.pendingImage;
-            previewContainer.style.display = 'block';
-            updateInlineComposerActionVisibility();
-        };
-        reader.readAsDataURL(input.files[0]);
+    if (input.files && input.files.length > 0) {
+        attachFiles(input.files);
+        input.value = '';
     }
 }
 
@@ -6319,9 +6528,9 @@ function triggerImagePicker() {
 
 function removeImage() {
     AppState.input.pendingImage = null;
-    document.getElementById('image-upload').value = '';
-    previewContainer.style.display = 'none';
-    updateInlineComposerActionVisibility();
+    const uploadEl = document.getElementById('image-upload');
+    if (uploadEl) uploadEl.value = '';
+    renderPendingAttachments();
 }
 
 function resetChatViewState({ preserveAudio = false } = {}) {
@@ -6792,10 +7001,11 @@ function buildChatPayload({ text, currentImage, temperatureOverride = null, repe
             : AppState.chat.messages.slice(-1);
 
     const payloadHistory = messageSource.map(m => {
+        const effectiveMsgContent = m.llmContent || m.content || '';
         if (m.image) {
             const visionContent = [];
-            if (m.content) {
-                visionContent.push({ type: 'text', text: m.content });
+            if (effectiveMsgContent) {
+                visionContent.push({ type: 'text', text: effectiveMsgContent });
             }
             visionContent.push({ type: 'image_url', image_url: { url: m.image } });
             return {
@@ -6804,7 +7014,7 @@ function buildChatPayload({ text, currentImage, temperatureOverride = null, repe
             };
         }
 
-        let content = m.content || '';
+        let content = effectiveMsgContent;
         if (m.role === 'assistant') {
             content = content.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
         }
@@ -6897,14 +7107,17 @@ async function sendMessage(options = {}) {
 
     const text = composerRequestText();
     const currentImage = AppState.input.pendingImage; // Capture early
+    const currentFiles = (AppState.input.pendingFiles || []).filter((f) => !f.loading);
+    if ((AppState.input.pendingFiles || []).some((f) => f.loading)) return;
 
-    if (!text && !currentImage) return;
+    if (!text && !currentImage && currentFiles.length === 0) return;
+    const llmText = buildPromptWithFileAttachments(text, currentFiles);
     if (AppState.chat.isGenerating) {
         await stopGeneration();
         await new Promise((resolve) => setTimeout(resolve, 120));
     }
     if (usesStatefulConversationContext()) {
-        await ensureStatefulContextBudget(text);
+        await ensureStatefulContextBudget(llmText);
     }
 
     dismissStartupCards();
@@ -6918,6 +7131,10 @@ async function sendMessage(options = {}) {
     const userMsg = {
         role: 'user',
         content: text,
+        llmContent: currentFiles.length > 0 ? llmText : undefined,
+        attachments: currentFiles.length > 0
+            ? currentFiles.map((f) => ({ name: f.name, size: f.size, kind: f.kind, pages: f.pages, truncated: f.truncated }))
+            : undefined,
         image: currentImage,
         turnId
     };
@@ -6932,7 +7149,7 @@ async function sendMessage(options = {}) {
     }
     upsertChatMessageState(userMsg);
     if (usesStatefulConversationContext()) {
-        AppState.chat.stateful.estimatedChars += text.length;
+        AppState.chat.stateful.estimatedChars += llmText.length;
         updateStatefulBudgetIndicator();
     }
 
@@ -6940,6 +7157,7 @@ async function sendMessage(options = {}) {
     messageInput.value = '';
     composerSkills.clear();
     renderComposerSkills();
+    AppState.input.pendingFiles = [];
     removeImage();
     autoResizeInput();
     dismissMobileKeyboardAfterSend();
@@ -6975,8 +7193,8 @@ async function sendMessage(options = {}) {
         const finalAnswerRecoveryHistory = [];
         for (let attempt = 0; attempt < MAX_EMPTY_FINAL_ANSWER_RECOVERY_ATTEMPTS + 2; attempt++) {
             const effectiveText = finalAnswerRecoveryHistory.length > 0
-                ? buildFinalAnswerRecoveryPrompt(text, finalAnswerRecoveryHistory)
-                : text;
+                ? buildFinalAnswerRecoveryPrompt(llmText, finalAnswerRecoveryHistory)
+                : llmText;
             const payload = buildChatPayload({
                 text: effectiveText,
                 currentImage,
@@ -7248,7 +7466,7 @@ function updateSendButtonStateCore() {
 }
 
 function hasComposableUserInput() {
-    return !!composerRequestText() || !!AppState.input.pendingImage;
+    return !!composerRequestText() || !!AppState.input.pendingImage || (AppState.input.pendingFiles || []).some((f) => !f.loading);
 }
 
 function setComposerPrimaryButtons({ showSend, showInlineMic }) {
@@ -7418,10 +7636,20 @@ function createMessageElement(msg) {
 
     const textContent = msg.content || '';
     if (msg.role === 'user') {
+        const attachmentChipsHtml = Array.isArray(msg.attachments) && msg.attachments.length > 0
+            ? `<div class="message-file-attachments">${msg.attachments.map((a) => `
+                <span class="message-file-chip" title="${escapeAttr(a.name)}">
+                    <span class="material-icons-round">description</span>
+                    <span class="message-file-chip__name">${escapeHtml(a.name)}</span>
+                    <span>${escapeHtml([formatAttachmentSize(a.size), a.pages ? `${a.pages}p` : ''].filter(Boolean).join(' · '))}</span>
+                </span>
+            `).join('')}</div>`
+            : '';
         div.innerHTML = `
             <div class="message-inner">
                 <div class="message-label">You</div>
                 ${msg.image ? `<div class="message-media-card"><img src="${escapeAttr(msg.image)}" class="message-image" alt="Attachment"></div>` : ''}
+                ${attachmentChipsHtml}
                 ${textContent ? `<div class="message-bubble">${renderUserMessageText(textContent)}</div>` : ''}
                 ${textContent ? `<div class="user-message-actions">
                     <button type="button" class="icon-btn copy-btn" onclick="copyUserMessage(this)" title="${escapeAttr(t('action.copy'))}" aria-label="${escapeAttr(t('action.copy'))}">

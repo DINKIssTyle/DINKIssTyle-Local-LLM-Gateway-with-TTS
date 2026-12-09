@@ -22,6 +22,7 @@ let holdPreview = false;
 let releasePreview = null;
 let holdChat = false;
 let releaseChat = null;
+let chatSessionCurrentReply = null;
 let qwenWarmupFailure=false;
 let cohereWarmupFailure=false;
 let holdWarmup=false, releaseWarmup=null;
@@ -84,6 +85,10 @@ const context={DKST_DEFAULT_SERVER_URL:'https://192.168.1.4:2806',waitForEvenApp
   if(rejectAutoLang && reqBody.language==='auto') return {ok:false,status:500,text:async()=>'Transcription failed: Whisper: Unsupported language: auto'};
   const word=reqBody.triggerWord; const triggered=!!word && nextTranscript.includes(word);
   return{ok:true,json:async()=>({text:nextRejected?'':nextTranscript,saved:!nextRejected,rejected:nextRejected,triggered:nextRejected?false:triggered,prompt:triggered ? nextTranscript.split(word).slice(1).join(word).trim() : ''})};
+ }
+ if(url.endsWith('/api/chat-session/current')){
+  if(typeof chatSessionCurrentReply==='function')return chatSessionCurrentReply(opts);
+  return {ok:true,json:async()=>({has_session:false})};
  }
  if(url.endsWith('/api/chat')){const payload=JSON.parse(opts.body);if(payload.glasses_task && !Array.isArray(payload.messages))return {ok:false,status:400,text:async()=>JSON.stringify({error:"'messages' field is required"})};if(payload.glasses_hint_phase==='judge'){
  if(judgeError)return{ok:false,status:503};
@@ -2354,8 +2359,37 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  await cancelPromise;
  assert.equal(audioCalls.length,cancelMicStart,'cancelling AI with long-press and releasing must not open mic');
  assert.equal(requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length,cancelSttStart,'cancelling AI with long-press and releasing must not trigger STT');
+ await queue.settings({glassesMode:'chat',chatInputMode:'continuous',connectionMode:'sse'});
+ // 1. tool_call.start clears stale preamble from aiChatHistory before Turn 2 answer arrives.
+ let toolTurnChunkIdx=0;
+ const toolTurnChunks=[
+  'data: '+JSON.stringify({choices:[{delta:{content:'날씨를 확인해 볼게요..'}}]})+'\n\n',
+  'data: '+JSON.stringify({type:'tool_call.start',tool:'search_web'})+'\n\n',
+  'data: '+JSON.stringify({type:'tool_call.success',tool:'search_web'})+'\n\n',
+  'data: '+JSON.stringify({choices:[{delta:{content:'오늘 서울 날씨는 맑고 18도입니다.'}}]})+'\n\n',
+  'data: '+JSON.stringify({type:'request.complete',final_assistant_content:'오늘 서울 날씨는 맑고 18도입니다.'})+'\n\n',
+ ];
+ chatReply={ok:true,body:{getReader(){return{read:async()=>toolTurnChunkIdx<toolTurnChunks.length?{done:false,value:Buffer.from(toolTurnChunks[toolTurnChunkIdx++])}:{done:true}};}}};
+ await queue.queryChat('오늘 서울 날씨 어때?','','chat','ko',{chatSession:true,chatTurnId:'omlx-tool-turn'});
+ assert.equal(queue.state().answer,'오늘 서울 날씨는 맑고 18도입니다.');
+ // 2. Premature SSE EOF after preamble recovers final answer from /api/chat-session/current without non-CORS headers.
+ let eofSent=false;
+ chatReply={ok:true,body:{getReader(){return{read:async()=>eofSent?{done:true}:(eofSent=true,{done:false,value:Buffer.from('data: '+JSON.stringify({choices:[{delta:{content:'날씨를 확인해 볼게요..'}}]})+'\n\ndata: [DONE]\n\n')})};}}};
+ let pollCount=0;
+ chatSessionCurrentReply=()=>{
+  pollCount++;
+  const turn=pollCount===1
+   ? {turn_id:'glasses-server-1',user_content:'서울 날씨 다시 알려줘',status:'streaming',assistant_content:'',tool:{state:'running',tool_name:'search_web'}}
+   : {turn_id:'glasses-server-1',user_content:'서울 날씨 다시 알려줘',status:'completed',assistant_content:'오늘 서울 날씨는 맑고 20도입니다.'};
+  return {ok:true,json:async()=>({has_session:true,item:{ui_state_json:JSON.stringify({turns:[turn]})}})};
+ };
+ await queue.queryChat('서울 날씨 다시 알려줘','','chat','ko',{chatSession:true,chatTurnId:'omlx-eof-turn'});
+ chatSessionCurrentReply=null;
+ assert.ok(pollCount>=2,'incomplete SSE stream must poll /api/chat-session/current until completed');
+ assert.equal(queue.state().answer,'오늘 서울 날씨는 맑고 20도입니다.');
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).at(-1).opts.headers['X-Client-Turn-Id'],undefined,'/api/chat must not send non-CORS custom headers from Even Hub WebView');
  await queue.settings({glassesMode:'ai',chatInputMode:'continuous',connectionMode:'sse'});
- console.log('PASS: chat mode renders /api/chat-media/ images in Even SDK Gray4 container and hold-to-talk records only while held');
+ console.log('PASS: chat mode renders /api/chat-media/ images in Even SDK Gray4 container, hold-to-talk records only while held, and oMLX delayed/split responses recover cleanly');
  const restoredPrepareStart=requests.length;
  nativeSaved=JSON.stringify({...JSON.parse(nativeSaved),aiHeaderLayout:'status-icon',aiIconPosition:276,translationLayout:'subtitles',subtitleLines:3});
  elements.clear();

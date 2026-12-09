@@ -10,6 +10,7 @@ require (
 	github.com/energye/systray v1.0.3
 	github.com/go-audio/wav v1.1.0
 	github.com/gorilla/websocket v1.5.3
+	github.com/ledongthuc/pdf v0.0.0-20261125152515-e8918f005efa
 	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c
 	github.com/sjzar/go-lame v0.0.9
 	github.com/wailsapp/wails/v2 v2.11.0

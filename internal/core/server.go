@@ -3099,6 +3099,7 @@ func createServerMux(app *App, authMgr *AuthManager) *http.ServeMux {
 	mux.HandleFunc("/api/stt/status", AuthMiddleware(authMgr, handleSTTStatus(app)))
 	mux.HandleFunc("/api/stt/kws/ws", handleSTTKeywordWS(authMgr))
 	mux.HandleFunc("/api/stt/transcribe", AuthMiddleware(authMgr, handleSTTTranscribe(app)))
+	mux.HandleFunc("/api/files/extract", AuthMiddleware(authMgr, handleFileExtract()))
 	mux.HandleFunc("/api/stt/preview", AuthMiddleware(authMgr, handleSTTPreview(app)))
 	mux.HandleFunc("/api/stt/warmup", AuthMiddleware(authMgr, handleSTTWarmup()))
 	mux.HandleFunc("/api/stt/transcripts", AuthMiddleware(authMgr, handleSTTTranscripts()))

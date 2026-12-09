@@ -1,6 +1,7 @@
 package core
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -48,30 +49,65 @@ var browserAssetState struct {
 	installing  bool
 }
 
+func chromeForTestingExecutableName() string {
+	if runtime.GOOS == "windows" {
+		return "chrome-headless-shell.exe"
+	}
+	return "chrome-headless-shell"
+}
+
 func chromeForTestingExecutablePath() string {
-	return filepath.Join(getChromeForTestingInstallDir(), "chrome-headless-shell")
+	return filepath.Join(getChromeForTestingInstallDir(), chromeForTestingExecutableName())
+}
+
+func isUsableChromeExecutable(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	return info.Mode()&0111 != 0
 }
 
 func findChromeForTestingExecutable() string {
 	path := chromeForTestingExecutablePath()
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() || info.Mode()&0111 == 0 {
+	if !isUsableChromeExecutable(path) {
 		return ""
 	}
 	return path
 }
 
 func chromeForTestingPlatform() (string, error) {
-	if runtime.GOOS != "darwin" {
-		return "", fmt.Errorf("Chrome for Testing management is currently available only on macOS")
-	}
-	switch runtime.GOARCH {
-	case "arm64":
-		return "mac-arm64", nil
-	case "amd64":
-		return "mac-x64", nil
+	switch runtime.GOOS {
+	case "darwin":
+		switch runtime.GOARCH {
+		case "arm64":
+			return "mac-arm64", nil
+		case "amd64":
+			return "mac-x64", nil
+		default:
+			return "", fmt.Errorf("unsupported macOS architecture: %s", runtime.GOARCH)
+		}
+	case "windows":
+		switch runtime.GOARCH {
+		case "amd64", "arm64":
+			return "win64", nil
+		case "386":
+			return "win32", nil
+		default:
+			return "", fmt.Errorf("unsupported Windows architecture: %s", runtime.GOARCH)
+		}
+	case "linux":
+		switch runtime.GOARCH {
+		case "amd64":
+			return "linux64", nil
+		default:
+			return "", fmt.Errorf("unsupported Linux architecture: %s (Chrome for Testing provides linux64)", runtime.GOARCH)
+		}
 	default:
-		return "", fmt.Errorf("unsupported macOS architecture: %s", runtime.GOARCH)
+		return "", fmt.Errorf("unsupported operating system for Chrome for Testing: %s", runtime.GOOS)
 	}
 }
 
@@ -232,13 +268,13 @@ func installChromeForTesting(metadata chromeForTestingMetadata, onDownloaded fun
 	if err := os.MkdirAll(extractDir, 0755); err != nil {
 		return err
 	}
-	if output, err := exec.Command("/usr/bin/ditto", "-x", "-k", archivePath, extractDir).CombinedOutput(); err != nil {
-		return fmt.Errorf("extract Chrome for Testing: %w (%s)", err, strings.TrimSpace(string(output)))
+	if err := extractChromeArchive(archivePath, extractDir); err != nil {
+		return err
 	}
 
 	extractedRuntime := filepath.Join(extractDir, "chrome-headless-shell-"+metadata.Platform)
-	extractedExecutable := filepath.Join(extractedRuntime, "chrome-headless-shell")
-	if info, err := os.Stat(extractedExecutable); err != nil || info.IsDir() || info.Mode()&0111 == 0 {
+	extractedExecutable := filepath.Join(extractedRuntime, chromeForTestingExecutableName())
+	if !isUsableChromeExecutable(extractedExecutable) {
 		return fmt.Errorf("downloaded archive does not contain a valid Chrome for Testing executable")
 	}
 
@@ -276,6 +312,82 @@ func installChromeForTesting(metadata chromeForTestingMetadata, onDownloaded fun
 		return err
 	}
 	_ = os.RemoveAll(backupDir)
+	return nil
+}
+
+func extractChromeArchive(archivePath, extractDir string) error {
+	if runtime.GOOS == "darwin" {
+		if output, err := exec.Command("/usr/bin/ditto", "-x", "-k", archivePath, extractDir).CombinedOutput(); err != nil {
+			return fmt.Errorf("extract Chrome for Testing: %w (%s)", err, strings.TrimSpace(string(output)))
+		}
+		return nil
+	}
+	return extractChromeZipArchive(archivePath, extractDir)
+}
+
+func extractChromeZipArchive(archivePath, extractDir string) error {
+	zr, err := zip.OpenReader(archivePath)
+	if err != nil {
+		return fmt.Errorf("open Chrome for Testing archive: %w", err)
+	}
+	defer zr.Close()
+
+	cleanRoot := filepath.Clean(extractDir) + string(os.PathSeparator)
+	for _, f := range zr.File {
+		targetPath := filepath.Clean(filepath.Join(extractDir, f.Name))
+		if !strings.HasPrefix(targetPath, cleanRoot) {
+			return fmt.Errorf("invalid archive entry path: %s", f.Name)
+		}
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(targetPath, 0755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+			return err
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			rc, err := f.Open()
+			if err != nil {
+				return err
+			}
+			linkBytes, readErr := io.ReadAll(io.LimitReader(rc, 4096))
+			_ = rc.Close()
+			if readErr != nil {
+				return readErr
+			}
+			if err := os.Symlink(string(linkBytes), targetPath); err != nil {
+				return err
+			}
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		mode := f.Mode().Perm()
+		if mode == 0 {
+			mode = 0644
+		}
+		out, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+		if err != nil {
+			_ = rc.Close()
+			return err
+		}
+		_, copyErr := io.Copy(out, rc)
+		closeOutErr := out.Close()
+		closeInErr := rc.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeOutErr != nil {
+			return closeOutErr
+		}
+		if closeInErr != nil {
+			return closeInErr
+		}
+	}
 	return nil
 }
 

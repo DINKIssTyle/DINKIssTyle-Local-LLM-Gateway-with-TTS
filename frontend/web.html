@@ -928,6 +928,14 @@
                 <div id="saved-library-list" class="saved-library-list" role="tabpanel" aria-labelledby="library-saved-tab"></div>
             </section>
 
+            <div id="file-drop-overlay" class="file-drop-overlay" hidden aria-hidden="true">
+                <div class="file-drop-overlay__box">
+                    <span class="material-icons-round file-drop-overlay__icon">upload</span>
+                    <div class="file-drop-overlay__title" data-i18n="attach.dropTitle">여기에 이미지나 파일을 놓으세요</div>
+                    <div class="file-drop-overlay__desc" data-i18n="attach.dropDesc">이미지 · 텍스트 · 코드 · PDF · DOCX</div>
+                </div>
+            </div>
+
             <div id="input-area">
                 <div id="skill-picker" class="skill-picker" hidden>
                     <div id="skill-picker-status" role="status"></div>
@@ -939,12 +947,13 @@
                     </span>
                     <div id="chat-progress-dock" class="chat-progress-dock" hidden></div>
                     <div id="preview-container">
-                        <div class="preview-wrapper attachment-card">
+                        <div id="image-preview-card" class="preview-wrapper attachment-card" style="display: none;">
                             <img id="image-preview" class="preview-img attachment-card-thumb" src="" alt="Preview">
                             <div class="remove-img-btn" onclick="removeImage()">
                                 <span class="material-icons-round">close</span>
                             </div>
                         </div>
+                        <div id="file-attachments-list" class="file-attachments-list"></div>
                     </div>
                     <div id="composer-skills" class="composer-skills" hidden></div>
                     <div class="input-main">
@@ -958,7 +967,9 @@
                         <div class="input-actions">
                             <span id="stateful-budget-indicator" class="stateful-budget-indicator" hidden
                                 aria-hidden="true"></span>
-                            <input type="file" id="image-upload" accept="image/*" style="display: none"
+                            <input type="file" id="image-upload" multiple
+                                accept="image/*,.pdf,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.yaml,.yml,.toml,.xml,.html,.htm,.css,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.go,.rs,.java,.kt,.swift,.c,.h,.cpp,.hpp,.cs,.rb,.php,.sh,.bash,.zsh,.sql,.log,.ini,.conf,.env"
+                                style="display: none"
                                 onchange="handleImageUpload(this)">
                             <button class="icon-btn" id="open-skill-picker" type="button" aria-haspopup="dialog"
                                 aria-label="Choose a skill" title="Choose a skill">
@@ -967,7 +978,7 @@
                                     <path id="skill-puzzle-icon" d="M9 4V3a3 3 0 0 1 6 0v1h4a1 1 0 0 1 1 1v4h1a3 3 0 0 1 0 6h-1v4a1 1 0 0 1-1 1h-4v-1a3 3 0 0 0-6 0v1H5a1 1 0 0 1-1-1v-4h1a3 3 0 0 0 0-6H4V5a1 1 0 0 1 1-1z" transform="translate(1.8 2.5) scale(.85)"/>
                                 </svg>
                             </button>
-                            <button class="icon-btn" onclick="triggerImagePicker()" title="Upload Image">
+                            <button class="icon-btn" onclick="triggerImagePicker()" title="Attach File or Image" data-i18n-title="attach.buttonTitle">
                                 <span class="material-icons-round">add_photo_alternate</span>
                             </button>
                             <button class="icon-btn mic-inline-btn" id="inline-mic-btn" onclick="toggleSTT()"

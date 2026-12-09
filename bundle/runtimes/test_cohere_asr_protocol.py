@@ -1,7 +1,7 @@
 """Small protocol tests run without PyTorch or downloaded model weights."""
 import types
 import unittest
-from cohere_asr_worker import forced_language, language_code, normalized_transcript_mode, select_device_and_dtype
+from cohere_asr_worker import forced_language, infer_language_from_text, language_code, normalized_transcript_mode, select_device_and_dtype
 
 
 class CohereProtocolTests(unittest.TestCase):
@@ -37,6 +37,22 @@ class CohereProtocolTests(unittest.TestCase):
         self.assertEqual(normalized_transcript_mode('VERBATIM'), 'verbatim')
         with self.assertRaises(ValueError):
             normalized_transcript_mode('summary')
+
+    def test_infer_language_from_text(self):
+        for text, expected in [
+            ('안녕하세요 반갑습니다', 'ko'),
+            ('こんにちは、元気ですか？', 'ja'),
+            ('你好，今天天气很好', 'zh'),
+            ('Hello, how are you doing today?', 'en'),
+            ('Xin chào, bạn khỏe không?', 'vi'),
+            ('¿Cómo estás hoy?', 'es'),
+            ('Guten Tag, wie geht es dir? Straße', 'de'),
+            ('مرحبا كيف حالك', 'ar'),
+            ('Καλημέρα', 'el'),
+            ('12345 ...', ''),
+            ('', ''),
+        ]:
+            self.assertEqual(infer_language_from_text(text), expected)
 
     def test_device_and_dtype_selection(self):
         def fake_torch(cuda=False, bf16=False, mps=False):

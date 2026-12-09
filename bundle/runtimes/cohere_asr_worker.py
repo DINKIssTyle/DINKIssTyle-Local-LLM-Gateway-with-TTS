@@ -6,6 +6,7 @@ Whisper decoder confidence thresholds are deliberately not used here.
 """
 import argparse
 import os
+import re
 import sys
 from whisper_worker import decode_audio, isolate_protocol_output, send, SpeechFilter, transcript_rejection
 
@@ -58,6 +59,56 @@ def normalized_transcript_mode(value):
     if raw not in TRANSCRIPT_MODES:
         raise ValueError('Unsupported Cohere Transcribe transcriptMode: ' + str(value))
     return raw
+
+
+_RE_HANGUL = re.compile(r'[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]')
+_RE_KANA = re.compile(r'[\u3040-\u30ff\u31f0-\u31ff]')
+_RE_CJK = re.compile(r'[\u4e00-\u9fff]')
+_RE_ARABIC = re.compile(r'[\u0600-\u06ff]')
+_RE_GREEK = re.compile(r'[\u0370-\u03ff]')
+_RE_VIET = re.compile(r'[\u1ea0-\u1ef9đĐưƯơƠăĂ]')
+_RE_LATIN = re.compile(r'[A-Za-z]')
+
+
+def infer_language_from_text(text):
+    """Infer a 2-letter Cohere language code when auto-detect omits a label."""
+    sample = str(text or '').strip()
+    if not sample:
+        return ''
+    hangul = len(_RE_HANGUL.findall(sample))
+    kana = len(_RE_KANA.findall(sample))
+    cjk = len(_RE_CJK.findall(sample))
+    arabic = len(_RE_ARABIC.findall(sample))
+    greek = len(_RE_GREEK.findall(sample))
+    latin = len(_RE_LATIN.findall(sample))
+
+    # Pick the dominant non-Latin script if present.
+    if kana > 0 and (kana + cjk) >= max(hangul, arabic, greek, latin):
+        return 'ja'
+    if hangul > 0 and hangul >= max(kana, cjk, arabic, greek):
+        return 'ko'
+    if cjk > 0 and cjk >= max(arabic, greek, latin):
+        return 'zh'
+    if arabic > 0 and arabic >= max(greek, latin):
+        return 'ar'
+    if greek > 0 and greek >= latin:
+        return 'el'
+    if latin > 0:
+        if _RE_VIET.search(sample):
+            return 'vi'
+        lower = sample.lower()
+        if any(ch in lower for ch in '¿¡ñ'):
+            return 'es'
+        if any(ch in lower for ch in 'ßäöü'):
+            return 'de'
+        if any(ch in lower for ch in 'ãõ'):
+            return 'pt'
+        if any(ch in lower for ch in 'ąćęłńóśźż'):
+            return 'pl'
+        if any(ch in lower for ch in 'çœæ'):
+            return 'fr'
+        return 'en'
+    return ''
 
 
 def select_device_and_dtype(torch_mod):
@@ -140,10 +191,11 @@ def main():
             generated_tokens = int(outputs.shape[-1]) - prompt_len if hasattr(outputs, 'shape') and len(outputs.shape) >= 2 else 0
             if generated_tokens >= budget:
                 reason = reason or 'incomplete-decode'
+            detected_language = language or ('' if reason else infer_language_from_text(text))
             send({
                 'text': '' if reason else text,
                 'duration': duration,
-                'language': language or '',
+                'language': detected_language,
                 'rejected': bool(reason),
                 'reason': reason,
             })
