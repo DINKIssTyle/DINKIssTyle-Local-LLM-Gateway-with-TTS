@@ -3107,6 +3107,13 @@ func createServerMux(app *App, authMgr *AuthManager) *http.ServeMux {
 	mux.HandleFunc("/api/last-session", AuthMiddleware(authMgr, handleLastSession()))
 	mux.HandleFunc("/api/saved-turns", AuthMiddleware(authMgr, handleSavedTurns()))
 	mux.HandleFunc("/api/saved-turns/title-refresh", AuthMiddleware(authMgr, handleSavedTurnTitleRefresh()))
+	mux.HandleFunc("/api/push/vapid-public-key", AuthMiddleware(authMgr, handlePushVAPIDPublicKey(app)))
+	mux.HandleFunc("/api/push/subscribe", AuthMiddleware(authMgr, handlePushSubscribe(app)))
+	mux.HandleFunc("/api/push/unsubscribe", AuthMiddleware(authMgr, handlePushUnsubscribe(app)))
+	mux.HandleFunc("/api/push/status", AuthMiddleware(authMgr, handlePushStatus(app)))
+	mux.HandleFunc("/api/push/test", AuthMiddleware(authMgr, handlePushTest(app)))
+	mux.HandleFunc("/api/timers", AuthMiddleware(authMgr, handleTimersCollection(app)))
+	mux.HandleFunc("/api/timers/", AuthMiddleware(authMgr, handleTimerItem(app)))
 
 	// Certificate Download Endpoint
 	mux.HandleFunc("/api/cert/download", func(w http.ResponseWriter, r *http.Request) {
@@ -5564,6 +5571,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	var routedBody map[string]any
 	_ = json.Unmarshal(body, &routedBody)
 	selectedModel, _ := routedBody["model"].(string)
+	if !glassesRequest && !strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Timer-Execution")), "true") && strings.TrimSpace(userID) != "" && strings.TrimSpace(selectedModel) != "" {
+		rememberUserRoutedModel(userID, selectedModel)
+	}
 	selectedModel, aliasApplied, aliasErr := authMgr.resolveOpenClawModel(selectedModel, userID)
 	if aliasErr != nil {
 		http.Error(w, aliasErr.Error(), http.StatusBadRequest)
@@ -5702,9 +5712,13 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	if hasResolvedChatSession {
 		resolvedSessionID = resolvedChatSession.ID
 	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Timer-Execution")), "true") {
+		disabledTools = append(disabledTools, "create_timer")
+	}
 	toolExecCtx := toolruntime.ExecutionContext{
 		Google:                app.googleManager(),
 		EvenWebGateway:        app.evenWebGatewayManager(),
+		Timer:                 app.schedulerManager(),
 		Media:                 chatMedia,
 		RequestID:             clientTurnID,
 		UserID:                userID,

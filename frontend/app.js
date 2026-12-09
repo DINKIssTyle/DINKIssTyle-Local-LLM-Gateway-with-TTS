@@ -1743,7 +1743,9 @@ function fetchModels() {
 }
 
 function openSettingsModal() {
-    return modelController.openSettingsModal();
+    const result = modelController.openSettingsModal();
+    refreshWebPushStatus().catch(() => {});
+    return result;
 }
 
 function closeSettingsModal() {
@@ -2648,9 +2650,22 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Register Service Worker for PWA
     if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
-            navigator.serviceWorker.register('/sw.js?v=9')
-                .then(reg => console.log('[PWA] Service Worker registered:', reg.scope))
+            navigator.serviceWorker.register('/sw.js?v=10')
+                .then(reg => {
+                    console.log('[PWA] Service Worker registered:', reg.scope);
+                    refreshWebPushStatus().catch(() => {});
+                })
                 .catch(err => console.warn('[PWA] Service Worker failed:', err));
+        });
+        navigator.serviceWorker.addEventListener('message', (event) => {
+            const payload = event.data;
+            if (!payload || payload.type !== 'open-timer-session') return;
+            try {
+                restartChatSessionEventStream();
+                scheduleForegroundSessionRefresh('push-notification-click');
+            } catch (err) {
+                console.warn('[PWA] Failed to refresh session on notification click:', err);
+            }
         });
     }
 
@@ -10551,3 +10566,155 @@ document.addEventListener('keydown', (event) => {
 });
 
 
+
+// ============================================================================
+// PWA Web Push Notification Controls (Gateway Timers)
+// ============================================================================
+
+function urlBase64ToUint8Array(base64String) {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const rawData = window.atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) {
+        outputArray[i] = rawData.charCodeAt(i);
+    }
+    return outputArray;
+}
+
+function isKoreanUI() {
+    const lang = (typeof config !== 'undefined' && config?.language)
+        || document.getElementById('cfg-lang')?.value
+        || document.documentElement.lang
+        || 'ko';
+    return String(lang).toLowerCase().startsWith('ko');
+}
+
+function setPushStatusUI(checked, message, showTestBtn) {
+    const toggle = document.getElementById('cfg-enable-push');
+    const statusEl = document.getElementById('push-notification-status');
+    const testBtn = document.getElementById('btn-test-push');
+    if (toggle) toggle.checked = Boolean(checked);
+    if (statusEl) statusEl.textContent = message || '';
+    if (testBtn) testBtn.style.display = showTestBtn ? 'flex' : 'none';
+}
+
+async function refreshWebPushStatus() {
+    const ko = isKoreanUI();
+    if (!window.isSecureContext) {
+        setPushStatusUI(false, ko
+            ? '웹 푸시는 HTTPS (또는 localhost) 환경에서만 사용할 수 있습니다.'
+            : 'Web Push requires HTTPS (or localhost).', false);
+        return;
+    }
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+        setPushStatusUI(false, ko
+            ? '이 브라우저에서는 웹 푸시가 지원되지 않습니다. (iOS는 "홈 화면에 추가"한 PWA에서 실행하세요.)'
+            : 'Web Push is not supported in this browser. (On iOS, open from the Home Screen PWA.)', false);
+        return;
+    }
+    if (Notification.permission === 'denied') {
+        setPushStatusUI(false, ko
+            ? '브라우저 알림 권한이 차단되어 있습니다. 사이트 설정에서 알림을 허용하세요.'
+            : 'Notification permission is blocked. Enable notifications in browser site settings.', false);
+        return;
+    }
+    try {
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.getSubscription();
+        if (sub) {
+            setPushStatusUI(true, ko
+                ? '이 기기에 웹 푸시 알림이 활성화되어 있습니다.'
+                : 'Web Push notifications are active on this device.', true);
+        } else {
+            setPushStatusUI(false, ko
+                ? '비활성화됨 — 스위치를 켜면 타이머 알림을 받을 수 있습니다.'
+                : 'Disabled — turn on to receive proactive timer notifications.', false);
+        }
+    } catch (err) {
+        console.warn('[WebPush] Status check failed:', err);
+    }
+}
+
+async function handlePushNotificationToggle(fromCheckbox = false) {
+    const toggle = document.getElementById('cfg-enable-push');
+    if (!toggle) return;
+    const wantEnabled = fromCheckbox ? toggle.checked : !toggle.checked;
+    const ko = isKoreanUI();
+
+    if (!window.isSecureContext || !('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+        await refreshWebPushStatus();
+        return;
+    }
+
+    try {
+        const reg = await navigator.serviceWorker.ready;
+        if (!wantEnabled) {
+            const existing = await reg.pushManager.getSubscription();
+            if (existing) {
+                await fetch('/api/push/unsubscribe', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ endpoint: existing.endpoint })
+                }).catch(() => {});
+                await existing.unsubscribe();
+            }
+            await refreshWebPushStatus();
+            return;
+        }
+
+        const permission = await Notification.requestPermission();
+        if (permission !== 'granted') {
+            await refreshWebPushStatus();
+            return;
+        }
+
+        const keyResp = await fetch('/api/push/vapid-public-key');
+        if (!keyResp.ok) throw new Error(await keyResp.text());
+        const { public_key: vapidPublicKey } = await keyResp.json();
+        if (!vapidPublicKey) throw new Error('VAPID public key is empty');
+
+        let sub = await reg.pushManager.getSubscription();
+        if (!sub) {
+            sub = await reg.pushManager.subscribe({
+                userVisibleOnly: true,
+                applicationServerKey: urlBase64ToUint8Array(vapidPublicKey)
+            });
+        }
+
+        const subResp = await fetch('/api/push/subscribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(sub.toJSON())
+        });
+        if (!subResp.ok) throw new Error(await subResp.text());
+
+        await refreshWebPushStatus();
+        if (typeof showToast === 'function') {
+            showToast(ko ? '웹 푸시 알림이 활성화되었습니다.' : 'Web Push notifications enabled.');
+        }
+    } catch (err) {
+        console.error('[WebPush] Toggle failed:', err);
+        setPushStatusUI(false, (ko ? '웹 푸시 설정 실패: ' : 'Web Push setup failed: ') + String(err?.message || err), false);
+    }
+}
+
+async function sendTestPushNotification() {
+    const ko = isKoreanUI();
+    const btn = document.getElementById('btn-test-push');
+    if (btn) btn.disabled = true;
+    try {
+        const resp = await fetch('/api/push/test', { method: 'POST' });
+        if (!resp.ok) throw new Error(await resp.text());
+        if (typeof showToast === 'function') {
+            showToast(ko ? '테스트 푸시 알림을 전송했습니다.' : 'Test push notification sent.');
+        }
+    } catch (err) {
+        console.error('[WebPush] Test push failed:', err);
+        if (typeof showToast === 'function') {
+            showToast((ko ? '테스트 알림 실패: ' : 'Test notification failed: ') + String(err?.message || err), true);
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}

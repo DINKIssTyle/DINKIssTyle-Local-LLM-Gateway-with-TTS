@@ -583,6 +583,27 @@
 
                 </div>
 
+                <!-- Notifications (PWA Web Push) Section -->
+                <div class="setting-section">
+                    <div class="setting-section-title" style="display: flex; align-items: center; gap: 6px;">
+                        <span class="material-icons-round" style="font-size: 18px;">schedule</span>
+                        <span data-i18n="section.notifications">알림 (웹 푸시)</span>
+                    </div>
+                    <div class="setting-item">
+                        <div class="setting-toggle" onclick="handlePushNotificationToggle()">
+                            <span data-i18n="setting.webPush.label">타이머 웹 푸시 알림</span>
+                            <input type="checkbox" id="cfg-enable-push" onclick="event.stopPropagation(); handlePushNotificationToggle(true)">
+                        </div>
+                        <p class="setting-desc" data-i18n="setting.webPush.desc">예약된 타이머가 발동하면 LLM이 먼저 말을 걸고 이 기기로 웹 푸시 알림을 보냅니다.</p>
+                        <p id="push-notification-status" class="setting-desc" style="margin-top: 6px; font-weight: 500;"></p>
+                        <button type="button" id="btn-test-push" class="btn btn-secondary" onclick="sendTestPushNotification()"
+                            style="width: 100%; justify-content: center; margin-top: 8px; display: none;">
+                            <span class="material-icons-round">send</span>
+                            <span data-i18n="action.testPush">테스트 알림 보내기</span>
+                        </button>
+                    </div>
+                </div>
+
                 <!-- Advanced Settings Section -->
                 <div class="setting-section">
                     <div class="setting-section-title" style="display: flex; align-items: center; gap: 6px;">

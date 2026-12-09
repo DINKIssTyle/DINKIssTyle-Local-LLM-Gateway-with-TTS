@@ -3,7 +3,7 @@
  * Copyright (C) 2026 DINKI'ssTyle. All rights reserved.
  */
 
-const CACHE_NAME = 'dkst-chat-v83';
+const CACHE_NAME = 'dkst-chat-v85';
 const ASSETS = [
     '/',
     '/index.html',
@@ -167,6 +167,8 @@ self.addEventListener('push', event => {
                 body: data.notification.body || '',
                 icon: data.notification.icon || '/public/icon-512.png',
                 badge: data.notification.badge || '/public/favicon-32.png',
+                tag: data.notification.tag || 'dkst-chat',
+                renotify: Boolean(data.notification.tag),
                 data: data.notification.data || {},
                 actions: data.notification.actions || []
             };
@@ -194,8 +196,10 @@ self.addEventListener('push', event => {
 // Notification Click: Handle interaction with notifications
 self.addEventListener('notificationclick', event => {
     event.notification.close();
+    const notifData = event.notification.data || {};
+    const targetUrl = notifData.url || '/web.html';
 
-    // Primary action: focus or open the app
+    // Primary action: focus existing window and notify it, or open the app
     event.waitUntil(
         clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clientList => {
             if (clientList.length > 0) {
@@ -205,9 +209,15 @@ self.addEventListener('notificationclick', event => {
                         client = clientList[i];
                     }
                 }
+                client.postMessage({
+                    type: 'open-timer-session',
+                    sessionId: notifData.session_id || 0,
+                    timerId: notifData.timer_id || '',
+                    url: targetUrl
+                });
                 return client.focus();
             }
-            return clients.openWindow('/');
+            return clients.openWindow(targetUrl);
         })
     );
 });

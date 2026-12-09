@@ -1672,6 +1672,7 @@
     <script src="llm-connection-ui.js?v=2.23.2"></script>
     <script src="openclaw-ui.js"></script>
     <script src="google-integration-ui.js?v=3"></script>
+    <script src="timer-ui.js?v=1"></script>
 </head>
 
 <body>
@@ -2276,6 +2277,7 @@
 
                 <div id="edit-user-openclaw" class="openclaw-account"></div>
                 <div id="edit-user-google" style="margin-bottom:20px;padding-bottom:16px;border-bottom:1px solid var(--border-color)"></div>
+                <div id="edit-user-timers" style="margin-bottom:20px;padding-bottom:16px;border-bottom:1px solid var(--border-color)"></div>
 
                 <!-- Memory Retention Section -->
                 <div style="margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--border-color);">
@@ -2344,6 +2346,19 @@
                 <button class="btn btn-primary" onclick="saveUserSettings()" data-i18n="edit.action.saveChanges">Save
                     Changes</button>
             </div>
+        </div>
+    </div>
+
+    <!-- User Timers / Schedule Manager Modal -->
+    <div class="modal-overlay" id="user-timers-modal" onclick="if(event.target===this)this.style.display='none'">
+        <div class="modal" style="max-width: 820px; width: 94%;">
+            <div class="modal-header">
+                <div class="modal-title" id="user-timers-modal-title">Schedule Manager</div>
+                <button class="icon-btn" onclick="document.getElementById('user-timers-modal').style.display='none'">
+                    <span class="material-icons-round">close</span>
+                </button>
+            </div>
+            <div class="modal-body" id="user-timers-modal-body" style="max-height: 78vh; overflow-y: auto;"></div>
         </div>
     </div>
 
@@ -4816,6 +4831,18 @@
                     confirmRegenerate: () => new Promise(resolve => showConfirm(currentServerLanguage === 'ko' ? '토큰을 재발급하면 기존 Even 연결의 토큰은 무효화됩니다. 재발급할까요?' : 'Regenerating invalidates the token currently used by Even. Continue?', resolve))
                 });
                 window.DKSTGoogleUI?.mount(document.getElementById('edit-user-google'), {userId, api:window.go.core.App, language:()=>currentServerLanguage});
+                window.DKSTTimerUI?.mount(document.getElementById('edit-user-timers'), {
+                    userId,
+                    api: window.go.core.App,
+                    language: () => currentServerLanguage,
+                    modalEl: document.getElementById('user-timers-modal'),
+                    confirmDelete: (timer) => new Promise(resolve => showConfirm(
+                        currentServerLanguage === 'ko'
+                            ? `스케줄 "${escapeHtml(timer.title)}"을(를) 삭제할까요?`
+                            : `Delete schedule "${escapeHtml(timer.title)}"?`,
+                        resolve
+                    ))
+                });
                 document.getElementById('edit-user-id-display').textContent = userId;
 
                 // Reset password fields
@@ -4944,6 +4971,11 @@
                         id: 'attach_image',
                         name: currentServerLanguage === 'ko' ? '이미지 첨부' : 'Attach Image',
                         desc: currentServerLanguage === 'ko' ? '생성한 로컬 이미지나 웹 이미지를 채팅 답변에 직접 첨부' : 'Attach local generated images or web images directly to chat replies'
+                    },
+                    {
+                        id: 'timer',
+                        name: currentServerLanguage === 'ko' ? '타이머 / 스케줄러' : 'Timer / Scheduler',
+                        desc: currentServerLanguage === 'ko' ? '지정된 시간 또는 반복 스케줄로 LLM 실행 및 PWA 웹 푸시 알림 예약' : 'Schedule one-shot or recurring LLM prompts and proactive PWA Web Push reminders'
                     }
                 ];
 
@@ -5062,6 +5094,7 @@
             editUserLoadGeneration++;
             document.getElementById('edit-user-google').disposeGoogle?.();
             document.getElementById('edit-user-openclaw').disposeOpenClaw?.();
+            document.getElementById('edit-user-timers').disposeTimers?.();
             document.getElementById('edit-user-modal').style.display = 'none';
         }
 
@@ -5069,7 +5102,8 @@
             const aliasGroups = {
                 personal_memory: ['search_memory', 'read_memory', 'read_memory_context', 'delete_memory'],
                 computer_use: ['computer_observe', 'computer_list_apps', 'computer_launch_app', 'computer_switch_app', 'computer_click', 'computer_type', 'computer_key', 'computer_scroll'],
-                skill_creator: ['list_skills', 'read_skill', 'create_user_skill']
+                skill_creator: ['list_skills', 'read_skill', 'create_user_skill'],
+                timer: ['create_timer', 'list_timers', 'update_timer', 'delete_timer']
             };
             const expanded = [];
             const seen = new Set();

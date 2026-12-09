@@ -30,8 +30,16 @@ export function ConnectUserGoogle(arg1) {
   return window['go']['core']['App']['ConnectUserGoogle'](arg1);
 }
 
+export function CreateUserTimer(arg1, arg2) {
+  return window['go']['core']['App']['CreateUserTimer'](arg1, arg2);
+}
+
 export function DeleteUser(arg1) {
   return window['go']['core']['App']['DeleteUser'](arg1);
+}
+
+export function DeleteUserTimer(arg1, arg2) {
+  return window['go']['core']['App']['DeleteUserTimer'](arg1, arg2);
 }
 
 export function DisconnectUserGoogle(arg1) {
@@ -216,6 +224,14 @@ export function GetUserMemoryRetentionConfig(arg1) {
 
 export function GetUserOpenClawSettings(arg1) {
   return window['go']['core']['App']['GetUserOpenClawSettings'](arg1);
+}
+
+export function GetUserPushStatus(arg1) {
+  return window['go']['core']['App']['GetUserPushStatus'](arg1);
+}
+
+export function GetUserTimers(arg1) {
+  return window['go']['core']['App']['GetUserTimers'](arg1);
 }
 
 export function GetUsers() {
@@ -438,6 +454,10 @@ export function TestEvenWebGatewayConnection(arg1, arg2) {
   return window['go']['core']['App']['TestEvenWebGatewayConnection'](arg1, arg2);
 }
 
+export function TriggerUserTimerNow(arg1, arg2) {
+  return window['go']['core']['App']['TriggerUserTimerNow'](arg1, arg2);
+}
+
 export function UninstallBrowserAsset() {
   return window['go']['core']['App']['UninstallBrowserAsset']();
 }
@@ -460,4 +480,8 @@ export function UpdateUserPassword(arg1, arg2) {
 
 export function UpdateUserRole(arg1, arg2) {
   return window['go']['core']['App']['UpdateUserRole'](arg1, arg2);
+}
+
+export function UpdateUserTimer(arg1, arg2, arg3) {
+  return window['go']['core']['App']['UpdateUserTimer'](arg1, arg2, arg3);
 }

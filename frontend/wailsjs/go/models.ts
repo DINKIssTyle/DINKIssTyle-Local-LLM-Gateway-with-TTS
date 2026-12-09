@@ -258,6 +258,20 @@ export namespace core {
 	        this.custom_endpoint = source["custom_endpoint"];
 	    }
 	}
+	export class PushStatusInfo {
+	    subscription_count: number;
+	    vapid_public_key: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PushStatusInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.subscription_count = source["subscription_count"];
+	        this.vapid_public_key = source["vapid_public_key"];
+	    }
+	}
 	export class ServerTTSConfig {
 	    engine: string;
 	    voiceStyle: string;
@@ -502,6 +516,141 @@ export namespace promptkit {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.title = source["title"];
 	        this.prompt = source["prompt"];
+	    }
+	}
+
+}
+
+export namespace scheduler {
+	
+	export class CreateRequest {
+	    title: string;
+	    prompt: string;
+	    mode?: string;
+	    model_id?: string;
+	    enabled?: boolean;
+	    timezone?: string;
+	    run_at?: string;
+	    delay_minutes?: number;
+	    delay_seconds?: number;
+	    repeat_type?: string;
+	    repeat_interval?: number;
+	    repeat_weekdays?: number[];
+	    start_date?: string;
+	    end_date?: string;
+	    created_by?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CreateRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.title = source["title"];
+	        this.prompt = source["prompt"];
+	        this.mode = source["mode"];
+	        this.model_id = source["model_id"];
+	        this.enabled = source["enabled"];
+	        this.timezone = source["timezone"];
+	        this.run_at = source["run_at"];
+	        this.delay_minutes = source["delay_minutes"];
+	        this.delay_seconds = source["delay_seconds"];
+	        this.repeat_type = source["repeat_type"];
+	        this.repeat_interval = source["repeat_interval"];
+	        this.repeat_weekdays = source["repeat_weekdays"];
+	        this.start_date = source["start_date"];
+	        this.end_date = source["end_date"];
+	        this.created_by = source["created_by"];
+	    }
+	}
+	export class Timer {
+	    id: string;
+	    user_id: string;
+	    title: string;
+	    prompt: string;
+	    mode: string;
+	    model_id?: string;
+	    enabled: boolean;
+	    timezone?: string;
+	    run_at: string;
+	    next_run_at: string;
+	    repeat_type: string;
+	    repeat_interval: number;
+	    repeat_weekdays?: number[];
+	    start_date?: string;
+	    end_date?: string;
+	    last_run_at?: string;
+	    last_status?: string;
+	    last_error?: string;
+	    created_by?: string;
+	    created_at: string;
+	    updated_at: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Timer(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.user_id = source["user_id"];
+	        this.title = source["title"];
+	        this.prompt = source["prompt"];
+	        this.mode = source["mode"];
+	        this.model_id = source["model_id"];
+	        this.enabled = source["enabled"];
+	        this.timezone = source["timezone"];
+	        this.run_at = source["run_at"];
+	        this.next_run_at = source["next_run_at"];
+	        this.repeat_type = source["repeat_type"];
+	        this.repeat_interval = source["repeat_interval"];
+	        this.repeat_weekdays = source["repeat_weekdays"];
+	        this.start_date = source["start_date"];
+	        this.end_date = source["end_date"];
+	        this.last_run_at = source["last_run_at"];
+	        this.last_status = source["last_status"];
+	        this.last_error = source["last_error"];
+	        this.created_by = source["created_by"];
+	        this.created_at = source["created_at"];
+	        this.updated_at = source["updated_at"];
+	    }
+	}
+	export class UpdateRequest {
+	    title?: string;
+	    prompt?: string;
+	    mode?: string;
+	    model_id?: string;
+	    enabled?: boolean;
+	    timezone?: string;
+	    run_at?: string;
+	    delay_minutes?: number;
+	    delay_seconds?: number;
+	    repeat_type?: string;
+	    repeat_interval?: number;
+	    repeat_weekdays?: number[];
+	    start_date?: string;
+	    end_date?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new UpdateRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.title = source["title"];
+	        this.prompt = source["prompt"];
+	        this.mode = source["mode"];
+	        this.model_id = source["model_id"];
+	        this.enabled = source["enabled"];
+	        this.timezone = source["timezone"];
+	        this.run_at = source["run_at"];
+	        this.delay_minutes = source["delay_minutes"];
+	        this.delay_seconds = source["delay_seconds"];
+	        this.repeat_type = source["repeat_type"];
+	        this.repeat_interval = source["repeat_interval"];
+	        this.repeat_weekdays = source["repeat_weekdays"];
+	        this.start_date = source["start_date"];
+	        this.end_date = source["end_date"];
 	    }
 	}
 

@@ -13,6 +13,8 @@ import (
 	"dinkisstyle-chat/internal/googleintegration"
 	"dinkisstyle-chat/internal/mcp"
 	"dinkisstyle-chat/internal/promptkit"
+	"dinkisstyle-chat/internal/scheduler"
+	"dinkisstyle-chat/internal/webpush"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -40,6 +42,10 @@ type App struct {
 	google              *googleintegration.Manager
 	evenWebGatewayOnce  sync.Once
 	evenWebGateway      *evenwebgateway.Manager
+	schedulerOnce       sync.Once
+	scheduler           *scheduler.Manager
+	webPushOnce         sync.Once
+	webPush             *webpush.Manager
 	ctx                 context.Context
 	server              *http.Server // HTTPS Server
 	httpServer          *http.Server // HTTP Compatibility Server
@@ -1245,6 +1251,9 @@ func (a *App) StartServer(port string) error {
 	}
 
 	a.isRunning = true
+	if mgr := a.schedulerManager(); mgr != nil {
+		mgr.Start(context.Background())
+	}
 	UpdateTrayServerState(true)
 	return nil
 }
@@ -1335,6 +1344,9 @@ func (a *App) StopServer() error {
 		}
 	}
 
+	if a.scheduler != nil {
+		a.scheduler.Stop()
+	}
 	a.isRunning = false
 	fmt.Println("[SERVER] All servers stopped")
 	UpdateTrayServerState(false)

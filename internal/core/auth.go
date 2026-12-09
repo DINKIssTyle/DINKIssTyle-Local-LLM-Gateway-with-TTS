@@ -80,6 +80,7 @@ var disabledToolAliasGroups = map[string][]string{
 	"computer_use":     toolruntime.ComputerToolNames,
 	"skill_creator":    toolruntime.SkillToolNames,
 	"even_web_gateway": toolruntime.EvenWebGatewayToolNames,
+	"timer":            toolruntime.TimerToolNames,
 	"personal_memory": {
 		"search_memory",
 		"read_memory",
