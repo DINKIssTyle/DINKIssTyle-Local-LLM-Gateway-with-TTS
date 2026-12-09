@@ -46,6 +46,7 @@ import { KWSClient } from './kws-client.mjs';
 import { encodeIMAADPCM } from './adpcm.mjs';
 import { modeHeaderText, translationHeaderText, rightAlignedStatusText, hudStatusText, hudNoticeText, withAnimatedDots, extractVisibleAndReasoning, stripSourcesForGlasses, formatToolStatusText, sliceHUDWindow, normalizeGlassesMode, nextGlassesMode, glassesModeMenuIdToMode, targetLanguageLabel, glassesModeShortLabel, glassesModeBadgeText } from './hud-status.mjs';
 import { LocalAgreement } from './local-agreement.mjs';
+import { requestOneShotLocation } from './one-shot-location.mjs';
 
 /**
  * DKST AI Gateway Plugin for Even Realities G2
@@ -3410,6 +3411,10 @@ import { LocalAgreement } from './local-agreement.mjs';
       }
       const chatTurnId = activeMode === 'chat' ? (options.chatTurnId || '') : '';
       const chatHeaders = getAuthHeaders({ 'Content-Type': 'application/json' });
+      if (request.task === 'chat') {
+        const locationHeader = await requestOneShotLocation({ bridge, signal: controller.signal });
+        if (locationHeader) chatHeaders['X-User-Location'] = locationHeader;
+      }
       if(options.traceId)voiceLatency.mark(options.traceId,'chat_sent');
       if(options.hint && !hintGate.beginGeneration(options)){hintSkipReason='canceled_before_generation';els.hintStatus.textContent='힌트 요청 전 취소 · 새 발화 대기';return;}
       if(options.hint)auditHint(options,'generation',{reason:'request_sent',text:JSON.stringify({model:payload.model,task:request.task}),topic:enrichmentPlan.topic,kind:enrichmentPlan.kind || options.hintPlan?.kind || 'key',source:enrichmentPlan.source});

@@ -2,7 +2,7 @@
   "package_id": "com.dinkisstyle.evenrealities.gateway",
   "edition": "202601",
   "name": "DKST AI Gateway",
-  "version": "2.24.74",
+  "version": "2.24.76",
   "min_app_version": "2.2.10",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
@@ -21,6 +21,10 @@
     {
       "name": "phone-microphone",
       "desc": "사용자가 휴대폰 입력을 선택하면 휴대폰 마이크 음성을 DKST 서버로 보내 전사·번역·AI 기능에 사용합니다."
+    },
+    {
+      "name": "location",
+      "desc": "안경에서 위치 기반 질문(날씨, 주변 장소 등)에 답할 때 현재 위치를 일회성으로 조회합니다."
     }
   ],
   "supported_languages": [

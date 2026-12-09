@@ -40,14 +40,14 @@ func evenHubCORS(next http.Handler) http.Handler {
 			}
 			for _, header := range strings.Split(r.Header.Get("Access-Control-Request-Headers"), ",") {
 				switch strings.ToLower(strings.TrimSpace(header)) {
-				case "", "authorization", "content-type":
+				case "", "authorization", "content-type", "x-user-location":
 				default:
 					http.Error(w, "CORS header not allowed", http.StatusForbidden)
 					return
 				}
 			}
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-User-Location")
 			w.Header().Set("Access-Control-Max-Age", "600")
 			w.WriteHeader(http.StatusNoContent)
 			return

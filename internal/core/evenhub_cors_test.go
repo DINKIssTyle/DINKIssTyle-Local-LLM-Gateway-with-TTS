@@ -17,6 +17,7 @@ func TestEvenHubCORS(t *testing.T) {
 		{"chrome prepare preflight", "http://localhost:7890", "/api/translate/chrome/prepare", "OPTIONS", "POST", "authorization, content-type", 204, true, false},
 		{"hint preflight", "http://localhost:7890", "/api/glasses/hint-decision", "OPTIONS", "POST", "authorization, content-type", 204, true, false},
 		{"bearer preflight", "http://localhost:7890", "/api/chat", "OPTIONS", "POST", "authorization, content-type", 204, true, false},
+		{"chat with location preflight", "http://localhost:7890", "/api/chat", "OPTIONS", "POST", "authorization, content-type, x-user-location", 204, true, false},
 		{"screenshot preflight", "http://localhost:7890", "/api/computer/screenshots/0123456789ab-00112233445566778899aabb.png", "OPTIONS", "GET", "authorization", 204, true, false},
 		{"screenshot read", "http://localhost:7890", "/api/computer/screenshots/0123456789ab-00112233445566778899aabb.png", "GET", "", "", 200, true, true},
 		{"screenshot foreign origin", "https://example.com", "/api/computer/screenshots/0123456789ab-00112233445566778899aabb.png", "OPTIONS", "GET", "authorization", 405, false, true},
