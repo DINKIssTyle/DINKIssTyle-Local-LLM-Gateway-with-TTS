@@ -1433,7 +1433,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     if(body.cards)return body.cards.map((card,i)=>({containerID:i?10:9,containerName:i?'hint-title-older':'ai-title',xPosition:0,yPosition:card.titleY,width:576,height:card.titleHeight,borderWidth:1,borderColor:4,borderRadius:0,paddingLength:body.cards.length>1?0:2,content:body.titles[i],isEventCapture:0}));
     return [{containerID:9,containerName:'ai-title',xPosition:0,yPosition:27,width:576,height:body.titleHeight,borderWidth:1,borderColor:4,borderRadius:0,paddingLength:2,content:lastAITitleContent || aiTitleLine(body.title,hintLifetime.remaining),isEventCapture:0}];
   }
-  function hudPage(translate,layout=currentHeaderLayout(translate),body=currentBodyLayout()){const page={
+  function hudPage(translate,layout=currentHeaderLayout(translate),body=currentBodyLayout()){const useInputSink=body.show && !subtitleOnly();const noticeWidth=useInputSink?(layout.showStatus?372:548):layout.width;const page={
         containerTotalNum: 0,
         imageObject:[],
         textObject: [...nativeAITitles(translate,body),...(body.show?[{
@@ -1441,16 +1441,20 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
           borderWidth: body.borderless?0:1, borderColor: 4, borderRadius: translate?4:0, paddingLength:body.borderless?0:(body.cards?.length>1?0:2),
           containerID: 1, containerName: 'gateway',
           content: lastAIHUDContent || '',
-          isEventCapture: 1,
+          isEventCapture: 0,
         }]:[]), ...(layout.showStatus?[{
           xPosition: 400, yPosition: 0, width: 176, height: 27,
           paddingLength: 0, borderWidth: 0,
           containerID: 2, containerName: 'status', content: rightAlignedStatusText(glassesBattery), isEventCapture: 0,
         }]:[]), {
-          xPosition: layout.x, yPosition: 0, width: layout.width, height: 27,
+          xPosition: layout.x, yPosition: 0, width: noticeWidth, height: 27,
           paddingLength: 0, borderWidth: 0,
           containerID: 3, containerName: 'notice', content: nativeHUDNotice(), isEventCapture:!body.show && !body.showTranscript?1:0,
-        }, ...(body.showTranscript?[{
+        }, ...(useInputSink?[{
+          xPosition: layout.showStatus?376:552, yPosition: 0, width: 24, height: 33,
+          paddingLength: 0, borderWidth: 0,
+          containerID: 17, containerName: 'input-sink', content: ' ', isEventCapture: 1,
+        }]:[]), ...(body.showTranscript?[{
           xPosition: 0, yPosition: body.transcriptY, width: 576, height: body.transcriptHeight,
           paddingLength: 0, borderWidth: 0,
           containerID: 4, containerName: 'transcript',
@@ -1498,7 +1502,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
       }
       page.containerTotalNum=page.textObject.length+page.imageObject.length;
       for(const container of page.textObject){
-        container.textColor=hudTextBrightness(container.containerID);
+        container.textColor=container.containerID===17?0:hudTextBrightness(container.containerID);
         if(container.borderWidth)container.borderColor=hudBorderBrightness(config);
       }
       return page;

@@ -2463,6 +2463,14 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  await queue.queryChat('서울 날씨 찾아줘','','chat','ko',{chatSession:true,chatTurnId:'keep-preamble-turn'});
  assert.equal(queue.state().answer,'찾아보겠습니다...\n\n오늘 서울 날씨는 맑고 18도입니다.');
  assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).at(-1).opts.wireBody.keep_tool_preamble,true,'keep_tool_preamble must be sent in JSON payload without non-CORS headers');
+ assert.equal(nativePage.textObject.find(c=>c.containerID===1)?.isEventCapture,0,'chat body container must not capture scroll events directly');
+ const inputSink=nativePage.textObject.find(c=>c.containerID===17 && c.containerName==='input-sink');
+ assert.ok(inputSink,'chat HUD must include hidden input-sink container');
+ assert.equal(inputSink.isEventCapture,1);
+ assert.equal(inputSink.textColor,0);
+ assert.equal(inputSink.height,33);
+ assert.equal(inputSink.content,' ');
+ assert.equal(nativePage.textObject.filter(c=>c.isEventCapture===1).length,1,'exactly one container captures events');
  await queue.settings({glassesMode:'ai',keepToolPreamble:false,connectionMode:'sse'});
  console.log('PASS: keepToolPreamble preserves pre-tool prose across tool_call.start and request.complete');
  const restoredPrepareStart=requests.length;
