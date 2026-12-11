@@ -244,6 +244,8 @@ func (a *App) SetEmbeddingModelConfig(cfg EmbeddingModelConfig) error {
 func (a *App) GetManagedModels() []ManagedModelStatus {
 	items := []ManagedModelStatus{
 		getTTSModelStatus(),
+		getSupertonicMLXModelStatus(),
+		getLibraTTSModelStatus(),
 		getEmbeddingModelStatus(EmbeddingModelConfig{Provider: "local", ModelID: jevModelID, Enabled: currentEmbeddingModelConfig().Enabled}),
 		getONNXRerankerStatus(),
 		getSTTModelStatusFor(defaultSTTModelID),
@@ -308,6 +310,10 @@ func estimatedManagedModelBytes(key string) int64 {
 	switch key {
 	case "tts:supertonic":
 		return 265 << 20
+	case supertonicMLXModelKey:
+		return 420 << 20
+	case libraTTSModelKey:
+		return 1100 << 20
 	case "embedding:" + jevModelID:
 		return 440 << 20
 	case onnxRerankerModelKey:

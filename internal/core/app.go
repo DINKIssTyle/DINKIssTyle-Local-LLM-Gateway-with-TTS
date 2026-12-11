@@ -441,6 +441,9 @@ func (a *App) loadConfig() {
 	if cfg.TTS.Threads > 0 {
 		ttsConfig.Threads = normalizeTTSThreads(cfg.TTS.Threads)
 	}
+	ttsConfig.LibraVoice = normalizeLibraVoice(cfg.TTS.LibraVoice)
+	ttsConfig.LibraStyle = normalizeLibraStyle(cfg.TTS.LibraStyle)
+	ttsConfig.LibraPace = normalizeLibraPace(cfg.TTS.LibraPace)
 	ttsConfig.OSVoiceURI = cfg.TTS.OSVoiceURI
 	ttsConfig.OSVoiceName = cfg.TTS.OSVoiceName
 	ttsConfig.OSVoiceLang = cfg.TTS.OSVoiceLang
@@ -572,8 +575,8 @@ func (a *App) Startup(ctx context.Context) {
 		}
 	}()
 
-	// Initialize TTS only when assets are already present.
-	if a.enableTTS && ttsConfig.Engine == "supertonic" && a.CheckAssets() {
+	// Initialize Supertonic ONNX TTS only when ONNX assets are already present.
+	if a.enableTTS && ttsConfig.Engine == "supertonic" && hasRequiredTTSAssets(getTTSAssetsDir()) {
 		if err := InitTTS(getTTSAssetsDir(), ttsConfig.Threads); err != nil {
 			fmt.Printf("Initial TTS Init failed: %v\n", err)
 		}
@@ -607,6 +610,8 @@ func (a *App) Shutdown(ctx context.Context) {
 	stopModelIdleTimers()
 	closeSTTRuntime()
 	unloadIdleTTS()
+	closeSupertonicMLXRuntime()
+	closeLibraTTSRuntime()
 	appleNative.Close()
 	chromeTranslation.Close()
 	installEmbeddingProvider(nil)
@@ -731,6 +736,8 @@ func (a *App) SetEnableTTS(enabled bool) {
 		}
 	} else {
 		destroyTTSRuntime()
+		closeSupertonicMLXRuntime()
+		closeLibraTTSRuntime()
 		applyEmbeddingRuntimeConfig()
 	}
 	a.saveConfig()
@@ -1582,10 +1589,23 @@ func (a *App) SetServerTTSConfig(cfg ServerTTSConfig) {
 	if cfg.OSPitch <= 0 {
 		cfg.OSPitch = 1.0
 	}
+	cfg.LibraVoice = normalizeLibraVoice(cfg.LibraVoice)
+	cfg.LibraStyle = normalizeLibraStyle(cfg.LibraStyle)
+	cfg.LibraPace = normalizeLibraPace(cfg.LibraPace)
 
 	previous := ttsConfig
 	ttsConfig = cfg
 	a.saveConfig()
+
+	if previous.Engine == "libra-tts" && cfg.Engine != "libra-tts" {
+		go closeLibraTTSRuntime()
+	}
+	if previous.Engine == "supertonic-mlx" && cfg.Engine != "supertonic-mlx" {
+		go closeSupertonicMLXRuntime()
+	}
+	if previous.Engine == "supertonic" && (cfg.Engine == "libra-tts" || cfg.Engine == "supertonic-mlx") {
+		go unloadIdleTTS()
+	}
 
 	globalTTSMutex.RLock()
 	ttsUnavailable := globalTTS == nil
@@ -1620,9 +1640,17 @@ func (a *App) SetTTSThreads(threads int) {
 	}
 }
 
-// CheckAssets checks if required assets exist
+// CheckAssets checks if core required model assets exist (EmbeddingGemma 2).
+// Browser (Chrome for Testing) is checked separately via GetBrowserAssetStatus,
+// and TTS engines (Supertonic ONNX / MLX, Libra-TTS) are optional choices.
 func (a *App) CheckAssets() bool {
-	return hasRequiredTTSAssets(getTTSAssetsDir())
+	return isEmbeddingModelInstalled(jevModelID)
+}
+
+func hasAnyLocalTTSAssets() bool {
+	return hasRequiredTTSAssets(getTTSAssetsDir()) ||
+		getSupertonicMLXModelStatus().Installed ||
+		getLibraTTSModelStatus().Installed
 }
 
 func hasRequiredTTSAssets(assetsDir string) bool {
@@ -2005,7 +2033,7 @@ func (a *App) DownloadAssets() error {
 
 func (a *App) GetWelcomeState() WelcomeState {
 	requiresMigration, migrationMessage := detectLegacyStorageNeedsMigration(GetAppDataDir())
-	requiresTTSDownload := !a.CheckAssets()
+	requiresTTSDownload := !hasAnyLocalTTSAssets()
 	showModal := a.alwaysShowWelcome || !a.welcomeDismissed || requiresMigration
 
 	state := WelcomeState{

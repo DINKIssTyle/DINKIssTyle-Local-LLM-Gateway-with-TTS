@@ -118,3 +118,47 @@ func TestGemmaWeatherPlainToolCallExecutesInsteadOfEndingAsText(t *testing.T) {
 		t.Fatalf("weather lookup did not execute: lookups=%d requests=%d output=%s", lookups, requests, recorder.Body.String())
 	}
 }
+
+func TestComputerLoopExtendsBudgetWhenMakingProgress(t *testing.T) {
+	registry := toolruntime.NewRegistry()
+	axCalls := 0
+	err := registry.Register(toolruntime.Definition{
+		Name:        "computer_ax_state",
+		Description: "Fake AX state",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}}}`),
+	}, func(_ context.Context, _ toolruntime.ExecutionContext, args json.RawMessage) (toolruntime.Result, error) {
+		axCalls++
+		return toolruntime.Result{Content: fmt.Sprintf(`{"step":%d,"text_lines":["ok"]}`, axCalls)}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := toolruntime.Default
+	toolruntime.Default = registry
+	defer func() { toolruntime.Default = old }()
+
+	calls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if calls == 36 || body["tools"] == nil {
+			calls++
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"PROGRESS_DONE\"}}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		args := fmt.Sprintf(`{"query":"step-%d"}`, calls)
+		event := map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": fmt.Sprintf("c%d", calls), "type": "function", "function": map[string]any{"name": "computer_ax_state", "arguments": args}}}}}}}
+		encoded, _ := json.Marshal(event)
+		calls++
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", encoded)
+	}))
+	defer upstream.Close()
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest("POST", "/api/chat", strings.NewReader(`{"model":"vision","stream":true,"messages":[{"role":"user","content":"여러 화면을 순차적으로 확인해줘"}]}`))
+	handleChat(recorder, request, &App{llmEndpoint: upstream.URL, llmMode: "standard", enableTools: true}, &AuthManager{users: map[string]*User{}})
+	if axCalls != 36 || !strings.Contains(recorder.Body.String(), "PROGRESS_DONE") {
+		t.Fatalf("expected progressing computer task to extend past 32 turns and finish 36 calls, got axCalls=%d calls=%d", axCalls, calls)
+	}
+}

@@ -9,6 +9,8 @@ import (
 
 var ComputerToolNames = []string{
 	"computer_observe",
+	"computer_ax_state",
+	"computer_browser_dom",
 	"computer_screenshot",
 	"computer_list_apps",
 	"computer_launch_app",
@@ -75,6 +77,27 @@ func registerComputerTools(registry *Registry, controller *computeruse.Controlle
 				"width":        integer("Optional custom zoom region width in pixels (minimum 32)."),
 				"height":       integer("Optional custom zoom region height in pixels (minimum 32)."),
 				"annotate_som": boolean("Draw numbered Set-of-Mark element badges on the image (default true)."),
+			},
+			[]string{}, true, false,
+		},
+		{
+			"computer_ax_state", "ax_state",
+			"Fast, image-free macOS Accessibility tree reader (getAXState equivalent). Enables Chromium/Electron web accessibility automatically and returns structured text lines and UI elements (roles, labels, values, coordinates) from the frontmost app or a specified PID without capturing a screenshot. Ideal for reading small text, messages, lists, or finding UI labels quickly.",
+			map[string]any{
+				"pid":       integer("Optional target application PID from computer_list_apps. Omit to inspect the frontmost application."),
+				"query":     str("Optional case-insensitive keyword filter to return only matching text and UI elements."),
+				"max_depth": integer("Optional tree traversal depth (default 14, max 24)."),
+				"max_nodes": integer("Optional maximum matching elements to return (default 150, max 300)."),
+			},
+			[]string{}, true, false,
+		},
+		{
+			"computer_browser_dom", "browser_dom",
+			"Read the active tab list, URL, title, and DOM text/interactive elements snapshot (playwright.domSnapshot equivalent) from Chrome, Safari, Edge, Brave, or Arc on the gateway host Mac without image OCR. Works best for web apps like Google Chat, Gmail, Slack Web, or documentation pages.",
+			map[string]any{
+				"browser":   map[string]any{"type": "string", "enum": []string{"chrome", "safari", "edge", "brave", "arc"}, "description": "Optional browser name. Omit to auto-detect from the frontmost app (defaults to Chrome)."},
+				"query":     str("Optional keyword to focus the returned DOM text and elements around matching lines."),
+				"max_chars": integer("Optional max characters of extracted page text (default 6000, max 16000)."),
 			},
 			[]string{}, true, false,
 		},

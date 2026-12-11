@@ -277,6 +277,9 @@ export namespace core {
 	    voiceStyle: string;
 	    speed: number;
 	    threads: number;
+	    libraVoice?: string;
+	    libraStyle?: string;
+	    libraPace?: string;
 	    osVoiceURI?: string;
 	    osVoiceName?: string;
 	    osVoiceLang?: string;
@@ -293,6 +296,9 @@ export namespace core {
 	        this.voiceStyle = source["voiceStyle"];
 	        this.speed = source["speed"];
 	        this.threads = source["threads"];
+	        this.libraVoice = source["libraVoice"];
+	        this.libraStyle = source["libraStyle"];
+	        this.libraPace = source["libraPace"];
 	        this.osVoiceURI = source["osVoiceURI"];
 	        this.osVoiceName = source["osVoiceName"];
 	        this.osVoiceLang = source["osVoiceLang"];

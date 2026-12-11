@@ -44,7 +44,7 @@ var takeoverIndicators = []string{
 
 func assessDesktopActionRisk(tool string, args json.RawMessage, snap *computeruse.ObservationSnapshot, confirmAllWrites bool) desktopRiskAssessment {
 	switch tool {
-	case "computer_observe", "computer_screenshot", "computer_list_apps", "computer_wait", "computer_hover", "computer_scroll":
+	case "computer_observe", "computer_ax_state", "computer_browser_dom", "computer_screenshot", "computer_list_apps", "computer_wait", "computer_hover", "computer_scroll":
 		return desktopRiskAssessment{Tier: 0, Level: "safe"}
 	}
 

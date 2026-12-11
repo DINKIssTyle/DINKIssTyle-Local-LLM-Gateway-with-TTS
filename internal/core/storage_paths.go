@@ -16,6 +16,8 @@ const (
 	sttDirName                = "stt"
 	supertonic2DirName        = "supertonic2"
 	supertonic3DirName        = "supertonic3"
+	supertonic3MLXDirName     = "supertonic3-mlx"
+	libraTTSDirName           = "libra-tts"
 	embeddingsDirName         = "embeddings"
 	runtimeDirName            = "runtime"
 	onnxRuntimeDirName        = "onnxruntime"
@@ -69,6 +71,14 @@ func getManagedAssetsRootDir() string {
 
 func getWritableTTSAssetsDir() string {
 	return joinAppDataPath(assetsDirName, ttsDirName, supertonic3DirName)
+}
+
+func getWritableSupertonicMLXAssetsDir() string {
+	return joinAppDataPath(assetsDirName, ttsDirName, supertonic3MLXDirName)
+}
+
+func getWritableLibraTTSAssetsDir() string {
+	return joinAppDataPath(assetsDirName, ttsDirName, libraTTSDirName)
 }
 
 func getWritableSTTAssetsDir(modelID string) string {

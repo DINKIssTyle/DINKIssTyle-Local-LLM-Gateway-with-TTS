@@ -460,11 +460,13 @@
 
                     <div class="setting-item">
                         <label data-i18n="setting.ttsEngine.label">TTS Engine</label>
-                        <p class="setting-desc" data-i18n="setting.ttsEngine.desc">Supertonic 3 또는 운영체제 기본 음성을 선택합니다.
+                        <p class="setting-desc" data-i18n="setting.ttsEngine.desc">사용할 로컬 TTS 엔진(Supertonic 3, Libra-TTS) 또는 운영체제 기본 음성을 선택합니다.
                         </p>
                         <select id="cfg-tts-engine">
                             <option value="supertonic" data-i18n="setting.ttsEngine.option.supertonic">Supertonic 3 (Server)</option>
+                            <option value="supertonic-mlx" data-i18n="setting.ttsEngine.option.supertonicMLX">Supertonic 3 MLX (Server)</option>
                             <option value="supertonic-ondevice" data-i18n="setting.ttsEngine.option.supertonicOnDevice">Supertonic 3 (On Device)</option>
+                            <option value="libra-tts" data-i18n="setting.ttsEngine.option.libra">Libra-TTS (Server)</option>
                             <option value="os" data-i18n="setting.ttsEngine.option.os">OS TTS</option>
                         </select>
                     </div>
@@ -484,6 +486,51 @@
                             <input type="range" id="cfg-tts-speed" min="0.7" max="2.0" step="0.05" value="0.9">
                             <span class="slider-value" id="speed-val">0.9</span>
                         </div>
+                    </div>
+
+                    <div class="setting-item" id="container-tts-libra-voice" style="display:none;">
+                        <label data-i18n="setting.libraVoice.label">Libra-TTS Voice</label>
+                        <p class="setting-desc" data-i18n="setting.libraVoice.desc">Libra-TTS 화자를 선택합니다.</p>
+                        <select id="cfg-libra-voice">
+                            <option value="nina">Nina (Female)</option>
+                            <option value="sofia">Sofia (Female)</option>
+                            <option value="aliya">Aliya (Female)</option>
+                            <option value="maya">Maya (Female)</option>
+                            <option value="omar">Omar (Male)</option>
+                            <option value="jon">Jon (Male)</option>
+                            <option value="bob">Bob (Male)</option>
+                            <option value="sam">Sam (Male)</option>
+                        </select>
+                    </div>
+
+                    <div class="setting-item" id="container-tts-libra-style" style="display:none;">
+                        <label data-i18n="setting.libraStyle.label">Libra-TTS Style</label>
+                        <p class="setting-desc" data-i18n="setting.libraStyle.desc">Libra-TTS 발화 스타일(감정/톤)을 선택합니다.</p>
+                        <select id="cfg-libra-style">
+                            <option value="" data-i18n="setting.libraStyle.option.default">기본 (Default)</option>
+                            <option value="warm">Warm</option>
+                            <option value="cheerful">Cheerful</option>
+                            <option value="excited">Excited</option>
+                            <option value="sad">Sad</option>
+                            <option value="frightened">Frightened</option>
+                            <option value="calm">Calm</option>
+                            <option value="serious">Serious</option>
+                            <option value="wry">Wry</option>
+                            <option value="tender">Tender</option>
+                            <option value="whispering">Whispering</option>
+                            <option value="dramatic">Dramatic</option>
+                            <option value="documentary">Documentary</option>
+                        </select>
+                    </div>
+
+                    <div class="setting-item" id="container-tts-libra-pace" style="display:none;">
+                        <label data-i18n="setting.libraPace.label">Libra-TTS Pace</label>
+                        <p class="setting-desc" data-i18n="setting.libraPace.desc">Libra-TTS 발화 속도(빠르기)를 선택합니다.</p>
+                        <select id="cfg-libra-pace">
+                            <option value="normal" data-i18n="setting.libraPace.option.normal">보통 (Normal)</option>
+                            <option value="slow" data-i18n="setting.libraPace.option.slow">느리게 (Slow)</option>
+                            <option value="fast" data-i18n="setting.libraPace.option.fast">빠르게 (Fast)</option>
+                        </select>
                     </div>
 
                     <div class="setting-item" id="container-tts-os-voice">
@@ -519,6 +566,7 @@
                             <option value="en">English</option>
                             <option value="ko">한국어</option>
                             <option value="ja">日本語</option>
+                            <option value="zh" id="opt-tts-lang-zh">中文 (Libra-TTS)</option>
                             <option value="ar">العربية</option>
                             <option value="bg">Български</option>
                             <option value="cs">Čeština</option>

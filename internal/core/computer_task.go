@@ -187,7 +187,7 @@ func isStateChangingDesktopTool(tool string) bool {
 func latestObservationID(receipts []chatharness.DesktopReceipt) string {
 	for i := len(receipts) - 1; i >= 0; i-- {
 		r := receipts[i]
-		if r.Tool == "computer_screenshot" {
+		if r.Tool == "computer_screenshot" || r.Tool == "computer_ax_state" || r.Tool == "computer_browser_dom" {
 			continue
 		}
 		if r.Tool != "computer_observe" {
@@ -292,7 +292,7 @@ func desktopReviewSchema(tools []promptkit.ToolDefinition, task chatharness.Desk
 		eligible := []int{}
 		lastInput := 0
 		for _, r := range receipts {
-			if r.Tool != "computer_observe" && r.Tool != "computer_list_apps" && r.Tool != "computer_screenshot" {
+			if r.Tool != "computer_observe" && r.Tool != "computer_list_apps" && r.Tool != "computer_screenshot" && r.Tool != "computer_ax_state" && r.Tool != "computer_browser_dom" {
 				lastInput = r.ID
 			}
 		}
@@ -455,7 +455,7 @@ func desktopAvailableTools(tools []promptkit.ToolDefinition, task chatharness.De
 		}
 	} else {
 		last := receipts[len(receipts)-1]
-		if last.Tool != "computer_observe" && last.Tool != "computer_list_apps" && last.Tool != "computer_screenshot" {
+		if last.Tool != "computer_observe" && last.Tool != "computer_list_apps" && last.Tool != "computer_screenshot" && last.Tool != "computer_ax_state" && last.Tool != "computer_browser_dom" {
 			required = "computer_observe"
 		}
 	}
@@ -472,7 +472,7 @@ func desktopAvailableTools(tools []promptkit.ToolDefinition, task chatharness.De
 		if r.Success && r.Tool == "computer_list_apps" {
 			lastList = r.ID
 		}
-		if r.Tool != "computer_list_apps" && r.Tool != "computer_observe" && r.Tool != "computer_screenshot" {
+		if r.Tool != "computer_list_apps" && r.Tool != "computer_observe" && r.Tool != "computer_screenshot" && r.Tool != "computer_ax_state" && r.Tool != "computer_browser_dom" {
 			lastChange = r.ID
 		}
 	}
@@ -603,6 +603,10 @@ func runDesktopTask(ctx context.Context, m desktopTaskModel, question, history s
 	failures := map[int]int{}
 	ownerKey := execCtx.UserID + ":" + execCtx.RequestID
 	lastUnchangedActionSig := ""
+	lastActionSig := ""
+	consecutiveNoProgress := 0
+	actionLimit := 32
+	const maxDesktopActionLimit = 128
 	action := 0
 
 	performAutoObserve := func(settle time.Duration) {
@@ -650,7 +654,7 @@ func runDesktopTask(ctx context.Context, m desktopTaskModel, question, history s
 		progress()
 	}
 
-	for action <= 32 {
+	for action <= actionLimit {
 		if taskCtx.Err() != nil {
 			task.Status = "cancelled"
 			task.PendingConfirmation = nil
@@ -741,14 +745,14 @@ func runDesktopTask(ctx context.Context, m desktopTaskModel, question, history s
 			}
 			return true, decision.Answer
 		}
-		if action == 32 {
+		if action >= actionLimit {
 			task.Status = "blocked"
 			task.Reason = "작업 실행 횟수 제한에 도달했습니다. 미완료 단계가 남아 있습니다."
 			progress()
 			return true, task.Reason
 		}
 		args := decision.Arguments
-		if id := latestObservationID(receipts); id != "" && decision.NextTool != "computer_observe" && decision.NextTool != "computer_screenshot" && decision.NextTool != "computer_list_apps" && decision.NextTool != "computer_launch_app" && decision.NextTool != "computer_switch_app" && decision.NextTool != "computer_wait" {
+		if id := latestObservationID(receipts); id != "" && decision.NextTool != "computer_observe" && decision.NextTool != "computer_ax_state" && decision.NextTool != "computer_browser_dom" && decision.NextTool != "computer_screenshot" && decision.NextTool != "computer_list_apps" && decision.NextTool != "computer_launch_app" && decision.NextTool != "computer_switch_app" && decision.NextTool != "computer_wait" {
 			var fields map[string]any
 			if json.Unmarshal(args, &fields) == nil && fields != nil {
 				fields["observation_id"] = id
@@ -909,7 +913,10 @@ func runDesktopTask(ctx context.Context, m desktopTaskModel, question, history s
 		}
 		// Auto-Observe after every successful state-changing action to cut VLM
 		// review turns roughly in half and immediately detect stuck/no-op inputs.
-		if success && isStateChangingDesktopTool(decision.NextTool) && action < 32 {
+		actionSig := decision.NextTool + ":" + string(decision.Arguments)
+		madeProgress := success && actionSig != lastActionSig
+		lastActionSig = actionSig
+		if success && isStateChangingDesktopTool(decision.NextTool) && action < actionLimit {
 			settle := desktopAutoObserveSettle
 			if decision.NextTool == "computer_launch_app" || decision.NextTool == "computer_switch_app" {
 				settle = settle * 2
@@ -920,16 +927,31 @@ func runDesktopTask(ctx context.Context, m desktopTaskModel, question, history s
 			performAutoObserve(settle)
 			if len(receipts) > 0 && receipts[len(receipts)-1].Tool == "computer_observe" && receipts[len(receipts)-1].Success {
 				if observationScreenUnchanged(receipts[len(receipts)-1].Result) {
-					sig := decision.NextTool + ":" + string(decision.Arguments)
-					if sig == lastUnchangedActionSig {
+					madeProgress = false
+					if actionSig == lastUnchangedActionSig {
 						validation = "Warning: the same action produced no visual change twice. Choose a different element_id, scroll, zoom, or keyboard shortcut."
 					} else {
 						validation = "Notice: the screen did not visually change after the last action. Verify whether the target was focused or try an alternative element_id/scroll."
 					}
-					lastUnchangedActionSig = sig
+					lastUnchangedActionSig = actionSig
 				} else {
 					lastUnchangedActionSig = ""
+					madeProgress = true
 				}
+			}
+		}
+		if madeProgress {
+			consecutiveNoProgress = 0
+			if action >= actionLimit-6 && actionLimit < maxDesktopActionLimit {
+				actionLimit = min(maxDesktopActionLimit, actionLimit+16)
+			}
+		} else {
+			consecutiveNoProgress++
+			if consecutiveNoProgress >= 5 {
+				task.Status = "blocked"
+				task.Reason = "화면 변화나 진전 없이 같은 조작이 반복되어 무한 루프 방지를 위해 중단했습니다."
+				progress()
+				return true, task.Reason
 			}
 		}
 	}

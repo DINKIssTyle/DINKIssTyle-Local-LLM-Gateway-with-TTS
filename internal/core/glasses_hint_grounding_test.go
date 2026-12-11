@@ -93,7 +93,7 @@ func TestHintGroundingUnknownNamesRequireEvidence(t *testing.T) {
 	if err == nil || calls != 1 {
 		t.Fatalf("%+v calls=%d err=%v", proof, calls, err)
 	}
-	if strings.Contains(proof.Records[0].Text, "달무늬 소자") {
+	if len(proof.Records) > 0 && strings.Contains(proof.Records[0].Text, "달무늬 소자") {
 		t.Fatal("search query mistaken for source evidence")
 	}
 	req.AllowWeb = false

@@ -104,6 +104,11 @@ type Request struct {
 	WindowOnly    bool         `json:"window_only,omitempty"`
 	Region        string       `json:"region,omitempty"`
 	DesktopCrop   *DesktopRect `json:"desktop_crop,omitempty"`
+	Query         string       `json:"query,omitempty"`
+	MaxDepth      int          `json:"max_depth,omitempty"`
+	MaxNodes      int          `json:"max_nodes,omitempty"`
+	Browser       string       `json:"browser,omitempty"`
+	MaxChars      int          `json:"max_chars,omitempty"`
 }
 
 type Display struct {
@@ -281,7 +286,7 @@ func (c *Controller) Call(ctx context.Context, owner, action string, req Request
 	if action == "screenshot" {
 		return c.handleScreenshotLocked(ctx, owner, req)
 	}
-	if action == "list_apps" {
+	if action == "list_apps" || action == "ax_state" || action == "browser_dom" {
 		raw, err := c.backend.Execute(ctx, action, req)
 		return Output{Text: string(raw)}, err
 	}
@@ -684,6 +689,20 @@ func validate(action string, r Request) error {
 			}
 		}
 	case "list_apps":
+	case "ax_state":
+		if r.PID < 0 || r.PID > 2147483647 {
+			return fmt.Errorf("pid must be a non-negative running application PID")
+		}
+		if r.MaxDepth < 0 || r.MaxDepth > 24 {
+			return fmt.Errorf("max_depth must be between 1 and 24")
+		}
+		if r.MaxNodes < 0 || r.MaxNodes > 300 {
+			return fmt.Errorf("max_nodes must be between 1 and 300")
+		}
+	case "browser_dom":
+		if r.MaxChars < 0 || r.MaxChars > 16000 {
+			return fmt.Errorf("max_chars must be between 100 and 16000")
+		}
 	case "wait":
 		if r.Seconds < 1 || r.Seconds > 15 {
 			return fmt.Errorf("seconds must be between 1 and 15")

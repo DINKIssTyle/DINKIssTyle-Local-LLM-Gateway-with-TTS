@@ -280,3 +280,29 @@ func TestWindowOnlyAndRegionPresetNativeRetinaCropMapping(t *testing.T) {
 		t.Fatal("invalid region preset should fail validation")
 	}
 }
+
+func TestAXStateAndBrowserDOMAreReadOnlyAndPreserveObservation(t *testing.T) {
+	b := &takeoverBackend{
+		elements: []UIElement{{ID: "e1", Role: "AXButton", Label: "OK", Enabled: true, X: 100, Y: 100, Width: 40, Height: 20}},
+	}
+	c := New(b)
+	id := observeID(t, c, "u1")
+
+	if _, err := c.Call(context.Background(), "u1", "ax_state", Request{Query: "선영", MaxDepth: 16, MaxNodes: 200}); err != nil {
+		t.Fatalf("ax_state failed: %v", err)
+	}
+	if _, err := c.Call(context.Background(), "u1", "browser_dom", Request{Browser: "chrome", Query: "선영", MaxChars: 4000}); err != nil {
+		t.Fatalf("browser_dom failed: %v", err)
+	}
+	// Neither read-only inspection call should consume the active observation_id.
+	if _, err := c.Call(context.Background(), "u1", "click", Request{ObservationID: id, ElementID: "e1"}); err != nil {
+		t.Fatalf("observation_id was unexpectedly invalidated by ax_state/browser_dom: %v", err)
+	}
+	// Bounds validation.
+	if _, err := c.Call(context.Background(), "u1", "ax_state", Request{MaxDepth: 99}); err == nil {
+		t.Fatal("ax_state max_depth=99 should fail validation")
+	}
+	if _, err := c.Call(context.Background(), "u1", "browser_dom", Request{MaxChars: 50000}); err == nil {
+		t.Fatal("browser_dom max_chars=50000 should fail validation")
+	}
+}

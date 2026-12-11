@@ -221,6 +221,51 @@ func (a *App) getManagedModelDownloadPlan(key string) (ManagedModelStatus, []Dow
 			}
 			return nil
 		}, nil
+	case supertonicMLXModelKey:
+		if !supertonicMLXSupported() {
+			return ManagedModelStatus{}, nil, nil, fmt.Errorf("Supertonic 3 MLX requires Apple Silicon macOS")
+		}
+		status := getSupertonicMLXModelStatus()
+		assetsDir := getWritableSupertonicMLXAssetsDir()
+		baseURL := supertonicMLXModelURL + "/resolve/" + supertonicMLXModelRevision
+		specs := make([]DownloadFileSpec, 0, len(supertonicMLXFiles()))
+		for _, rel := range supertonicMLXFiles() {
+			specs = append(specs, DownloadFileSpec{
+				URL:      baseURL + "/" + rel,
+				DestPath: filepath.Join(assetsDir, filepath.FromSlash(rel)),
+				Label:    rel,
+			})
+		}
+		return status, specs, func() error {
+			if err := installSupertonicMLXDependencies(); err != nil {
+				return err
+			}
+			if a.ctx != nil {
+				wruntime.EventsEmit(a.ctx, "assets-ready")
+			}
+			return nil
+		}, nil
+	case libraTTSModelKey:
+		status := getLibraTTSModelStatus()
+		assetsDir := getWritableLibraTTSAssetsDir()
+		baseURL := libraTTSModelURL + "/resolve/" + libraTTSModelRevision
+		specs := make([]DownloadFileSpec, 0, len(libraTTSFiles()))
+		for _, rel := range libraTTSFiles() {
+			specs = append(specs, DownloadFileSpec{
+				URL:      baseURL + "/" + rel,
+				DestPath: filepath.Join(assetsDir, filepath.FromSlash(rel)),
+				Label:    rel,
+			})
+		}
+		return status, specs, func() error {
+			if err := installLibraTTSDependencies(); err != nil {
+				return err
+			}
+			if a.ctx != nil {
+				wruntime.EventsEmit(a.ctx, "assets-ready")
+			}
+			return nil
+		}, nil
 	case "embedding:" + jevModelID:
 		cfg := defaultEmbeddingConfig()
 		status := getEmbeddingModelStatus(cfg)

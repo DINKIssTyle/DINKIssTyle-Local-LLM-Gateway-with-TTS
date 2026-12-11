@@ -31,8 +31,11 @@ let config = {
     chunkSize: 300,        // Default: 300 (paragraph-first smart chunking)
     ttsChunkingVersion: 2,
     systemPrompt: 'You are a helpful AI assistant.',
-    ttsEngine: 'supertonic', // 'supertonic', 'supertonic-ondevice', or 'os'
+    ttsEngine: 'supertonic', // 'supertonic', 'supertonic-mlx', 'supertonic-ondevice', 'libra-tts', or 'os'
     ttsVoice: 'F1',        // Default: F1
+    libraVoice: 'nina',    // Default Libra-TTS voice
+    libraStyle: '',        // Default Libra-TTS speaking style
+    libraPace: 'normal',   // Default Libra-TTS pace ('normal', 'slow', 'fast')
     ttsSpeed: 0.9,         // Default: 0.9 (native Supertonic synthesis speed)
     ttsSpeedVersion: 2,
     autoTTS: false,        // Default: False (Auto-play)
@@ -655,6 +658,7 @@ class StreamState {
         this.hadToolActivity = false;
         this.hadAssistantContent = false;
         this.speechResetForTool = false;
+        this.preservedToolSpeech = '';
         this.finalSpeechSynced = false;
         this.finalizeError = null;
         this.lastServerCompletion = null;
@@ -943,6 +947,21 @@ function shouldReplaceStreamingTTSWithFinal(spokenRaw, finalRaw, hadToolActivity
     return true;
 }
 
+function getUnspokenFinalSuffix(spokenRaw, finalRaw) {
+    const cleanFinal = cleanTextForTTS(finalRaw || '').replace(/\s+/g, ' ').trim();
+    const cleanSpoken = cleanTextForTTS(spokenRaw || '').replace(/\s+/g, ' ').trim();
+    if (!cleanFinal || !cleanSpoken) return null;
+    if (cleanFinal === cleanSpoken) return '';
+    if (!cleanFinal.startsWith(cleanSpoken)) return null;
+    const nextChar = cleanFinal.charAt(cleanSpoken.length);
+    const prevChar = cleanSpoken.charAt(cleanSpoken.length - 1);
+    const cleanBoundary = !nextChar
+        || /\s/.test(nextChar)
+        || /[.!?。！？,;:)\]}"'”]/.test(prevChar);
+    if (!cleanBoundary) return null;
+    return cleanFinal.slice(cleanSpoken.length).trim();
+}
+
 function syncFinalizedStreamingTTS(ctx, finalText) {
     if (!ctx?.useStreamingTTS || ctx.finalSpeechSynced) return;
     const cleanFinal = cleanTextForTTS(finalText || '').trim();
@@ -954,13 +973,34 @@ function syncFinalizedStreamingTTS(ctx, finalText) {
         ctx.finalSpeechSynced = true;
         return;
     }
+    const unspokenSuffix = getUnspokenFinalSuffix(ctx.speechBuffer, finalText);
+    if (unspokenSuffix !== null) {
+        if (unspokenSuffix) {
+            if (ctx.speechBuffer && !/\s$/.test(ctx.speechBuffer)) {
+                ctx.speechBuffer += ' ';
+            }
+            ctx.speechBuffer += unspokenSuffix;
+        }
+        ctx.finalSpeechSynced = true;
+        finalizeStreamingTTS(ctx.speechBuffer);
+        return;
+    }
     if (shouldReplaceStreamingTTSWithFinal(ctx.speechBuffer, finalText, ctx.hadToolActivity)) {
         const msgEl = document.getElementById(ctx.elementId);
         const speakBtn = msgEl?.querySelector('.speak-btn') || null;
+        const postPreambleSuffix = ctx.preservedToolSpeech
+            ? getUnspokenFinalSuffix(ctx.preservedToolSpeech, finalText)
+            : null;
         stopAllAudio();
         ctx.speechBuffer = finalText;
         ctx.speechResetForTool = false;
         ctx.finalSpeechSynced = true;
+        if (postPreambleSuffix !== null) {
+            if (postPreambleSuffix) {
+                speakMessage(postPreambleSuffix, speakBtn);
+            }
+            return;
+        }
         speakMessage(finalText, speakBtn);
         return;
     }
@@ -1171,10 +1211,19 @@ async function handleStreamEvent(json, ctx) {
                 updateActivityShell(elementId, { phase: 'working', summary: toolSummary, elapsedMs: procMs });
             }
             setToolCardState(elementId, 'running', '', null, ctx.lastToolCallHtml);
-            if (!config.keepToolPreamble && ctx.useStreamingTTS && ctx.speechBuffer.trim()) {
-                stopAllAudio();
-                ctx.speechBuffer = '';
-                ctx.speechResetForTool = true;
+            if (ctx.useStreamingTTS && ctx.speechBuffer.trim()) {
+                if (config.keepToolPreamble) {
+                    if (!ctx.speechBuffer.endsWith('\n\n')) {
+                        ctx.speechBuffer += ctx.speechBuffer.endsWith('\n') ? '\n' : '\n\n';
+                    }
+                    ctx.preservedToolSpeech = ctx.speechBuffer;
+                    feedStreamingTTS(ctx.speechBuffer);
+                } else {
+                    stopAllAudio();
+                    ctx.speechBuffer = '';
+                    ctx.preservedToolSpeech = '';
+                    ctx.speechResetForTool = true;
+                }
             }
         } else if (eventType === 'tool_call.name') {
             ctx.lastToolCallHtml = json.tool_name || json.tool || ctx.lastToolCallHtml || 'Tool';
@@ -3508,7 +3557,7 @@ function loadConfig() {
 
     config.webTheme = normalizeWebTheme(config.webTheme);
     applyWebTheme({ forceMermaid: true });
-    config.ttsEngine = ['supertonic', 'supertonic-ondevice', 'os'].includes(config.ttsEngine)
+    config.ttsEngine = ['supertonic', 'supertonic-mlx', 'supertonic-ondevice', 'libra-tts', 'os'].includes(config.ttsEngine)
         ? config.ttsEngine
         : 'supertonic';
     config.temperature = normalizeTemperatureValue(config.temperature, null);
@@ -3582,6 +3631,12 @@ function loadConfig() {
     const voiceInputAutoTTSEl = document.getElementById('cfg-voice-input-auto-tts');
     if (voiceInputAutoTTSEl) voiceInputAutoTTSEl.checked = config.voiceInputAutoTTS !== false;
     document.getElementById('cfg-tts-engine').value = config.ttsEngine || 'supertonic';
+    const libraVoiceEl = document.getElementById('cfg-libra-voice');
+    if (libraVoiceEl) libraVoiceEl.value = config.libraVoice || 'nina';
+    const libraStyleEl = document.getElementById('cfg-libra-style');
+    if (libraStyleEl) libraStyleEl.value = config.libraStyle || '';
+    const libraPaceEl = document.getElementById('cfg-libra-pace');
+    if (libraPaceEl) libraPaceEl.value = config.libraPace || 'normal';
     document.getElementById('cfg-tts-lang').value = config.ttsLang;
     document.getElementById('cfg-enable-embeddings').checked = config.enableEmbeddings || false;
     const chunkSizeEl = document.getElementById('cfg-chunk-size');
@@ -3738,7 +3793,7 @@ function setupSettingsListeners() {
     }
 
     // Selects & Inputs: save on change
-    const autoSaveIds = ['cfg-api', 'cfg-tts-lang', 'cfg-tts-voice', 'cfg-os-tts-voice', 'cfg-tts-format', 'cfg-chunk-size', 'cfg-system-prompt', 'cfg-llm-mode', 'cfg-context-strategy', 'cfg-show-reasoning-control', 'cfg-force-show-reasoning-control', 'cfg-stateful-turn-limit', 'cfg-stateful-char-budget', 'cfg-stateful-token-budget', 'cfg-secondary-model', 'cfg-tts-engine', 'cfg-web-theme', 'cfg-streaming-scroll-mode', 'cfg-markdown-render-mode', 'cfg-auto-dismiss-mobile-keyboard', 'cfg-enable-haptics', 'cfg-mic-layout', 'cfg-stt-method', 'cfg-stt-transcript-mode', 'cfg-stt-continuous'];
+    const autoSaveIds = ['cfg-api', 'cfg-tts-lang', 'cfg-tts-voice', 'cfg-libra-voice', 'cfg-libra-style', 'cfg-libra-pace', 'cfg-os-tts-voice', 'cfg-tts-format', 'cfg-chunk-size', 'cfg-system-prompt', 'cfg-llm-mode', 'cfg-context-strategy', 'cfg-show-reasoning-control', 'cfg-force-show-reasoning-control', 'cfg-stateful-turn-limit', 'cfg-stateful-char-budget', 'cfg-stateful-token-budget', 'cfg-secondary-model', 'cfg-tts-engine', 'cfg-web-theme', 'cfg-streaming-scroll-mode', 'cfg-markdown-render-mode', 'cfg-auto-dismiss-mobile-keyboard', 'cfg-enable-haptics', 'cfg-mic-layout', 'cfg-stt-method', 'cfg-stt-transcript-mode', 'cfg-stt-continuous'];
     autoSaveIds.forEach(id => {
         const el = document.getElementById(id);
         if (el) el.onchange = () => saveConfig(false);
@@ -3858,6 +3913,9 @@ async function reloadExternalFiles() {
 function saveConfig(closeModal = true) {
     const previousVoice = config.ttsVoice;
     const previousEngine = config.ttsEngine;
+    const previousLibraVoice = config.libraVoice;
+    const previousLibraStyle = config.libraStyle;
+    const previousLibraPace = config.libraPace;
     const cfgApiEl = document.getElementById('cfg-api');
     // Sanitize Endpoint: Trim whitespace and trailing slash
     let endpoint = cfgApiEl ? cfgApiEl.value.trim() : config.apiEndpoint;
@@ -3934,6 +3992,12 @@ function saveConfig(closeModal = true) {
     if (chunkSizeEl) config.chunkSize = parseInt(chunkSizeEl.value, 10) || 300;
     config.systemPrompt = document.getElementById('cfg-system-prompt').value.trim() || 'You are a helpful AI assistant.';
     config.ttsVoice = document.getElementById('cfg-tts-voice').value;
+    const libraVoiceSaveEl = document.getElementById('cfg-libra-voice');
+    if (libraVoiceSaveEl) config.libraVoice = libraVoiceSaveEl.value || 'nina';
+    const libraStyleSaveEl = document.getElementById('cfg-libra-style');
+    if (libraStyleSaveEl) config.libraStyle = libraStyleSaveEl.value || '';
+    const libraPaceSaveEl = document.getElementById('cfg-libra-pace');
+    if (libraPaceSaveEl) config.libraPace = libraPaceSaveEl.value || 'normal';
     config.ttsSpeed = Math.max(0.7, Math.min(2.0, parseFloat(document.getElementById('cfg-tts-speed').value) || 0.9));
     config.ttsSteps = Math.max(1, Math.min(20, parseInt(document.getElementById('cfg-tts-steps').value, 10) || 5));
     config.ttsThreads = Math.max(1, Math.min(4, parseInt(document.getElementById('cfg-tts-threads').value, 10) || 4));
@@ -3945,7 +4009,13 @@ function saveConfig(closeModal = true) {
     updateSettingsVisibility();
     updateTTSSettingsVisibility();
     
-    if (config.ttsVoice !== previousVoice || config.ttsEngine !== previousEngine) {
+    if (
+        config.ttsVoice !== previousVoice ||
+        config.ttsEngine !== previousEngine ||
+        config.libraVoice !== previousLibraVoice ||
+        config.libraStyle !== previousLibraStyle ||
+        config.libraPace !== previousLibraPace
+    ) {
         clearTTSAudioCache();
     }
     
@@ -3978,6 +4048,9 @@ function saveConfig(closeModal = true) {
             voiceStyle: config.ttsVoice,
             speed: config.ttsSpeed,
             threads: config.ttsThreads,
+            libraVoice: config.libraVoice || 'nina',
+            libraStyle: config.libraStyle || '',
+            libraPace: config.libraPace || 'normal',
             osVoiceURI: config.osTtsVoiceURI,
             osVoiceName: config.osTtsVoiceName,
             osVoiceLang: config.osTtsVoiceLang,

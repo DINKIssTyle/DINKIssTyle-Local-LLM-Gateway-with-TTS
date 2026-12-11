@@ -145,6 +145,17 @@ test('cleanTextForTTS strips trailing Korean/English sources blocks and bare URL
 
         const streamingHeadingOnly = '리센느는 5인조 걸그룹입니다.\n\n검색 출처:';
         assert.equal(harness.controller.cleanTextForTTS(streamingHeadingOnly), '리센느는 5인조 걸그룹입니다.');
+
+        const emojiAndBullets = [
+            '🎉 안녕하세요! 🚀',
+            '- 첫 번째 내용 😊',
+            '- 두 번째 내용 🔥',
+            '- 세 번째 내용.'
+        ].join('\n');
+        assert.equal(
+            harness.controller.cleanTextForTTS(emojiAndBullets),
+            '안녕하세요! 첫 번째 내용. 두 번째 내용. 세 번째 내용.'
+        );
     } finally {
         harness.cleanup();
     }

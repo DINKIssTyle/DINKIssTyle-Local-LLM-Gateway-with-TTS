@@ -306,6 +306,7 @@
             .replace(/(?:\b|[/?#&])(?:%[0-9a-fA-F]{2}){2,}[^\s<>"'\)\]}]*/gu, ' ')
             .replace(/[\[［【]\s*\d+(?:\s*[-–—,]\s*\d+)*\s*[\]］】]/gu, ' ')
             .replace(/\[(?:citation needed|출처 필요)\]/giu, ' ')
+            .replace(/(?:\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:\uFE0F|\uFE0E|\u200D\p{Extended_Pictographic}|[\u{1F3FB}-\u{1F3FF}]|\u20E3)*|[\u2600-\u27BF]\uFE0F?|\u200D|\uFE0F|\uFE0E|\u20E3|[\u{E0020}-\u{E007F}])/gu, ' ')
             .replace(/\(\s*\)/g, ' ')
             .replace(/\[\s*\]/g, ' ')
             .replace(/\s+/g, ' ')

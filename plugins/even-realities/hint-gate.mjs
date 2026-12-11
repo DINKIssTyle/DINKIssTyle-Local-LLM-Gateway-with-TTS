@@ -182,7 +182,7 @@ export class HintGate {
       // transcript_changed by attempting to bind their absent evidence.
       if(!decision.hint){
         if(decision.reason==='embedding_busy' && !this.pending && !job.retry)this.pending={...job,retry:true,due:this.now()+2000};
-        const reasons={embedding_disabled:'임베딩 비활성 · 전사만 계속',embedding_unavailable:'임베딩 준비 필요 · 전사만 계속',jev_required:'EmbeddingGemma 2 + JEV 필요',embedding_busy:'임베딩 사용 중 · 다음 발화에서 재판별'};
+        const reasons={embedding_disabled:'임베딩 비활성 · 전사만 계속',embedding_unavailable:'임베딩 준비 필요 · 전사만 계속',jev_required:'ONNX 리랭커 또는 EmbeddingGemma 2 필요',embedding_busy:'임베딩 사용 중 · 다음 발화에서 재판별'};
         this.onStatus(reasons[decision.reason] || (decision.reason?.startsWith('judge_')?'판별 실패 · 전사 계속':`${decision.reason==='uncertain'?'힌트 보류':'힌트 대기'} · 최근 ${job.windowCount}개 발화 / ${Array.from(job.text).length}자 판별`));
         return;
       }

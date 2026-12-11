@@ -3053,6 +3053,9 @@ type ServerTTSConfig struct {
 	VoiceStyle  string  `json:"voiceStyle"`
 	Speed       float32 `json:"speed"`
 	Threads     int     `json:"threads"`
+	LibraVoice  string  `json:"libraVoice,omitempty"`
+	LibraStyle  string  `json:"libraStyle,omitempty"`
+	LibraPace   string  `json:"libraPace,omitempty"`
 	OSVoiceURI  string  `json:"osVoiceURI,omitempty"`
 	OSVoiceName string  `json:"osVoiceName,omitempty"`
 	OSVoiceLang string  `json:"osVoiceLang,omitempty"`
@@ -6842,6 +6845,10 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 
 	maxToolTurns := 10
 	computerTask := false
+	const computerBaseToolTurns = 32
+	const computerMaxToolTurns = 96
+	lastComputerToolSig := ""
+	consecutiveRepeatComputerTurns := 0
 	var attachedChatImages []attachedScreenshot
 	var preservedToolPreambles []string
 	if hintJudge {
@@ -8398,8 +8405,8 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			log.Printf("[handleChat] Turn %d detected Tool Call: %s. Executing...", turn, lastToolName)
 			if toolruntime.IsComputerTool(lastToolName) {
 				computerTask = true
-				if !hintJudge {
-					maxToolTurns = 32
+				if !hintJudge && maxToolTurns < computerBaseToolTurns {
+					maxToolTurns = computerBaseToolTurns
 				}
 			}
 			rawToolArgumentsForEvent := lastToolArgsStr
@@ -8649,6 +8656,18 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			if llmMode == "stateful" && lastResponseID == "" {
 				log.Printf("[handleChat] WARNING: No lastResponseID captured for turn %d. Multi-turn might break.", turn)
 			}
+			if computerTask && !hintJudge && toolruntime.IsComputerTool(lastToolName) {
+				if err == nil && toolSig != lastComputerToolSig {
+					consecutiveRepeatComputerTurns = 0
+					if turn >= maxToolTurns-4 && maxToolTurns < computerMaxToolTurns {
+						maxToolTurns = min(computerMaxToolTurns, maxToolTurns+16)
+					}
+				} else {
+					consecutiveRepeatComputerTurns++
+				}
+				lastComputerToolSig = toolSig
+			}
+			_ = consecutiveRepeatComputerTurns
 			// The model decides whether the evidence answers the question. A search
 			// provider budget does not prevent reading pages already discovered.
 			finalAnswerOnly := computerTask && turn >= maxToolTurns-2
@@ -8952,7 +8971,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	})
 }
 
-// handleTTS converts text to speech using Supertonic
+// handleTTS converts text to speech using Supertonic or Libra-TTS
 func handleTTS(w http.ResponseWriter, r *http.Request) {
 	requestStarted := time.Now()
 	if r.Method != http.MethodPost {
@@ -8961,10 +8980,14 @@ func handleTTS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
+		Engine     string  `json:"engine"`
 		Text       string  `json:"text"`
 		Lang       string  `json:"lang"`
 		ChunkSize  int     `json:"chunkSize"`
 		VoiceStyle string  `json:"voiceStyle"`
+		LibraVoice string  `json:"libraVoice"`
+		LibraStyle string  `json:"libraStyle"`
+		LibraPace  string  `json:"libraPace"`
 		Speed      float32 `json:"speed"`
 		Format     string  `json:"format"` // "wav" or "mp3"
 		Steps      int     `json:"steps"`
@@ -8979,6 +9002,187 @@ func handleTTS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	engine := strings.ToLower(strings.TrimSpace(req.Engine))
+	if engine == "" {
+		engine = strings.ToLower(strings.TrimSpace(ttsConfig.Engine))
+	}
+	if engine == "" {
+		engine = "supertonic"
+	}
+
+	if req.Lang == "" {
+		req.Lang = "ko"
+	}
+	if req.Format == "" {
+		req.Format = "wav" // Default to WAV for backward compatibility
+	}
+
+	if engine == "supertonic-mlx" {
+		status := getSupertonicMLXModelStatus()
+		if !status.Installed {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			json.NewEncoder(w).Encode(map[string]string{
+				"status":  "not_available",
+				"message": status.Message,
+			})
+			return
+		}
+
+		queueStarted := time.Now()
+		runCtx, releaseSlot, err := ttsScheduler.acquire(r.Context(), ttsScheduleMetaFromRequest(r))
+		if err != nil {
+			if errors.Is(err, errTTSSuperseded) {
+				http.Error(w, err.Error(), http.StatusConflict)
+			} else if r.Context().Err() == nil {
+				http.Error(w, "TTS request cancelled", http.StatusRequestTimeout)
+			}
+			return
+		}
+		defer releaseSlot()
+		queueWait := time.Since(queueStarted)
+
+		voice := strings.TrimSpace(req.VoiceStyle)
+		if voice == "" {
+			voice = strings.TrimSpace(ttsConfig.VoiceStyle)
+		}
+		speed := ttsConfig.Speed
+		if req.Speed > 0 {
+			speed = req.Speed
+		}
+		speed = normalizeTTSSpeed(speed)
+		steps := 5
+		if req.Steps > 0 {
+			steps = req.Steps
+			if steps > 20 {
+				steps = 20
+			}
+		}
+
+		inferenceStarted := time.Now()
+		wavData, sampleRate, synthesisErr := runSupertonicMLXInference(runCtx, req.Text, req.Lang, voice, steps, speed)
+		inferenceElapsed := time.Since(inferenceStarted)
+		releaseSlot()
+
+		if synthesisErr != nil {
+			if errors.Is(synthesisErr, context.Canceled) || errors.Is(context.Cause(runCtx), errTTSSuperseded) {
+				if r.Context().Err() == nil {
+					http.Error(w, errTTSSuperseded.Error(), http.StatusConflict)
+				}
+				return
+			}
+			log.Printf("Supertonic 3 MLX failed: %v", synthesisErr)
+			http.Error(w, "TTS generation failed", http.StatusInternalServerError)
+			return
+		}
+
+		encodeStarted := time.Now()
+		audioBytes, contentType, err := GenerateAudio(wavData, sampleRate, req.Format)
+		encodeElapsed := time.Since(encodeStarted)
+		if err != nil {
+			log.Printf("Audio generation failed: %v", err)
+			http.Error(w, "Audio generation failed", http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(audioBytes)))
+		w.Header().Set("Server-Timing", fmt.Sprintf(
+			"tts_queue;dur=%.2f, tts_infer;dur=%.2f, tts_encode;dur=%.2f, tts_total;dur=%.2f",
+			float64(queueWait.Microseconds())/1000,
+			float64(inferenceElapsed.Microseconds())/1000,
+			float64(encodeElapsed.Microseconds())/1000,
+			float64(time.Since(requestStarted).Microseconds())/1000,
+		))
+		if _, err := w.Write(audioBytes); err != nil {
+			log.Printf("[TTS] Supertonic 3 MLX transfer failed: %v", err)
+		} else if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		return
+	}
+
+	if engine == "libra-tts" {
+		status := getLibraTTSModelStatus()
+		if !status.Installed {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			json.NewEncoder(w).Encode(map[string]string{
+				"status":  "not_available",
+				"message": status.Message,
+			})
+			return
+		}
+
+		queueStarted := time.Now()
+		runCtx, releaseSlot, err := ttsScheduler.acquire(r.Context(), ttsScheduleMetaFromRequest(r))
+		if err != nil {
+			if errors.Is(err, errTTSSuperseded) {
+				http.Error(w, err.Error(), http.StatusConflict)
+			} else if r.Context().Err() == nil {
+				http.Error(w, "TTS request cancelled", http.StatusRequestTimeout)
+			}
+			return
+		}
+		defer releaseSlot()
+		queueWait := time.Since(queueStarted)
+
+		voice := req.LibraVoice
+		if strings.TrimSpace(voice) == "" {
+			voice = ttsConfig.LibraVoice
+		}
+		style := req.LibraStyle
+		if strings.TrimSpace(style) == "" && strings.TrimSpace(req.Engine) == "" {
+			style = ttsConfig.LibraStyle
+		}
+		pace := req.LibraPace
+		if strings.TrimSpace(pace) == "" {
+			pace = ttsConfig.LibraPace
+		}
+
+		inferenceStarted := time.Now()
+		wavData, sampleRate, synthesisErr := runLibraTTSInference(runCtx, req.Text, req.Lang, voice, style, pace, ttsConfig.Threads)
+		inferenceElapsed := time.Since(inferenceStarted)
+		releaseSlot()
+
+		if synthesisErr != nil {
+			if errors.Is(synthesisErr, context.Canceled) || errors.Is(context.Cause(runCtx), errTTSSuperseded) {
+				if r.Context().Err() == nil {
+					http.Error(w, errTTSSuperseded.Error(), http.StatusConflict)
+				}
+				return
+			}
+			log.Printf("Libra-TTS failed: %v", synthesisErr)
+			http.Error(w, "TTS generation failed", http.StatusInternalServerError)
+			return
+		}
+
+		encodeStarted := time.Now()
+		audioBytes, contentType, err := GenerateAudio(wavData, sampleRate, req.Format)
+		encodeElapsed := time.Since(encodeStarted)
+		if err != nil {
+			log.Printf("Audio generation failed: %v", err)
+			http.Error(w, "Audio generation failed", http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(audioBytes)))
+		w.Header().Set("Server-Timing", fmt.Sprintf(
+			"tts_queue;dur=%.2f, tts_infer;dur=%.2f, tts_encode;dur=%.2f, tts_total;dur=%.2f",
+			float64(queueWait.Microseconds())/1000,
+			float64(inferenceElapsed.Microseconds())/1000,
+			float64(encodeElapsed.Microseconds())/1000,
+			float64(time.Since(requestStarted).Microseconds())/1000,
+		))
+		if _, err := w.Write(audioBytes); err != nil {
+			log.Printf("[TTS] Libra-TTS transfer failed: %v", err)
+		} else if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		return
+	}
+
 	// Validate voice style name before entering the scheduler to prevent path traversal.
 	styleName := strings.TrimSpace(ttsConfig.VoiceStyle)
 	if strings.TrimSpace(req.VoiceStyle) != "" {
@@ -8990,13 +9194,6 @@ func handleTTS(w http.ResponseWriter, r *http.Request) {
 	}
 	if !strings.HasSuffix(styleName, ".json") {
 		styleName += ".json"
-	}
-
-	if req.Lang == "" {
-		req.Lang = "ko"
-	}
-	if req.Format == "" {
-		req.Format = "wav" // Default to WAV for backward compatibility
 	}
 
 	// Keep ONNX single-flight, but discard stale work when the same browser

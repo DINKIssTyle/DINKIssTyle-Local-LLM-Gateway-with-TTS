@@ -27,6 +27,12 @@ var cohereSTTWorker []byte
 //go:embed runtimes/kws_worker.py
 var kwsWorker []byte
 
+//go:embed runtimes/libra_tts_worker.py
+var libraTTSWorker []byte
+
+//go:embed runtimes/supertonic_mlx_worker.py
+var supertonicMLXWorker []byte
+
 func MaterializeQwenSTTWorker(path string) error {
 	if err := MaterializeWhisperWorker(filepath.Join(filepath.Dir(path), "whisper_worker.py")); err != nil {
 		return err
@@ -46,6 +52,20 @@ func MaterializeKWSWorker(path string) error {
 		return err
 	}
 	return os.WriteFile(path, kwsWorker, 0644)
+}
+
+func MaterializeLibraTTSWorker(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, libraTTSWorker, 0644)
+}
+
+func MaterializeSupertonicMLXWorker(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, supertonicMLXWorker, 0644)
 }
 
 //go:embed runtimes/Silero-VAD-LICENSE.txt

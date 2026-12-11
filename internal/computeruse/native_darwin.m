@@ -88,12 +88,20 @@ static NSSet<NSString *> *DKSTInteractiveAXRoles(void) {
     return roles;
 }
 
+// Enables Chromium/Electron web DOM exposure in macOS Accessibility.
+static void DKSTEnableWebAX(AXUIElementRef app) {
+    if (!app) return;
+    AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+    AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+}
+
 // Extracts bounded interactive and readable UI elements from the frontmost
 // application's focused window for hybrid AX+Vision grounding.
 static NSArray *DKSTExtractAXElements(pid_t pid, CGRect displayBounds) {
     if (pid <= 0 || !AXIsProcessTrusted()) return @[];
     AXUIElementRef app = AXUIElementCreateApplication(pid);
     if (!app) return @[];
+    DKSTEnableWebAX(app);
 
     AXUIElementRef rootWindow = NULL;
     CFTypeRef focusedWin = NULL;
@@ -185,6 +193,132 @@ static NSArray *DKSTExtractAXElements(pid_t pid, CGRect displayBounds) {
         }
     }
     return results;
+}
+
+// Reads a deep, image-free Accessibility tree snapshot for fast text and UI
+// inspection (including Chromium/Electron web content via AXManualAccessibility).
+static NSDictionary *DKSTReadAXState(pid_t pid, NSString *appName, NSDictionary *args) {
+    if (!AXIsProcessTrusted()) {
+        return DKSTError(@"Accessibility permission is required. Enable the gateway app in System Settings > Privacy & Security > Accessibility.");
+    }
+    if (pid <= 0) return DKSTError(@"No target application PID available.");
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (!app) return DKSTError(@"Could not access application accessibility object.");
+    DKSTEnableWebAX(app);
+
+    AXUIElementRef rootWindow = NULL;
+    CFTypeRef focusedWin = NULL;
+    if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &focusedWin) == kAXErrorSuccess && focusedWin) {
+        rootWindow = (AXUIElementRef)focusedWin;
+    } else {
+        CFTypeRef windowsRef = NULL;
+        if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &windowsRef) == kAXErrorSuccess && windowsRef) {
+            if (CFGetTypeID(windowsRef) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)windowsRef) > 0) {
+                rootWindow = (AXUIElementRef)CFRetain(CFArrayGetValueAtIndex((CFArrayRef)windowsRef, 0));
+            }
+            CFRelease(windowsRef);
+        }
+    }
+    CFRelease(app);
+    if (!rootWindow) return DKSTError(@"Target application has no accessible window.");
+
+    NSString *windowTitle = DKSTAXStringAttr(rootWindow, kAXTitleAttribute) ?: @"";
+    int maxDepth = [args[@"max_depth"] intValue];
+    if (maxDepth <= 0) maxDepth = 14;
+    if (maxDepth > 24) maxDepth = 24;
+    int maxNodes = [args[@"max_nodes"] intValue];
+    if (maxNodes <= 0) maxNodes = 150;
+    if (maxNodes > 300) maxNodes = 300;
+    NSString *query = [[args[@"query"] description] lowercaseString] ?: @"";
+    query = [query stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+
+    const NSUInteger maxVisited = 2000;
+    const CFTimeInterval deadline = CFAbsoluteTimeGetCurrent() + 0.40;
+
+    NSMutableArray *elements = [NSMutableArray array];
+    NSMutableArray *textLines = [NSMutableArray array];
+    NSMutableSet *seenText = [NSMutableSet set];
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:@{ @"el": (__bridge id)rootWindow, @"depth": @0 }];
+    CFRelease(rootWindow);
+
+    NSUInteger visited = 0;
+    NSUInteger idx = 0;
+    while (idx < queue.count && (int)elements.count < maxNodes && visited < maxVisited) {
+        if (visited % 32 == 0 && CFAbsoluteTimeGetCurrent() > deadline) break;
+        NSDictionary *node = queue[idx++];
+        AXUIElementRef el = (__bridge AXUIElementRef)node[@"el"];
+        int depth = [node[@"depth"] intValue];
+        visited++;
+
+        NSString *role = DKSTAXStringAttr(el, kAXRoleAttribute) ?: @"";
+        BOOL sensitive = [role isEqualToString:@"AXSecureTextField"];
+        NSString *title = DKSTAXStringAttr(el, kAXTitleAttribute);
+        NSString *desc = DKSTAXStringAttr(el, kAXDescriptionAttribute);
+        NSString *placeholder = DKSTAXStringAttr(el, CFSTR("AXPlaceholderValue"));
+        NSString *label = title.length > 0 ? title : (desc.length > 0 ? desc : (placeholder ?: @""));
+        NSString *value = sensitive ? @"<redacted_password>" : DKSTAXStringAttr(el, kAXValueAttribute);
+        label = DKSTTruncateString(label, 140);
+        value = DKSTTruncateString(value, 300);
+
+        BOOL hasContent = label.length > 0 || value.length > 0;
+        BOOL matchesQuery = query.length == 0 ||
+            [[label lowercaseString] containsString:query] ||
+            [[value lowercaseString] containsString:query] ||
+            [[role lowercaseString] containsString:query];
+
+        if (hasContent && matchesQuery) {
+            NSString *line = value.length > 0 ? (label.length > 0 && ![label isEqualToString:value] ? [NSString stringWithFormat:@"%@: %@", label, value] : value) : label;
+            if (line.length > 0 && ![seenText containsObject:line] && textLines.count < 200) {
+                [seenText addObject:line];
+                [textLines addObject:line];
+            }
+            BOOL enabled = DKSTAXBoolAttr(el, kAXEnabledAttribute, YES);
+            BOOL focused = DKSTAXBoolAttr(el, kAXFocusedAttribute, NO);
+            NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithDictionary:@{
+                @"role": role,
+                @"depth": @(depth),
+                @"enabled": DKSTJSONBool(enabled)
+            }];
+            if (label.length > 0) entry[@"label"] = label;
+            if (value.length > 0) entry[@"value"] = value;
+            if (focused) entry[@"focused"] = @YES;
+            if (sensitive) entry[@"sensitive"] = @YES;
+            CGRect frame;
+            if (DKSTAXFrame(el, &frame)) {
+                entry[@"desktop_x"] = @(frame.origin.x);
+                entry[@"desktop_y"] = @(frame.origin.y);
+                entry[@"desktop_w"] = @(frame.size.width);
+                entry[@"desktop_h"] = @(frame.size.height);
+            }
+            [elements addObject:entry];
+        }
+
+        if (depth >= maxDepth) continue;
+        CFTypeRef childrenRef = NULL;
+        if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &childrenRef) == kAXErrorSuccess && childrenRef) {
+            if (CFGetTypeID(childrenRef) == CFArrayGetTypeID()) {
+                CFIndex count = CFArrayGetCount((CFArrayRef)childrenRef);
+                CFIndex limit = MIN(count, 60);
+                for (CFIndex i = 0; i < limit; i++) {
+                    AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)childrenRef, i);
+                    if (child) {
+                        [queue addObject:@{ @"el": (__bridge id)child, @"depth": @(depth + 1) }];
+                    }
+                }
+            }
+            CFRelease(childrenRef);
+        }
+    }
+
+    return @{
+        @"application": appName ?: @"",
+        @"pid": @(pid),
+        @"window_title": windowTitle,
+        @"visited_nodes": @(visited),
+        @"element_count": @(elements.count),
+        @"text_lines": textLines,
+        @"elements": elements
+    };
 }
 
 static NSDictionary *DKSTCaptureDisplay(CGDirectDisplayID display, NSString *path) {
@@ -342,6 +476,20 @@ static NSDictionary *DKSTRun(NSString *action, NSDictionary *args) {
                 @"frontmost": DKSTJSONBool(app.processIdentifier == front.processIdentifier) }];
         }
         return @{ @"applications": apps, @"host": @"gateway macOS desktop" };
+    }
+    if ([action isEqualToString:@"ax_state"]) {
+        pid_t targetPID = [args[@"pid"] intValue];
+        NSString *targetName = front.localizedName ?: @"";
+        if (targetPID > 0) {
+            NSRunningApplication *targetApp = [NSRunningApplication runningApplicationWithProcessIdentifier:targetPID];
+            if (!targetApp || targetApp.terminated) {
+                return DKSTError(@"No running application with this pid.");
+            }
+            targetName = targetApp.localizedName ?: @"";
+        } else if (front) {
+            targetPID = front.processIdentifier;
+        }
+        return DKSTReadAXState(targetPID, targetName, args);
     }
     if ([action isEqualToString:@"observe"]) {
         if (!CGPreflightScreenCaptureAccess()) return DKSTError(@"Screen Recording permission is required. Enable it for the gateway app in System Settings > Privacy & Security > Screen Recording, then restart the app.");

@@ -27,6 +27,20 @@ func (a *App) UninstallManagedModel(key string) error {
 		unloadIdleTTS()
 		installDir = getWritableTTSAssetsDir()
 
+	case supertonicMLXModelKey:
+		closeSupertonicMLXRuntime()
+		installDir = getWritableSupertonicMLXAssetsDir()
+		afterRemove = func() {
+			_ = os.RemoveAll(supertonicMLXRuntimeDir())
+		}
+
+	case libraTTSModelKey:
+		closeLibraTTSRuntime()
+		installDir = getWritableLibraTTSAssetsDir()
+		afterRemove = func() {
+			_ = os.RemoveAll(libraTTSRuntimeDir())
+		}
+
 	case "embedding:" + jevModelID:
 		mcp.SetMemoryChoiceProvider(nil)
 		installEmbeddingProvider(nil)

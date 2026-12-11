@@ -14,13 +14,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"math"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -664,6 +664,28 @@ func LoadTTSConfig(onnxDir string) (TTSConfig, error) {
 	return cfg, nil
 }
 
+var ttsPCMScratchPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 0, 256*1024)
+		return &buf
+	},
+}
+
+func encodeFloat32ToPCM16LE(dst []byte, audioData []float32) {
+	offset := 0
+	for _, sample := range audioData {
+		if sample > 1.0 {
+			sample = 1.0
+		} else if sample < -1.0 {
+			sample = -1.0
+		}
+		val := int16(sample * 32767.0)
+		dst[offset] = byte(val)
+		dst[offset+1] = byte(val >> 8)
+		offset += 2
+	}
+}
+
 // GenerateWAV generates 16-bit mono PCM WAV bytes directly in a single allocation.
 func GenerateWAV(audioData []float32, sampleRate int) ([]byte, error) {
 	if sampleRate <= 0 {
@@ -693,27 +715,33 @@ func GenerateWAV(audioData []float32, sampleRate int) ([]byte, error) {
 	copy(buf[36:40], "data")
 	binary.LittleEndian.PutUint32(buf[40:44], uint32(dataSize))
 
-	offset := headerSize
-	for _, sample := range audioData {
-		clamped := math.Max(-1.0, math.Min(1.0, float64(sample)))
-		val := int16(clamped * 32767)
-		binary.LittleEndian.PutUint16(buf[offset:offset+2], uint16(val))
-		offset += 2
-	}
-
+	encodeFloat32ToPCM16LE(buf[headerSize:], audioData)
 	return buf, nil
 }
 
-// GenerateMP3 generates MP3 bytes from audio data using LAME encoder
+// GenerateMP3 generates MP3 bytes from audio data using LAME encoder.
+// Uses fast speech-grade quality (5) and pooled PCM scratch buffers to minimize latency.
 func GenerateMP3(audioData []float32, sampleRate int, bitrate int) ([]byte, error) {
-	// Convert float32 samples to int16 PCM bytes (little-endian)
-	pcmBytes := make([]byte, len(audioData)*2)
-	for i, sample := range audioData {
-		clamped := math.Max(-1.0, math.Min(1.0, float64(sample)))
-		val := int16(clamped * 32767)
-		pcmBytes[i*2] = byte(val)
-		pcmBytes[i*2+1] = byte(val >> 8)
+	if sampleRate <= 0 {
+		return nil, fmt.Errorf("invalid sample rate: %d", sampleRate)
 	}
+	needed := len(audioData) * 2
+	scratchPtr := ttsPCMScratchPool.Get().(*[]byte)
+	pcmBytes := *scratchPtr
+	if cap(pcmBytes) < needed {
+		pcmBytes = make([]byte, needed)
+	} else {
+		pcmBytes = pcmBytes[:needed]
+	}
+	defer func() {
+		// Avoid retaining huge one-off buffers indefinitely in the pool.
+		if cap(pcmBytes) <= 4*1024*1024 {
+			*scratchPtr = pcmBytes[:0]
+			ttsPCMScratchPool.Put(scratchPtr)
+		}
+	}()
+
+	encodeFloat32ToPCM16LE(pcmBytes, audioData)
 
 	// Create LAME encoder
 	enc := lame.Init()
@@ -722,23 +750,23 @@ func GenerateMP3(audioData []float32, sampleRate int, bitrate int) ([]byte, erro
 	}
 	defer enc.Close()
 
-	// Set encoder parameters
+	// Set encoder parameters (quality 5 is ~2-3x faster than quality 2 with clean voice output)
 	enc.SetInSamplerate(sampleRate)
 	enc.SetNumChannels(1)
-	enc.SetBitrate(bitrate) // Variable bitrate
-	enc.SetQuality(2)       // High quality (0=best, 9=worst)
+	enc.SetBitrate(bitrate)
+	enc.SetQuality(5)
 
 	if enc.InitParams() < 0 {
 		return nil, fmt.Errorf("failed to init LAME params")
 	}
 
-	// Encode PCM to MP3
 	mp3Data := enc.Encode(pcmBytes)
-
-	// Flush encoder
 	flush := enc.Flush()
 
-	return append(mp3Data, flush...), nil
+	out := make([]byte, len(mp3Data)+len(flush))
+	copy(out, mp3Data)
+	copy(out[len(mp3Data):], flush)
+	return out, nil
 }
 
 // GenerateAudio generates audio bytes in the specified format

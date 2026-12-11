@@ -108,10 +108,12 @@ var qwenModelMemory = newIdleModel("Qwen3-ASR", closeQwenSTTRuntime)
 var cohereModelMemory = newIdleModel("Cohere Transcribe 2.0", closeCohereSTTRuntime)
 var kwsModelMemory = newIdleModel("Sherpa-ONNX KWS", closeKWSRuntime)
 var ttsModelMemory = newIdleModel("Supertonic TTS", unloadIdleTTS)
+var supertonicMLXModelMemory = newIdleModel("Supertonic 3 MLX", closeSupertonicMLXRuntime)
+var libraTTSModelMemory = newIdleModel("Libra-TTS", closeLibraTTSRuntime)
 var embeddingModelMemory = newIdleModel("Embedding / MediaPipe", unloadIdleEmbedding)
 var appleModelMemory = newIdleModel("Apple speech / translation", func() { appleNative.Close() })
 var chromeModelMemory = newIdleModel("Chrome speech / translation", func() { chromeTranslation.Close() })
-var localModelMemories = []*idleModel{whisperModelMemory, qwenModelMemory, cohereModelMemory, kwsModelMemory, ttsModelMemory, embeddingModelMemory, appleModelMemory, chromeModelMemory}
+var localModelMemories = []*idleModel{whisperModelMemory, qwenModelMemory, cohereModelMemory, kwsModelMemory, ttsModelMemory, supertonicMLXModelMemory, libraTTSModelMemory, embeddingModelMemory, appleModelMemory, chromeModelMemory}
 
 func setModelIdleMinutes(minutes int) error {
 	if minutes < 0 || minutes > 120 {
@@ -178,6 +180,40 @@ func getManagedModelRuntimeState(item ManagedModelStatus) string {
 		globalTTSMutex.RUnlock()
 		if loaded {
 			return "loaded"
+		}
+		return "unloaded"
+
+	case supertonicMLXModelKey:
+		if supertonicMLXLock.TryLock() {
+			loaded := activeSupertonicMLXWorker != nil
+			supertonicMLXLock.Unlock()
+			if loaded {
+				if supertonicMLXModelMemory.inUse() {
+					return "in-use"
+				}
+				return "loaded"
+			}
+			return "unloaded"
+		}
+		if supertonicMLXModelMemory.inUse() {
+			return "in-use"
+		}
+		return "unloaded"
+
+	case libraTTSModelKey:
+		if libraTTSLock.TryLock() {
+			loaded := activeLibraTTSWorker != nil
+			libraTTSLock.Unlock()
+			if loaded {
+				if libraTTSModelMemory.inUse() {
+					return "in-use"
+				}
+				return "loaded"
+			}
+			return "unloaded"
+		}
+		if libraTTSModelMemory.inUse() {
+			return "in-use"
 		}
 		return "unloaded"
 

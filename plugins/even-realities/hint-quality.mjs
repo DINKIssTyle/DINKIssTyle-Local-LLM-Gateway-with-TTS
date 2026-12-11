@@ -19,6 +19,8 @@ export function hintContentIssue(text,{topic='',task=''}={}){
   if(/(?:추가|더\s*많은|구체적인)\s*(?:정보|문맥|설명).{0,25}(?:필요합니다|필요하다|제공해|알려\s*주)/u.test(sentence))return 'insufficient_context';
   if(/(?:provided|given|available)\s+(?:context|conversation|information|details).{0,100}(?:insufficient|not enough|cannot|unclear|does not (?:identify|specify))/iu.test(sentence) || /(?:need|require|provide)\s+(?:more|additional)\s+(?:information|context|details)/iu.test(sentence))return 'insufficient_context';
   if(/(?:자세한|더\s*많은|관련|지역별).{0,100}(?:사이트|홈페이지|앱|날씨누리).{0,80}(?:참고|방문|확인|이용).{0,20}(?:바랍니다|하세요|있습니다)/u.test(sentence) || /^(?:please\s+)?(?:visit|refer to|check|see).{0,100}(?:website|site|app).{0,50}(?:details|information|more)/iu.test(sentence))return 'navigation_only';
+  if(/[?？]\s*$/u.test(sentence))return 'teaser_or_question_only';
+  if(/(?:알아볼까요|알아보겠습니다|알아보아요|알아봅니다|알아보자|살펴볼까요|살펴보겠습니다|살펴보아요|살펴봅니다|살펴보자|소개해\s*드리|소개합니다|정리해\s*(?:보았|봤|드리|드립|봅니다)|궁금하시죠|궁금하신가요|궁금하셨죠)|(?:을|를|에\s*대해|에\s*대하여)\s*(?:다루고\s*있|다룹니다|설명하고\s*있|설명합니다|소개하고\s*있|알려\s*드리|알려드립니다|정리했|정리한\s*(?:글|포스팅|내용))|(?:이번\s*(?:글|포스팅|시간|영상)|오늘(?:은)?)\s*(?:에서는|에)\s*.{0,40}(?:알아보|살펴보|정리|소개|다루|설명)|\b(?:let'?s\s+(?:explore|look\s+at|find\s+out|learn|dive\s+into)|in\s+this\s+(?:article|post|guide|blog)|this\s+(?:article|post|guide)\s+(?:covers|explains|discusses|explores))\b/iu.test(sentence))return 'teaser_or_meta_only';
   const remainder=key(sentence).replace(key(topic),'');
   if(/^(?:에대한|관련|에는|에|의)?(?:구체적인|관련된|중요한)?(?:기록|자료|정보|근거|연구)(?:이|가|는|은)?(?:존재합니다|존재함|있습니다|있음|중요합니다|중요함)$/u.test(remainder) || /^(?:there (?:is|are) (?:some )?|\w+ has )(?:information|records|evidence)(?: about .+)?[.!]?$/iu.test(sentence))return 'no_information_value';
   return '';

@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"regexp"
@@ -176,9 +177,64 @@ func compareHintInformation(req hintCompareRequest, choice func(string, map[stri
 	return hintCompareResult{Checked: true, Duplicate: duplicate, Reason: "compared", Score: score}, nil
 }
 
+func compareHintInformationWithReranker(req hintCompareRequest, scoreBatch rerankerScoreBatchFunc) (hintCompareResult, error) {
+	history := make([]string, 0, len(req.History))
+	for _, old := range req.History {
+		if sameHintCriticalAtoms(req.Text, old) {
+			history = append(history, old)
+		}
+	}
+	if len(history) == 0 {
+		return hintCompareResult{Checked: true, Reason: "new_information"}, nil
+	}
+	_, fwdProbs, err := scoreBatch(req.Text, history)
+	if err != nil {
+		return hintCompareResult{}, err
+	}
+	if len(fwdProbs) != len(history) {
+		return hintCompareResult{Reason: "invalid_score"}, nil
+	}
+	bestIdx := -1
+	bestFwd := -1.0
+	for i, p := range fwdProbs {
+		if math.IsNaN(p) || math.IsInf(p, 0) || p < 0 || p > 1 {
+			return hintCompareResult{Reason: "invalid_score"}, nil
+		}
+		if p > bestFwd {
+			bestFwd = p
+			bestIdx = i
+		}
+	}
+	const dupThreshold = 0.80
+	if bestIdx < 0 || bestFwd < dupThreshold {
+		return hintCompareResult{Checked: true, Duplicate: false, Reason: "compared", Score: bestFwd}, nil
+	}
+	_, revProbs, err := scoreBatch(history[bestIdx], []string{req.Text})
+	if err != nil {
+		return hintCompareResult{}, err
+	}
+	if len(revProbs) != 1 || math.IsNaN(revProbs[0]) || math.IsInf(revProbs[0], 0) || revProbs[0] < 0 || revProbs[0] > 1 {
+		return hintCompareResult{Reason: "invalid_score"}, nil
+	}
+	symScore := math.Min(bestFwd, revProbs[0])
+	return hintCompareResult{
+		Checked:   true,
+		Duplicate: symScore >= dupThreshold,
+		Reason:    "compared",
+		Score:     symScore,
+	}, nil
+}
+
 func runHintComparison(req hintCompareRequest) (hintCompareResult, error) {
 	if !currentEmbeddingModelConfig().Enabled {
 		return hintCompareResult{Reason: "embedding_disabled"}, nil
+	}
+	if glassesHintRerankerInstalledFn() && onnxReranker.EnsureLoaded() {
+		result, err := compareHintInformationWithReranker(req, onnxReranker.ScoreBatch)
+		if err == nil {
+			return result, nil
+		}
+		log.Printf("[HintCompare] ONNX reranker fallback to JEV: %v", err)
 	}
 	rt := getEmbeddingRuntime()
 	if rt == nil {

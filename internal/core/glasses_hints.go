@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"regexp"
@@ -222,6 +223,8 @@ func focusHintChoice(reply jevReply, candidates []string, sensitivity string) st
 	return candidates[index]
 }
 
+var glassesHintRerankerInstalledFn = isONNXRerankerInstalled
+
 func classifyGlassesHint(req glassesHintRequest) (glassesHintDecision, error) {
 	if hintFiller(req.Text) {
 		return glassesHintDecision{Reason: "filler"}, nil
@@ -229,6 +232,13 @@ func classifyGlassesHint(req glassesHintRequest) (glassesHintDecision, error) {
 	cfg := currentEmbeddingModelConfig()
 	if !cfg.Enabled {
 		return glassesHintDecision{Reason: "embedding_disabled"}, nil
+	}
+	if glassesHintRerankerInstalledFn() && onnxReranker.EnsureLoaded() {
+		decision, err := decideGlassesHintWithReranker(req, onnxReranker.ScoreBatch)
+		if err == nil {
+			return decision, nil
+		}
+		log.Printf("[GlassesHint] ONNX reranker fallback to JEV: %v", err)
 	}
 	rt := getEmbeddingRuntime()
 	if rt == nil {
@@ -271,6 +281,222 @@ func decideGlassesHint(req glassesHintRequest, choice func(string, map[string]st
 		return decision, nil
 	}
 	return decideLegacyGlassesHint(req, choice)
+}
+
+type rerankerScoreBatchFunc func(query string, docs []string) ([]float64, []float64, error)
+
+func rerankerKeywordAlreadyShown(candidate hintKeywordCandidate, shown []string, shownInfo string) bool {
+	normTerm := normalizeHintKeyword(candidate.Term)
+	normSurface := normalizeHintKeyword(candidate.Surface)
+	trimEvidence := strings.TrimSpace(candidate.Evidence)
+	for _, s := range shown {
+		ts := strings.TrimSpace(s)
+		if ts == "" {
+			continue
+		}
+		if ts == trimEvidence {
+			return true
+		}
+		ns := normalizeHintKeyword(ts)
+		if ns != "" && (ns == normTerm || ns == normSurface) {
+			return true
+		}
+	}
+	if strings.TrimSpace(shownInfo) != "" && normTerm != "" {
+		if strings.Contains(normalizeHintKeyword(shownInfo), normTerm) && sameHintCriticalAtoms(candidate.Evidence, shownInfo) {
+			return true
+		}
+	}
+	return false
+}
+
+func rerankerHintThresholds(sensitivity string) (minScore, margin float64) {
+	switch sensitivity {
+	case "quiet":
+		return 0.55, 0.12
+	case "active":
+		return 0.28, 0.02
+	default:
+		return 0.40, 0.05
+	}
+}
+
+func decideKeywordHintWithReranker(req glassesHintRequest, scoreBatch rerankerScoreBatchFunc) (glassesHintDecision, bool, error) {
+	rawCandidates := hintKeywords(req.Text)
+	if len(rawCandidates) == 0 {
+		return glassesHintDecision{}, false, nil
+	}
+	candidates := make([]hintKeywordCandidate, 0, len(rawCandidates))
+	for _, c := range rawCandidates {
+		if rerankerKeywordAlreadyShown(c, req.Shown, req.ShownInfo) {
+			continue
+		}
+		candidates = append(candidates, c)
+	}
+	if len(candidates) == 0 {
+		return glassesHintDecision{}, false, nil
+	}
+	recent := []rune(strings.TrimSpace(req.Text))
+	if len(recent) > 600 {
+		recent = recent[len(recent)-600:]
+	}
+	query := string(recent)
+	docs := make([]string, len(candidates))
+	for i, c := range candidates {
+		docs[i] = c.Term + ": " + c.Evidence
+	}
+	_, probs, err := scoreBatch(query, docs)
+	if err != nil {
+		return glassesHintDecision{}, false, err
+	}
+	if len(probs) != len(candidates) {
+		return glassesHintDecision{}, false, fmt.Errorf("unexpected reranker score count (%d != %d)", len(probs), len(candidates))
+	}
+	bestIdx := -1
+	bestScore := -1.0
+	for i, p := range probs {
+		if math.IsNaN(p) || math.IsInf(p, 0) || p < 0 || p > 1 {
+			continue
+		}
+		if p > bestScore {
+			bestScore = p
+			bestIdx = i
+		}
+	}
+	minScore, _ := rerankerHintThresholds(req.Sensitivity)
+	if bestIdx < 0 || bestScore < minScore {
+		return glassesHintDecision{}, false, nil
+	}
+	chosen := candidates[bestIdx]
+	return glassesHintDecision{
+		Hint:           true,
+		Category:       "background",
+		Reason:         "dictionary_keyword",
+		Backend:        "onnx-reranker",
+		Focus:          chosen.Evidence,
+		Keyword:        chosen.Term,
+		KeywordSurface: chosen.Surface,
+		Score:          bestScore,
+	}, true, nil
+}
+
+func decideGlassesHintWithReranker(req glassesHintRequest, scoreBatch rerankerScoreBatchFunc) (glassesHintDecision, error) {
+	if decision, ok, err := decideKeywordHintWithReranker(req, scoreBatch); err != nil {
+		return glassesHintDecision{}, err
+	} else if ok {
+		return decision, nil
+	}
+	candidates := hintFocusCandidates(req.Text)
+	unseen := candidates[:0]
+	for _, candidate := range candidates {
+		shown := false
+		for _, old := range req.Shown {
+			if strings.TrimSpace(old) == strings.TrimSpace(candidate) {
+				shown = true
+				break
+			}
+		}
+		if !shown {
+			unseen = append(unseen, candidate)
+		}
+	}
+	candidates = unseen
+	if len(candidates) == 0 {
+		return glassesHintDecision{Reason: "no_new_topic", Backend: "onnx-reranker"}, nil
+	}
+	minScore, margin := rerankerHintThresholds(req.Sensitivity)
+	focus := ""
+	if len(candidates) == 1 {
+		focus = candidates[0]
+	} else {
+		_, focusProbs, err := scoreBatch(hintFocusQuery, candidates)
+		if err != nil {
+			return glassesHintDecision{}, err
+		}
+		bestIdx := -1
+		bestProb := -1.0
+		for i, p := range focusProbs {
+			if !math.IsNaN(p) && !math.IsInf(p, 0) && p >= 0 && p <= 1 && p > bestProb {
+				bestProb = p
+				bestIdx = i
+			}
+		}
+		if bestIdx >= 0 && bestProb >= minScore {
+			focus = candidates[bestIdx]
+		}
+	}
+	text := focus
+	if text == "" {
+		text = strings.Join(candidates, "\n")
+	}
+	classifyText := text
+	if ctx := strings.TrimSpace(req.Context); ctx != "" && needsHintContext(text) {
+		runes := []rune(ctx)
+		if len(runes) > 300 {
+			ctx = string(runes[len(runes)-300:])
+		}
+		classifyText = "[이전 문맥]\n" + ctx + "\n[현재 발화]\n" + text
+	}
+	// Evaluate all hint categories, topic, and none in one batched ONNX pass.
+	catOrder := []string{"background", "explain", "recall", "reply", "check", "topic", "none"}
+	docs := []string{
+		glassesHintCriteria["background"],
+		glassesHintCriteria["explain"],
+		glassesHintCriteria["recall"],
+		glassesHintCriteria["reply"],
+		glassesHintCriteria["check"],
+		glassesBackgroundCriteria["topic"],
+		glassesHintCriteria["none"],
+	}
+	_, probs, err := scoreBatch(classifyText, docs)
+	if err != nil {
+		return glassesHintDecision{}, err
+	}
+	if len(probs) != len(catOrder) {
+		return glassesHintDecision{Reason: "invalid_score", Backend: "onnx-reranker"}, nil
+	}
+	for _, p := range probs {
+		if math.IsNaN(p) || math.IsInf(p, 0) || p < 0 || p > 1 {
+			return glassesHintDecision{Reason: "invalid_score", Backend: "onnx-reranker"}, nil
+		}
+	}
+	noneProb := probs[6]
+	topicProb := probs[5]
+	bestCat := ""
+	bestProb := -1.0
+	for i := 0; i < 5; i++ {
+		if probs[i] > bestProb {
+			bestProb = probs[i]
+			bestCat = catOrder[i]
+		}
+	}
+	if bestProb >= minScore && bestProb-noneProb >= margin {
+		return glassesHintDecision{
+			Hint:     true,
+			Category: bestCat,
+			Reason:   "candidate",
+			Backend:  "onnx-reranker",
+			Focus:    focus,
+			Score:    bestProb,
+		}, nil
+	}
+	if topicProb >= minScore && topicProb-noneProb >= margin {
+		return glassesHintDecision{
+			Hint:     true,
+			Category: "background",
+			Reason:   "knowledge_topic",
+			Backend:  "onnx-reranker",
+			Focus:    focus,
+			Score:    topicProb,
+		}, nil
+	}
+	return glassesHintDecision{
+		Hint:    false,
+		Reason:  "no_hint",
+		Backend: "onnx-reranker",
+		Focus:   focus,
+		Score:   math.Max(bestProb, topicProb),
+	}, nil
 }
 
 func decideLegacyGlassesHint(req glassesHintRequest, choice func(string, map[string]string, string) (jevReply, error)) (glassesHintDecision, error) {

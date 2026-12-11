@@ -324,7 +324,7 @@ func (a *App) RunStorageMigration() (string, error) {
 
 	a.loadConfig()
 	applyEmbeddingRuntimeConfig()
-	if a.enableTTS && a.CheckAssets() {
+	if a.enableTTS && ttsConfig.Engine == "supertonic" && hasRequiredTTSAssets(getTTSAssetsDir()) {
 		if err := InitTTS(getTTSAssetsDir(), ttsConfig.Threads); err != nil {
 			return report.summary(), err
 		}

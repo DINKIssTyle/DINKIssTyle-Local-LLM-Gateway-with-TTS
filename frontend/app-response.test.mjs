@@ -160,6 +160,141 @@ test('finalized response replaces provisional streaming TTS when content changes
     assert.equal(spoken.length, 1);
     assert.equal(finalized.length, 1);
     assert.equal(finalized[0], '안녕하세요, 반갑습니다.');
+
+    // Case 3: keepToolPreamble kept preamble + post-tool answer -> finalize smoothly without repeating from start
+    const keptPreambleCtx = {
+        elementId: 'msg-3',
+        useStreamingTTS: true,
+        hadToolActivity: true,
+        speechBuffer: '검색해볼게요.\n\n오늘 서울의 날씨는 맑고 15도입니다.',
+        preservedToolSpeech: '검색해볼게요.\n\n',
+        finalSpeechSynced: false
+    };
+    context.syncFinalizedStreamingTTS(keptPreambleCtx, '검색해볼게요.\n\n오늘 서울의 날씨는 맑고 15도입니다.');
+    assert.equal(stopped.length, 1);
+    assert.equal(spoken.length, 1);
+    assert.equal(finalized.length, 2);
+    assert.equal(finalized[1], '검색해볼게요.\n\n오늘 서울의 날씨는 맑고 15도입니다.');
+
+    // Case 4: keepToolPreamble streamed only preamble, final answer arrived in request.complete -> append only suffix
+    const preambleOnlyCtx = {
+        elementId: 'msg-4',
+        useStreamingTTS: true,
+        hadToolActivity: true,
+        speechBuffer: '검색해볼게요.\n\n',
+        preservedToolSpeech: '검색해볼게요.\n\n',
+        finalSpeechSynced: false
+    };
+    context.syncFinalizedStreamingTTS(preambleOnlyCtx, '검색해볼게요.\n\n오늘 서울의 날씨는 맑고 15도입니다.');
+    assert.equal(stopped.length, 1);
+    assert.equal(spoken.length, 1);
+    assert.equal(finalized.length, 3);
+    assert.equal(finalized[2], '검색해볼게요.\n\n오늘 서울의 날씨는 맑고 15도입니다.');
+
+    // Case 5: keepToolPreamble had a diverged post-tool draft -> replace only post-preamble part without repeating preamble
+    const divergedAfterPreambleCtx = {
+        elementId: 'msg-5',
+        useStreamingTTS: true,
+        hadToolActivity: true,
+        speechBuffer: '검색해볼게요.\n\n잠시만요 확인 중입니다.',
+        preservedToolSpeech: '검색해볼게요.\n\n',
+        finalSpeechSynced: false
+    };
+    context.syncFinalizedStreamingTTS(divergedAfterPreambleCtx, '검색해볼게요.\n\n오늘 서울의 날씨는 맑고 15도입니다.');
+    assert.equal(stopped.length, 2);
+    assert.equal(spoken.length, 2);
+    assert.equal(spoken[1].text, '오늘 서울의 날씨는 맑고 15도입니다.');
+});
+
+test('keepToolPreamble tool_call.start aligns speechBuffer and avoids repeating preamble on final sync', async () => {
+    const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+    const start = source.indexOf('function handleSpeechAddition(');
+    const end = source.indexOf('\nfunction applyServerCompletion(', start);
+    const state = { streamingTTSActive: true, streamingTTSCommittedIndex: 0 };
+    const spokenUtterances = [];
+    const stopped = [];
+    const spoken = [];
+    const origUtterance = globalThis.SpeechSynthesisUtterance;
+    const origSynthesis = globalThis.speechSynthesis;
+    globalThis.SpeechSynthesisUtterance = class FakeUtterance {
+        constructor(text) { this.text = text; }
+    };
+    globalThis.speechSynthesis = {
+        cancel: () => {},
+        getVoices: () => [],
+        speak: (utterance) => {
+            spokenUtterances.push(utterance.text);
+            queueMicrotask(() => utterance.onend?.());
+        }
+    };
+    const tts = globalThis.DKSTTTS.createTTSController({
+        deps: {
+            config: { ttsEngine: 'os', enableTTS: true, osTtsRate: 1.0, osTtsPitch: 1.0 },
+            getPlaybackState: () => state,
+            setPlaybackState: (patch) => Object.assign(state, patch)
+        }
+    });
+    const context = {
+        config: { keepToolPreamble: true, language: 'ko' },
+        AppState: { session: { replay: { messageBuffers: new Map() } }, chat: { stateful: {} } },
+        window: { DKSTActivityLabel: { describeToolActivity: () => '' } },
+        document: { getElementById: () => ({ querySelector: () => 'speak-btn' }) },
+        parseFiniteMs: () => 0,
+        startActivityShell: () => {},
+        updateActivityShell: () => {},
+        setToolCardState: () => {},
+        updateMessageContent: () => {},
+        cleanTextForTTS: tts.cleanTextForTTS,
+        initStreamingTTS: tts.initStreamingTTS,
+        feedStreamingTTS: tts.feedStreamingTTS,
+        finalizeStreamingTTS: tts.finalizeStreamingTTS,
+        stopAllAudio: () => { stopped.push(true); tts.stopAllAudio(); },
+        speakMessage: (text, btn) => spoken.push({ text, btn }),
+        handleContentAddition: async (contentToAdd, speechToAdd, ctx) => {
+            ctx.fullText += contentToAdd;
+            if (ctx.useStreamingTTS && speechToAdd) {
+                context.handleSpeechAddition(speechToAdd, ctx);
+            }
+        }
+    };
+    runInNewContext(source.slice(start, end), context);
+
+    const ctx = {
+        elementId: 'msg-keep',
+        fullText: '',
+        speechBuffer: '',
+        preservedToolSpeech: '',
+        currentlyReasoning: false,
+        useStreamingTTS: true,
+        speechResetForTool: false,
+        hadToolActivity: false,
+        finalSpeechSynced: false,
+        processingFinalized: false,
+        toolEvents: []
+    };
+
+    // 1) Preamble without trailing punctuation
+    try {
+        await context.handleStreamEvent({ type: 'message.delta', content: '검색해볼게요' }, ctx);
+        // 2) Tool call starts -> speechBuffer gets paragraph break and flushes preamble immediately
+        await context.handleStreamEvent({ type: 'tool_call.start', tool: 'search_web' }, ctx);
+        // 3) Post-tool final answer streams
+        await context.handleStreamEvent({ type: 'message.delta', content: '오늘 서울의 날씨는 맑습니다.' }, ctx);
+        // 4) Server final_assistant_content arrives with preamble + \n\n + final answer
+        context.syncFinalizedStreamingTTS(ctx, '검색해볼게요\n\n오늘 서울의 날씨는 맑습니다.');
+
+        // Wait briefly for streaming queue loop to drain
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        tts.stopAllAudio();
+
+        assert.equal(stopped.length, 0);
+        assert.equal(spoken.length, 0);
+        assert.deepEqual(spokenUtterances, ['검색해볼게요', '오늘 서울의 날씨는 맑습니다.']);
+    } finally {
+        tts.stopAllAudio();
+        globalThis.SpeechSynthesisUtterance = origUtterance;
+        globalThis.speechSynthesis = origSynthesis;
+    }
 });
 
 test('splitAssistantSources strips dangling emoji line, bold heading, and extracts bare-URL source bullets', () => {

@@ -88,6 +88,26 @@ func (nativeBackend) Execute(ctx context.Context, action string, r Request) (jso
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if action == "browser_dom" {
+		frontApp := ""
+		if raw, err := nativeCall("list_apps", Request{}); err == nil {
+			var apps struct {
+				Applications []struct {
+					Name      string `json:"name"`
+					Frontmost bool   `json:"frontmost"`
+				} `json:"applications"`
+			}
+			if json.Unmarshal(raw, &apps) == nil {
+				for _, a := range apps.Applications {
+					if a.Frontmost {
+						frontApp = a.Name
+						break
+					}
+				}
+			}
+		}
+		return readBrowserDOM(ctx, r, frontApp)
+	}
 	if action == "launch_app" {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()

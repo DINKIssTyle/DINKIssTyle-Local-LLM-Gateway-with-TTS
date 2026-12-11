@@ -54,6 +54,8 @@
         function getCurrentTTSEngine() {
             if (config.ttsEngine === 'os') return 'os';
             if (config.ttsEngine === 'supertonic-ondevice') return 'supertonic-ondevice';
+            if (config.ttsEngine === 'supertonic-mlx') return 'supertonic-mlx';
+            if (config.ttsEngine === 'libra-tts') return 'libra-tts';
             return 'supertonic'; // default: server
         }
 
@@ -153,11 +155,28 @@
             cleaned = cleaned.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
             // Remove any remaining bare URLs
             cleaned = cleaned.replace(/https?:\/\/\S+/gi, ' ');
-            // Remove headers, bold, italics, strikethrough, blockquotes
+            // Remove emojis, variation selectors, ZWJ, keycap combining marks, flags, and skin tone modifiers
+            cleaned = cleaned.replace(/(?:\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:\uFE0F|\uFE0E|\u200D\p{Extended_Pictographic}|[\u{1F3FB}-\u{1F3FF}]|\u20E3)*|[\u2600-\u27BF]\uFE0F?|\u200D|\uFE0F|\uFE0E|\u20E3|[\u{E0020}-\u{E007F}])/gu, ' ');
+            // Remove horizontal rules
+            cleaned = cleaned.replace(/^\s*([-*_]){3,}\s*$/gm, '\n');
+            // Preserve pauses at headings, bullet/numbered list items, and standalone lines
+            cleaned = cleaned.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+•]\s+|\d+[.)]\s+)(.+?)\s*$/gm, (match, content) => {
+                const trimmed = String(content || '').trim();
+                if (!trimmed) return '';
+                return /[.!?。！？,;:…]$/.test(trimmed) ? `${trimmed}\n` : `${trimmed}.\n`;
+            });
+            // Remove any leftover leading markdown markers
             cleaned = cleaned.replace(/^[#>\s*+-]+/gm, ' ');
             cleaned = cleaned.replace(/[*_~]{1,3}([^*_~]+)[*_~]{1,3}/g, '$1');
             // Remove HTML tags
             cleaned = cleaned.replace(/<[^>]*>/g, ' ');
+            // Ensure remaining multi-line items without trailing punctuation pause between lines
+            cleaned = cleaned
+                .split(/\r?\n+/)
+                .map((line) => line.trim())
+                .filter(Boolean)
+                .map((line) => (/[.!?。！？,;:…]$/.test(line) ? line : `${line}.`))
+                .join('\n');
             // Use Supertonic speech cleaner
             if (global.DKSTSupertonic3?.cleanSpeechText) {
                 cleaned = global.DKSTSupertonic3.cleanSpeechText(cleaned);
@@ -305,6 +324,12 @@
             if (engine === 'os') {
                 return getSelectedOSTTSVoice()?.name || 'OS TTS';
             }
+            if (engine === 'libra-tts') {
+                return `Libra-TTS · ${config.libraVoice || 'nina'}`;
+            }
+            if (engine === 'supertonic-mlx') {
+                return `Supertonic MLX · ${config.ttsVoice || 'F1'}`;
+            }
             return `Supertonic · ${config.ttsVoice || 'F1'}`;
         }
 
@@ -319,7 +344,7 @@
 
             if (!config.enableTTS) {
                 if (!btn) return;
-                global.alert?.('TTS is unavailable. Enable "Enable TTS & Vector DB" in Server Manager.');
+                global.alert?.('TTS is unavailable. Check the selected TTS engine in Model Manager or enable TTS in settings.');
                 return;
             }
 
@@ -434,11 +459,9 @@
                     throw new Error('Web Audio API is unavailable.');
                 }
 
-                for (let index = 0; index < chunks.length; index += 1) {
-                    if (sessionId !== activeTTSSessionId) break;
-                    const chunk = chunks[index];
-                    if (!chunk.trim()) continue;
-
+                const playableChunks = chunks.map((chunk) => String(chunk || '').trim()).filter(Boolean);
+                const engine = getCurrentTTSEngine();
+                const fetchAndDecodeChunk = async (chunk) => {
                     const fetchOptions = {
                         method: 'POST',
                         credentials: 'include',
@@ -449,11 +472,15 @@
                             'X-TTS-Request-ID': String(++ttsRequestSeq)
                         },
                         body: JSON.stringify({
+                            engine,
                             text: chunk,
                             lang: config.ttsLang || 'ko',
                             voiceStyle: config.ttsVoice || 'F1',
+                            libraVoice: config.libraVoice || 'nina',
+                            libraStyle: config.libraStyle || '',
+                            libraPace: config.libraPace || 'normal',
                             speed: getConfiguredTTSSynthesisSpeed(),
-                            format: config.ttsAudioFormat || 'mp3',
+                            format: config.ttsFormat || config.ttsAudioFormat || 'mp3',
                             steps: parseInt(config.ttsSteps) || 5,
                             prechunked: true
                         })
@@ -463,11 +490,10 @@
                     }
 
                     const res = await fetch('/api/tts', fetchOptions);
-
-                    if (sessionId !== activeTTSSessionId) break;
+                    if (sessionId !== activeTTSSessionId) return { cancelled: true };
                     if (res.status === 409) {
                         // Superseded by a newer TTS session on the server.
-                        break;
+                        return { cancelled: true };
                     }
                     if (!res.ok) {
                         let detail = `Server TTS failed (${res.status})`;
@@ -481,16 +507,53 @@
                     }
 
                     const arrayBuffer = await res.arrayBuffer();
-                    if (sessionId !== activeTTSSessionId) break;
+                    if (sessionId !== activeTTSSessionId) return { cancelled: true };
 
                     const decodedBuffer = await audioCtx.decodeAudioData(arrayBuffer);
-                    if (sessionId !== activeTTSSessionId) break;
+                    if (sessionId !== activeTTSSessionId) return { cancelled: true };
+                    return { cancelled: false, decodedBuffer };
+                };
 
-                    const isFinal = !isStreamingChunk && index === chunks.length - 1;
+                // Prefetch up to 2 chunks ahead so the next AudioBuffer is decoded before
+                // the current chunk finishes playing (prevents underrun stutter on CPU ONNX).
+                const prefetchWindow = 2;
+                const inflight = new Map();
+                let nextPrefetchIndex = 0;
+
+                const primePrefetch = () => {
+                    while (
+                        sessionId === activeTTSSessionId &&
+                        nextPrefetchIndex < playableChunks.length &&
+                        inflight.size <= prefetchWindow
+                    ) {
+                        const targetIndex = nextPrefetchIndex;
+                        nextPrefetchIndex += 1;
+                        const promise = fetchAndDecodeChunk(playableChunks[targetIndex]);
+                        // Attach noop catch so unhandled rejections never fire if an earlier chunk aborts.
+                        promise.catch(() => {});
+                        inflight.set(targetIndex, promise);
+                    }
+                };
+
+                primePrefetch();
+
+                for (let index = 0; index < playableChunks.length; index += 1) {
+                    if (sessionId !== activeTTSSessionId) break;
+                    const chunk = playableChunks[index];
+                    const promise = inflight.get(index) || fetchAndDecodeChunk(chunk);
+                    inflight.delete(index);
+
+                    const result = await promise;
+                    if (sessionId !== activeTTSSessionId || result?.cancelled) break;
+
+                    // Keep the lookahead window full while scheduling the current buffer.
+                    primePrefetch();
+
+                    const isFinal = !isStreamingChunk && index === playableChunks.length - 1;
                     const pauseSeconds = isFinal ? 0 : (global.DKSTSupertonic3?.boundaryPause?.(chunk) ?? 0.08);
 
                     if (global.DKSTSupertonic3?.scheduleSupertonic3AudioBuffer) {
-                        finalPlayback = global.DKSTSupertonic3.scheduleSupertonic3AudioBuffer(decodedBuffer, pauseSeconds);
+                        finalPlayback = global.DKSTSupertonic3.scheduleSupertonic3AudioBuffer(result.decodedBuffer, pauseSeconds);
                     }
                 }
 
@@ -832,21 +895,37 @@
         function updateTTSSettingsVisibility() {
             const engine = getCurrentTTSEngine();
             const isOS = engine === 'os';
-            const isServerSupertonic = engine === 'supertonic';
-            const isSupertonic = engine === 'supertonic' || engine === 'supertonic-ondevice';
+            const isLibra = engine === 'libra-tts';
+            const isSupertonicMLX = engine === 'supertonic-mlx';
+            const isServerTTS = engine === 'supertonic' || isSupertonicMLX || isLibra;
+            const isServerThreaded = engine === 'supertonic' || isLibra;
+            const isSupertonicVoice = engine === 'supertonic' || engine === 'supertonic-ondevice' || isSupertonicMLX;
+            const isSupertonicTuning = isSupertonicVoice;
 
-            const supertonicCommonIds = [
+            const supertonicVoiceIds = [
                 'container-tts-supertonic-voice',
-                'row-tts-voice',
+                'row-tts-voice'
+            ];
+
+            const supertonicTuningIds = [
                 'container-tts-supertonic-speed',
                 'row-tts-speed',
                 'container-tts-supertonic-steps',
                 'row-tts-steps'
             ];
 
-            const serverOnlyIds = [
+            const libraIds = [
+                'container-tts-libra-voice',
+                'container-tts-libra-style',
+                'container-tts-libra-pace'
+            ];
+
+            const serverThreadIds = [
                 'container-tts-supertonic-threads',
-                'row-tts-threads',
+                'row-tts-threads'
+            ];
+
+            const serverFormatIds = [
                 'container-tts-supertonic-format',
                 'row-tts-format'
             ];
@@ -860,20 +939,46 @@
                 'row-os-pitch'
             ];
 
-            supertonicCommonIds.forEach((id) => {
+            supertonicVoiceIds.forEach((id) => {
                 const el = global.document.getElementById(id);
-                if (el) el.style.display = isSupertonic ? 'block' : 'none';
+                if (el) el.style.display = isSupertonicVoice ? 'block' : 'none';
             });
 
-            serverOnlyIds.forEach((id) => {
+            supertonicTuningIds.forEach((id) => {
                 const el = global.document.getElementById(id);
-                if (el) el.style.display = isServerSupertonic ? 'block' : 'none';
+                if (el) el.style.display = isSupertonicTuning ? 'block' : 'none';
+            });
+
+            libraIds.forEach((id) => {
+                const el = global.document.getElementById(id);
+                if (el) el.style.display = isLibra ? 'block' : 'none';
+            });
+
+            serverThreadIds.forEach((id) => {
+                const el = global.document.getElementById(id);
+                if (el) el.style.display = isServerThreaded ? 'block' : 'none';
+            });
+
+            serverFormatIds.forEach((id) => {
+                const el = global.document.getElementById(id);
+                if (el) el.style.display = isServerTTS ? 'block' : 'none';
             });
 
             osIds.forEach((id) => {
                 const el = global.document.getElementById(id);
                 if (el) el.style.display = isOS ? 'block' : 'none';
             });
+
+            const zhOpt = global.document.getElementById('opt-tts-lang-zh');
+            if (zhOpt) {
+                zhOpt.hidden = !isLibra;
+                zhOpt.disabled = !isLibra;
+            }
+            const langSelect = global.document.getElementById('cfg-tts-lang');
+            if (langSelect && !isLibra && langSelect.value === 'zh') {
+                langSelect.value = 'en';
+                config.ttsLang = 'en';
+            }
         }
 
         function syncCurrentAudioButtonUI() {

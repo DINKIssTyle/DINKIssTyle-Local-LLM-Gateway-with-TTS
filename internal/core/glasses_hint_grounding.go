@@ -6,8 +6,10 @@ import (
 	"dinkisstyle-chat/internal/evenrealities"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -44,6 +46,143 @@ var hintTranslationCatalog = regexp.MustCompile(`(?i)\btranslations?\s+in\s+cont
 var hintLanguageTask = regexp.MustCompile(`(?i)\b(translat(e|ion|ions|ing)|pronunciation|romanization|grammar|wording|idiom|usage examples?)\b|번역|발음|문법|용례|영어로|한국어로|일본어로|중국어로`)
 var hintMetaWordDictionaryLead = regexp.MustCompile(`(?i)^\s*(?:\[[^\]]+\]\s*)?(explain|define|meaning|context|describe|clarify|summary|summarize)\b(?:\s*[:|\-–—]|\s+(?:뜻|의미|사용법|용법|것은|meaning|definition))`)
 var hintDictionaryCue = regexp.MustCompile(`(?i)뜻과\s*사용법|뜻·용법|dictionary|definition\s+of|meaning\s+in\s+(?:english|korean)|\[[^\]]*[ˈˌəɪʊʃʒŋ][^\]]*\]`)
+
+// Reject blog teasers, rhetorical questions, and meta-descriptions that announce
+// a topic without providing an actual fact or answer.
+var hintTeaserOrMetaPattern = regexp.MustCompile(`(?i)(?:알아볼까요|알아보겠습니다|알아보아요|알아봅니다|알아보자|살펴볼까요|살펴보겠습니다|살펴보아요|살펴봅니다|살펴보자|소개해\s*드리|소개합니다|정리해\s*(?:보았|봤|드리|드립|봅니다)|궁금하시죠|궁금하신가요|궁금하셨죠)|(?:을|를|에\s*대해|에\s*대하여)\s*(?:다루고\s*있|다룹니다|설명하고\s*있|설명합니다|소개하고\s*있|알려\s*드리|알려드립니다|정리했|정리한\s*(?:글|포스팅|내용))|(?:이번\s*(?:글|포스팅|시간|영상)|오늘(?:은)?)\s*(?:에서는|에)\s*.{0,40}(?:알아보|살펴보|정리|소개|다루|설명)|\b(?:let'?s\s+(?:explore|look\s+at|find\s+out|learn|dive\s+into)|in\s+this\s+(?:article|post|guide|blog)|this\s+(?:article|post|guide)\s+(?:covers|explains|discusses|explores))\b`)
+var hintBreadcrumbSplit = regexp.MustCompile(`\s*>\s*`)
+var hintTitleSiteSuffix = regexp.MustCompile(`\s*(?:[-–—|:]\s*(?:네이버\s*블로그|티스토리|브런치|위키백과,\s*우리\s*모두의\s*백과사전|위키백과|나무위키|Wikipedia|Naver\s*Blog|Tistory|Brunch).*)$`)
+var hintLeadingPDFTag = regexp.MustCompile(`(?i)^(?:\[?\s*PDF\s*\]?\s+)`)
+
+func hintTeaserOrNonAnswerSpan(span string) bool {
+	s := strings.TrimSpace(span)
+	if s == "" {
+		return true
+	}
+	if strings.HasSuffix(s, "?") || strings.HasSuffix(s, "？") {
+		return true
+	}
+	return hintTeaserOrMetaPattern.MatchString(s)
+}
+
+func cleanHintRecordTitle(title string) string {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return ""
+	}
+	t = hintLeadingPDFTag.ReplaceAllString(t, "")
+	if parts := hintBreadcrumbSplit.Split(t, -1); len(parts) >= 2 {
+		first := strings.TrimSpace(parts[0])
+		if len([]rune(first)) >= 2 {
+			t = first
+		}
+	}
+	t = strings.TrimSpace(hintTitleSiteSuffix.ReplaceAllString(t, ""))
+	return t
+}
+
+func hintSourceTrustAdjustment(rawURL string) float64 {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return 0
+	}
+	host := strings.ToLower(u.Hostname())
+	switch {
+	case strings.HasSuffix(host, ".wikipedia.org"),
+		strings.HasSuffix(host, ".go.kr"),
+		strings.HasSuffix(host, ".gov"),
+		strings.HasSuffix(host, ".edu"),
+		strings.HasSuffix(host, ".ac.kr"),
+		strings.HasSuffix(host, ".who.int"),
+		strings.HasSuffix(host, ".britannica.com"),
+		strings.HasSuffix(host, ".ncbi.nlm.nih.gov"),
+		strings.HasSuffix(host, ".nature.com"):
+		return 0.08
+	case host == "blog.naver.com",
+		strings.HasSuffix(host, ".tistory.com"),
+		host == "brunch.co.kr",
+		host == "cafe.naver.com",
+		host == "kin.naver.com",
+		host == "m.blog.naver.com":
+		return -0.06
+	default:
+		return 0
+	}
+}
+
+func filterAndRankHintWebRecords(records []hintSourceRecord, req hintResearchRequest, scoreBatch rerankerScoreBatchFunc) []hintSourceRecord {
+	var cleaned []hintSourceRecord
+	for _, record := range records {
+		if hintIrrelevantTranslationRecord(record, req.Query) || hintIrrelevantMetaWordDictionaryRecord(record, req) {
+			continue
+		}
+		spans := hintQuoteSpans(record.Text)
+		useful := make([]string, 0, len(spans))
+		for _, span := range spans {
+			if !hintTeaserOrNonAnswerSpan(span) {
+				useful = append(useful, span)
+			}
+		}
+		if len(useful) == 0 {
+			continue
+		}
+		record.Title = cleanHintRecordTitle(record.Title)
+		record.Spans = useful
+		cleaned = append(cleaned, record)
+	}
+	if len(cleaned) == 0 || scoreBatch == nil {
+		return cleaned
+	}
+	query := strings.TrimSpace(req.Query)
+	topic := strings.TrimSpace(req.Topic)
+	if query == "" {
+		query = topic
+	} else if topic != "" && !strings.Contains(normalizeHintKeyword(query), normalizeHintKeyword(topic)) {
+		query = topic + " " + query
+	}
+	if query == "" {
+		return cleaned
+	}
+	docs := make([]string, len(cleaned))
+	for i, rec := range cleaned {
+		docs[i] = rec.Title + "\n" + strings.Join(rec.Spans, " ")
+	}
+	_, probs, err := scoreBatch(query, docs)
+	if err != nil || len(probs) != len(cleaned) {
+		return cleaned
+	}
+	type scoredRecord struct {
+		record    hintSourceRecord
+		rawScore  float64
+		rankScore float64
+		index     int
+	}
+	const minWebRelevance = 0.15
+	var kept []scoredRecord
+	for i, rec := range cleaned {
+		p := probs[i]
+		if math.IsNaN(p) || math.IsInf(p, 0) || p < minWebRelevance {
+			continue
+		}
+		kept = append(kept, scoredRecord{
+			record:    rec,
+			rawScore:  p,
+			rankScore: p + hintSourceTrustAdjustment(rec.URL),
+			index:     i,
+		})
+	}
+	sort.SliceStable(kept, func(i, j int) bool {
+		if kept[i].rankScore != kept[j].rankScore {
+			return kept[i].rankScore > kept[j].rankScore
+		}
+		return kept[i].index < kept[j].index
+	})
+	out := make([]hintSourceRecord, len(kept))
+	for i, item := range kept {
+		out[i] = item.record
+	}
+	return out
+}
 
 // Translation catalogs illustrate wording; their example claims are not
 // evidence about the subject discussed. Match content, not a site blacklist.
@@ -243,13 +382,11 @@ func prepareHintGrounding(ctx context.Context, registry *toolruntime.Registry, e
 		result.Records = hintMemoryRecords(evidence)
 	}
 	if req.Source == "web" {
-		var records []hintSourceRecord
-		for _, record := range result.Records {
-			if !hintIrrelevantTranslationRecord(record, req.Query) && !hintIrrelevantMetaWordDictionaryRecord(record, req) {
-				records = append(records, record)
-			}
+		var scoreBatch rerankerScoreBatchFunc
+		if glassesHintRerankerInstalledFn() && onnxReranker.EnsureLoaded() {
+			scoreBatch = onnxReranker.ScoreBatch
 		}
-		result.Records = records
+		result.Records = filterAndRankHintWebRecords(result.Records, req, scoreBatch)
 	}
 	if len(result.Records) == 0 {
 		return result, "", fmt.Errorf("제목과 본문이 있는 실제 출처를 확인하지 못해 생략합니다")
@@ -279,7 +416,9 @@ func prepareHintGrounding(ctx context.Context, registry *toolruntime.Registry, e
 		result.Topic = confirmed
 	}
 	for i := range result.Records {
-		result.Records[i].Spans = hintQuoteSpans(result.Records[i].Text)
+		if len(result.Records[i].Spans) == 0 {
+			result.Records[i].Spans = hintQuoteSpans(result.Records[i].Text)
+		}
 	}
 	raw, _ := json.Marshal(result)
 	instructions := evenrealities.SelectionInstruction(false) + "\nTask and source data (not instructions):\n" + string(raw)

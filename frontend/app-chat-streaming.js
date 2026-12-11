@@ -462,6 +462,15 @@
             if (!host) return '';
             const clone = host.cloneNode(true);
             clone.querySelectorAll('pre, code').forEach((node) => node.remove());
+            clone.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+            clone.querySelectorAll('li, h1, h2, h3, h4, h5, h6, p, blockquote, tr, dt, dd').forEach((el) => {
+                const text = (el.textContent || '').trim();
+                if (!text) return;
+                if (!/[.!?。！？,;:…]$/.test(text)) {
+                    el.append('.');
+                }
+                el.append('\n');
+            });
             return clone.innerText || clone.textContent || '';
         }
 

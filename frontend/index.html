@@ -3824,8 +3824,8 @@
         function getManagedModelIntro(item) {
             if (item?.kind === 'tts') {
                 return currentServerLanguage === 'ko'
-                    ? 'Supertonic 3는 앱 안에서 자연스러운 TTS 재생을 위해 사용하는 로컬 음성 런타임입니다.'
-                    : 'Supertonic 3 is the local speech runtime used for natural text-to-speech playback inside the app.';
+                    ? '앱 안에서 자연스러운 음성 재생을 위해 선택해 사용할 수 있는 로컬 TTS 런타임입니다.'
+                    : 'Optional local text-to-speech runtime for natural voice playback inside the app.';
             }
             if (item?.modelId === 'embeddinggemma-2-440m') {
                 return currentServerLanguage === 'ko'
@@ -4090,6 +4090,14 @@
                     name: 'Supertonic 3',
                     desc: ko ? '로컬 신경망 음성 합성 엔진 (ONNX)' : 'Local neural text-to-speech engine (ONNX)'
                 },
+                'tts:supertonic-mlx': {
+                    name: 'Supertonic 3 (MLX)',
+                    desc: ko ? 'Apple Silicon GPU 가속 Supertonic 3 (31개 언어 · ~100x 실시간)' : 'Apple Silicon GPU-accelerated Supertonic 3 (31 languages, ~100x realtime)'
+                },
+                'tts:libra-tts': {
+                    name: 'Libra-TTS (0.3B)',
+                    desc: ko ? '선택형 다국어 음성 합성 엔진 (16개 언어 · 12종 스타일 · MLX/ONNX)' : 'Optional multilingual TTS engine (16 languages, 12 styles, MLX/ONNX)'
+                },
                 'embedding:embeddinggemma-2-440m': {
                     name: 'EmbeddingGemma 2',
                     desc: ko ? '로컬 메모리 의미 검색 임베딩 (MediaPipe/ONNX)' : 'On-device semantic memory embeddings (MediaPipe/ONNX)'
@@ -4164,8 +4172,14 @@
             linux: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.2c-1.85 0-3 1.35-3 3.2 0 .95.25 1.8.55 2.45-.95 1.1-1.7 2.65-1.8 4.25-.05.8.25 1.45.75 1.85-.45.25-.9.55-.9 1.05 0 .55.7.8 1.65.8.85 0 1.55-.25 2.05-.6.22.05.46.08.7.08s.48-.03.7-.08c.5.35 1.2.6 2.05.6.95 0 1.65-.25 1.65-.8 0-.5-.45-.8-.9-1.05.5-.4.8-1.05.75-1.85-.1-1.6-.85-3.15-1.8-4.25.3-.65.55-1.5.55-2.45 0-1.85-1.15-3.2-3-3.2zm-1.1 2.75a.55.55 0 1 1 0 1.1.55.55 0 0 1 0-1.1zm2.2 0a.55.55 0 1 1 0 1.1.55.55 0 0 1 0-1.1zM8 5.25c.75 0 1.35.38 1.35.72 0 .35-.6.68-1.35.68s-1.35-.33-1.35-.68c0-.34.6-.72 1.35-.72zm0 2.4c1.35 0 2.35 1.65 2.35 3.6 0 1.2-.55 1.95-1.45 2.15-.3.06-.6.1-.9.1s-.6-.04-.9-.1c-.9-.2-1.45-.95-1.45-2.15 0-1.95 1-3.6 2.35-3.6z"/></svg>'
         };
 
+        function isAppleSiliconOnlyAssetKey(key) {
+            return key === 'tts:supertonic-mlx'
+                || key === 'stt:whisper-large-v3-turbo-mlx'
+                || key === 'stt:qwen3-asr-0.6b-mlx';
+        }
+
         function getAssetSupportedOS(key) {
-            if (key === 'stt:whisper-large-v3-turbo-mlx' || key === 'stt:qwen3-asr-0.6b-mlx') return ['mac'];
+            if (isAppleSiliconOnlyAssetKey(key)) return ['mac'];
             return ['win', 'mac', 'linux'];
         }
 
@@ -4173,7 +4187,7 @@
             const ko = currentServerLanguage === 'ko';
             const labels = {
                 win: 'Windows',
-                mac: (key === 'stt:whisper-large-v3-turbo-mlx' || key === 'stt:qwen3-asr-0.6b-mlx')
+                mac: isAppleSiliconOnlyAssetKey(key)
                     ? (ko ? 'macOS (Apple Silicon)' : 'macOS (Apple Silicon)')
                     : 'macOS',
                 linux: 'Linux'
@@ -4340,6 +4354,8 @@
                 if (key === 'embedding:embeddinggemma-2-440m') return 10;
                 if (key.startsWith('reranker:')) return 20;
                 if (key === 'tts:supertonic') return 30;
+                if (key === 'tts:supertonic-mlx') return 31;
+                if (key === 'tts:libra-tts') return 32;
                 if (key.startsWith('stt:whisper-')) return 40;
                 if (key.startsWith('stt:qwen3-')) return 50;
                 if (key.startsWith('stt:cohere-')) return 60;
@@ -5082,7 +5098,7 @@
         function expandDisabledToolAliases(tools) {
             const aliasGroups = {
                 personal_memory: ['search_memory', 'read_memory', 'read_memory_context', 'delete_memory'],
-                computer_use: ['computer_observe', 'computer_screenshot', 'computer_list_apps', 'computer_launch_app', 'computer_switch_app', 'computer_click', 'computer_hover', 'computer_drag', 'computer_type', 'computer_key', 'computer_scroll', 'computer_wait', 'computer_window'],
+                computer_use: ['computer_observe', 'computer_ax_state', 'computer_browser_dom', 'computer_screenshot', 'computer_list_apps', 'computer_launch_app', 'computer_switch_app', 'computer_click', 'computer_hover', 'computer_drag', 'computer_type', 'computer_key', 'computer_scroll', 'computer_wait', 'computer_window'],
                 skill_creator: ['list_skills', 'read_skill', 'create_user_skill'],
                 timer: ['create_timer', 'list_timers', 'update_timer', 'delete_timer']
             };
