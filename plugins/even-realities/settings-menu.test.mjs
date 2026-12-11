@@ -21,10 +21,11 @@ const langHubExcluded=languageHubPicker({translateSourceLang:'auto',translateTar
 assert.deepEqual(langHubExcluded.options.map(([,label])=>label),['인식 언어 - 자동','번역 언어 - 일본어','내 목소리 제외 - 제외함']);
 
 // Settings hub (Level 2) previews current values and hides glasses-only sensitivity/gain on phone input.
-const settingsGlasses=settingsHubPicker(true,{chatInputMode:'continuous',translationEngine:'llm',sttEngine:'whisper',glassesInput:{sensitivity:'high',gain:2}});
-assert.deepEqual(settingsGlasses.options.map(([,label])=>label),['채팅 듣기 방식 - 연속 듣기','번역 엔진 - LLM 번역','음성 인식 엔진 - Whisper','안경 입력 감지 민감도 - 높음','안경 입력 증폭 - 2배']);
-const settingsHold=settingsHubPicker(true,{chatInputMode:'hold-to-talk',translationEngine:'llm',sttEngine:'whisper',glassesInput:{sensitivity:'high',gain:2}});
+const settingsGlasses=settingsHubPicker(true,{chatInputMode:'continuous',confirmBeforeSend:false,translationEngine:'llm',sttEngine:'whisper',glassesInput:{sensitivity:'high',gain:2}});
+assert.deepEqual(settingsGlasses.options.map(([,label])=>label),['채팅 듣기 방식 - 연속 듣기','전송 전 확인 - 끔','번역 엔진 - LLM 번역','음성 인식 엔진 - Whisper','안경 입력 감지 민감도 - 높음','안경 입력 증폭 - 2배']);
+const settingsHold=settingsHubPicker(true,{chatInputMode:'hold-to-talk',confirmBeforeSend:true,translationEngine:'llm',sttEngine:'whisper',glassesInput:{sensitivity:'high',gain:2}});
 assert.equal(settingsHold.options[0][1],'채팅 듣기 방식 - 누르는 동안 말하기');
+assert.equal(settingsHold.options[1][1],'전송 전 확인 - 켬');
 assert.equal(validateEvenHubPageContainer(settingsPickerPage(settingsHold)).valid,true);
 assert.ok(!settingsHubPicker(false,{translationEngine:'llm',sttEngine:'whisper'}).options.some(([id])=>id===9 || id===14));
 for(const glasses of [true,false]){

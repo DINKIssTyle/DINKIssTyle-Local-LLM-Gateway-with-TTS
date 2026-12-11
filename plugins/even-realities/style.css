@@ -806,3 +806,32 @@ output {
   word-break: break-word;
   color: var(--color-text);
 }
+
+.review-banner {
+  background: var(--color-surface-light);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-default);
+  padding: 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.review-banner[hidden] {
+  display: none;
+}
+
+.review-banner-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-dim);
+}
+
+.review-banner-text {
+  margin: 0;
+  font-size: 14px;
+  color: var(--color-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

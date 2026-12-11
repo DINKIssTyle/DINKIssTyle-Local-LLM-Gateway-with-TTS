@@ -68,6 +68,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     hintContextTokens:600,
     connectionMode: 'sse',
     conciseMode: true,
+    keepToolPreamble: false,
     aiHintMode: true,
     aiForeignTranslation:false,
     hintSensitivity: 'balanced',
@@ -82,6 +83,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     headGestureCalibration:null,
     glassesMode: 'ai',
     chatInputMode: 'continuous',
+    confirmBeforeSend: false,
     translateSourceLang: 'auto',
     translateTargetLang: 'ko',
     translateExcludeSelf: true,
@@ -126,6 +128,9 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
   let settingsPicker=null, nativePickerKey='',nativeMenuSource='';
   let chatLongPressListening = false;
   let chatHoldListening = false;
+  let pendingSendReview = null;
+  let ignoreNextLongRelease = false;
+  const REVIEW_HINT_TEXT = '탭해서 취소 · 길게 탭해서 보내기';
   let pendingMicOpen = null;
   let micStopPromise = null;
   let micMayBeOpen = false;
@@ -316,6 +321,16 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
   }
   function currentBodyLayout(){
     const mode=normalizeGlassesMode(config.glassesMode);
+    if(pendingSendReview && pendingSendReview.mode==='chat' && mode==='chat' && !subtitleOnly()){
+      return {key:'chat-review',show:true,showTranscript:true,hint:false,borderless:true,height:144,transcriptY:207,transcriptHeight:81,transcriptLines:3,contentLines:5,title:'',titleHeight:0,bodyHeight:144,reviewHintY:174};
+    }
+    if(pendingSendReview && pendingSendReview.mode==='ai' && mode==='ai' && !subtitleOnly()){
+      const titleHeight=33,pad=6,maxContentLines=6;
+      const win=sliceHUDWindow(pendingSendReview.prompt,0,maxContentLines,AI_BOX_WIDTH_PX);
+      const contentLines=Math.max(1,Math.min(maxContentLines,win.totalLines));
+      const bodyHeight=contentLines*27+pad,height=titleHeight+bodyHeight;
+      return {key:`ai-review-${height}`,show:true,showTranscript:false,hint:true,height,transcriptY:27+height,transcriptHeight:0,transcriptLines:0,contentLines,title:'전송 확인',titleHeight,bodyHeight,reviewHintY:27+height+3};
+    }
     if(answerImages.length && answerImageScope===chatScope() && answerText && !answerIsHint && !answerIsWakeInput && !hudImagesDisabled && (mode==='ai' || mode==='chat') && !subtitleOnly()){
       return {key:`answer-images-${mode}-${answerImageRevision}`,show:true,showTranscript:false,titleHeight:CHAT_IMAGE_HEIGHT,bodyHeight:288-27-CHAT_IMAGE_HEIGHT,contentLines:4,images:answerImages};
     }
@@ -363,6 +378,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     btnRefreshModels: document.getElementById('btn-refresh-models'),
     connectionMode: document.getElementById('connection-mode'),
     optConciseMode: document.getElementById('opt-concise-mode'),
+    optKeepToolPreamble: document.getElementById('opt-keep-tool-preamble'),
     optEnableTts: document.getElementById('opt-enable-tts'),
     btnSaveSettings: document.getElementById('btn-save-settings'),
     connectionStatus: document.getElementById('connection-status'),
@@ -387,6 +403,11 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     modeBtnChat: document.getElementById('mode-btn-chat'),
     modeBtnTranslate: document.getElementById('mode-btn-translate'),
     chatInputMode: document.getElementById('chat-input-mode'),
+    confirmBeforeSend: document.getElementById('confirm-before-send'),
+    reviewBanner: document.getElementById('review-banner'),
+    reviewText: document.getElementById('review-text'),
+    reviewCancel: document.getElementById('review-cancel'),
+    reviewSend: document.getElementById('review-send'),
     modeDescription: document.getElementById('mode-description'),
     voiceMode: document.getElementById('voice-mode'),
     hintContextTokens:document.getElementById('hint-context-tokens'),
@@ -1050,10 +1071,14 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     config.hintAutoClose=config.hintAutoClose===true;els.hintAutoClose.checked=config.hintAutoClose;
     config.hintSecondsPerLine=secondsPerHintLine(config.hintSecondsPerLine);els.hintSecondsPerLine.value=String(config.hintSecondsPerLine);els.hintSecondsPerLine.disabled=!config.hintAutoClose;
     if (els.optConciseMode) els.optConciseMode.checked = config.conciseMode !== false;
+    config.keepToolPreamble = config.keepToolPreamble === true;
+    if (els.optKeepToolPreamble) els.optKeepToolPreamble.checked = config.keepToolPreamble;
     if (els.optEnableTts) els.optEnableTts.checked = config.enableTTS !== false;
     config.glassesMode = normalizeGlassesMode(config.glassesMode);
     config.chatInputMode = normalizeChatInputMode(config.chatInputMode);
     if (els.chatInputMode) els.chatInputMode.value = config.chatInputMode;
+    config.confirmBeforeSend = config.confirmBeforeSend === true;
+    if (els.confirmBeforeSend) els.confirmBeforeSend.checked = config.confirmBeforeSend;
     config.translateSourceLang = config.translateSourceLang || 'auto';
     config.translateTargetLang = config.translateTargetLang || 'ko';
     if (els.glassesMode) els.glassesMode.value = config.glassesMode;
@@ -1124,6 +1149,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     liveTranslationDraft=false;liveTranslations.reset();
     if(!preserveDisplay)translationDisplay={translation:'',positive:'',negative:''};
     pendingTrigger=false;tapQuestionAfterSequence=null;submittedVoiceSegment='';
+    pendingSendReview=null;ignoreNextLongRelease=false;syncReviewBanner();
     hintGate.reset({forgetHistory:true});
     abortPendingPreview();
     activeUtterance = null;
@@ -1233,6 +1259,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     config.roleModels=Object.fromEntries(ROLE_MODEL_KEYS.map(role=>[role,els.roleModels[role].value || '']));
     config.connectionMode = els.connectionMode.value;
     config.conciseMode = els.optConciseMode.checked;
+    if (els.optKeepToolPreamble) config.keepToolPreamble = els.optKeepToolPreamble.checked === true;
     config.aiHintMode=true;
     config.hintContextTokens=normalizeHintBudget(els.hintContextTokens.value);
     config.hintSensitivity=els.hintSensitivity.value || 'balanced';
@@ -1246,6 +1273,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     config.enableTTS = els.optEnableTts.checked;
     if (els.glassesMode?.value) config.glassesMode = normalizeGlassesMode(els.glassesMode.value);
     if (els.chatInputMode?.value) config.chatInputMode = normalizeChatInputMode(els.chatInputMode.value);
+    if (els.confirmBeforeSend) config.confirmBeforeSend = els.confirmBeforeSend.checked === true;
     if (els.translateSourceLang?.value) config.translateSourceLang = els.translateSourceLang.value;
     if (els.translateTargetLang?.value) config.translateTargetLang = els.translateTargetLang.value;
     config.voiceMode = 'continuous';
@@ -1452,6 +1480,22 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
       if(body.images){
         page.imageObject=[...chatImageContainers(body.images.length)];
       }
+      if(typeof body.reviewHintY==='number'){
+        page.textObject.push({
+          containerID:16,
+          containerName:'review-hint',
+          xPosition:0,
+          yPosition:body.reviewHintY,
+          width:576,
+          height:33,
+          borderWidth:1,
+          borderColor:4,
+          borderRadius:4,
+          paddingLength:2,
+          content:REVIEW_HINT_TEXT,
+          isEventCapture:0,
+        });
+      }
       page.containerTotalNum=page.textObject.length+page.imageObject.length;
       for(const container of page.textObject){
         container.textColor=hudTextBrightness(container.containerID);
@@ -1641,6 +1685,11 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
         if (evType === OsEventTypeList.DOUBLE_CLICK_EVENT) {
           stopVoiceRecording().catch(console.warn).finally(() => bridge.shutDownPageContainer(1).catch(console.warn));
         } else if (evType === (OsEventTypeList.LONG_PRESS_EVENT ?? 9)) {
+          if (pendingSendReview) {
+            ignoreNextLongRelease = true;
+            confirmSendReview();
+            return;
+          }
           const mode = normalizeGlassesMode(config.glassesMode);
           if (mode === 'chat' && (processingAI || isThinking)) {
             chatEpoch++;aiAbortController?.abort();pendingAI.length=0;
@@ -1677,6 +1726,10 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
             ensureAlwaysOnMic();
           }
         } else if (evType === (OsEventTypeList.LONG_PRESS_RELEASE_EVENT ?? 10)) {
+          if (ignoreNextLongRelease) {
+            ignoreNextLongRelease = false;
+            return;
+          }
           if (isChatHoldToTalkMode() && chatHoldListening) {
             chatHoldListening = false;
             if (isRecording || capturePreparing || pendingMicOpen) {
@@ -1685,6 +1738,21 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
             renderLiveHUD();
           }
         } else if (evType === (OsEventTypeList.SCROLL_TOP_EVENT ?? 1)) {
+          if (pendingSendReview) {
+            if (pendingSendReview.mode === 'chat') {
+              const win = reviewDraftWindow(pendingSendReview.prompt, pendingSendReview.scrollOffset);
+              if (win.maxOffset > 0) {
+                pendingSendReview.scrollOffset = Math.max(0, Math.min(win.maxOffset, pendingSendReview.scrollOffset - 1));
+              } else {
+                aiChatHistory.scroll(-1, 5);
+              }
+            } else {
+              const win = sliceHUDWindow(pendingSendReview.prompt, pendingSendReview.scrollOffset, aiVisibleLines(), AI_BOX_WIDTH_PX);
+              pendingSendReview.scrollOffset = Math.max(0, Math.min(win.maxOffset, pendingSendReview.scrollOffset - 1));
+            }
+            renderLiveHUD();
+            return;
+          }
           const mode = normalizeGlassesMode(config.glassesMode);
           if (mode === 'translate') {
             if (answerText) {
@@ -1733,6 +1801,21 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
             renderLiveHUD();
           }
         } else if (evType === (OsEventTypeList.SCROLL_BOTTOM_EVENT ?? 2)) {
+          if (pendingSendReview) {
+            if (pendingSendReview.mode === 'chat') {
+              const win = reviewDraftWindow(pendingSendReview.prompt, pendingSendReview.scrollOffset);
+              if (win.maxOffset > 0) {
+                pendingSendReview.scrollOffset = Math.max(0, Math.min(win.maxOffset, pendingSendReview.scrollOffset + 1));
+              } else {
+                aiChatHistory.scroll(1, 5);
+              }
+            } else {
+              const win = sliceHUDWindow(pendingSendReview.prompt, pendingSendReview.scrollOffset, aiVisibleLines(), AI_BOX_WIDTH_PX);
+              pendingSendReview.scrollOffset = Math.max(0, Math.min(win.maxOffset, pendingSendReview.scrollOffset + 1));
+            }
+            renderLiveHUD();
+            return;
+          }
           const mode = normalizeGlassesMode(config.glassesMode);
           if (mode === 'translate') {
             if (answerText) {
@@ -1768,6 +1851,10 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
             renderLiveHUD();
           }
         } else if (evType === OsEventTypeList.CLICK_EVENT) {
+          if (pendingSendReview) {
+            cancelSendReview();
+            return;
+          }
           const mode = normalizeGlassesMode(config.glassesMode);
           if (mode === 'ai') { handleAIChatTap({ allowTrigger: false }).catch(console.warn); return; }
           if (mode === 'chat') {
@@ -1901,8 +1988,116 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     if(Number.isFinite(next))captionExpiryTimer=setTimeout(()=>renderLiveHUD(),next-now);
   }
 
+  function reviewDraftWindow(prompt, offset = 0) {
+    const draft = String(prompt || '').trim();
+    const formatted = draft ? `> ${draft}` : '> ';
+    return sliceHUDWindow(formatted, offset, 2, TRANSCRIPT_WIDTH_PX);
+  }
+
+  function syncReviewBanner() {
+    if (!els.reviewBanner) return;
+    els.reviewBanner.hidden = !pendingSendReview;
+    if (els.reviewText) els.reviewText.textContent = pendingSendReview ? pendingSendReview.prompt : '';
+    if (els.reviewSend) els.reviewSend.disabled = !pendingSendReview;
+  }
+
+  function enterSendReview(review) {
+    pendingSendReview = {
+      mode: review.mode,
+      prompt: String(review.prompt || '').trim(),
+      segmentId: review.segmentId || newID(),
+      targetLang: review.targetLang || config.translateTargetLang || 'ko',
+      directIntent: review.directIntent || { direct: true, search: false },
+      chatSession: review.chatSession !== false,
+      wakeToken: review.wakeToken,
+      chatEpoch: review.chatEpoch ?? chatEpoch,
+      scrollOffset: 0,
+    };
+    if (pendingSendReview.mode === 'ai') {
+      stopWakeBlink();
+      answerIsWakeInput = false;
+      wakeInputListening = false;
+      answerTitle = '전송 확인';
+      answerText = pendingSendReview.prompt;
+      answerVoicePrompt = pendingSendReview.prompt;
+      answerAutoCloseEligible = false;
+      aiScrollOffset = 0;
+    }
+    if (els.chatQuestion) els.chatQuestion.textContent = pendingSendReview.prompt;
+    if (els.hintStatus) els.hintStatus.textContent = `전송 확인 · ${REVIEW_HINT_TEXT}`;
+    syncReviewBanner();
+    renderLiveHUD();
+  }
+
+  function cancelSendReview(notice = '전송 취소됨') {
+    if (!pendingSendReview) return false;
+    const wasAIMode = pendingSendReview.mode === 'ai';
+    if (pendingSendReview.wakeToken) voiceWakeJobs.delete(pendingSendReview.wakeToken);
+    pendingSendReview = null;
+    pendingTrigger = false;
+    tapQuestionAfterSequence = null;
+    submittedVoiceSegment = '';
+    if (wasAIMode) {
+      stopWakeBlink();
+      answerIsWakeInput = false;
+      wakeInputListening = false;
+      answerTitle = '';
+      answerText = '';
+      answerVoicePrompt = '';
+      answerAutoCloseEligible = false;
+      aiScrollOffset = 0;
+    }
+    if (els.hintStatus) els.hintStatus.textContent = notice;
+    setHUDNotice(notice);
+    syncReviewBanner();
+    renderLiveHUD();
+    return true;
+  }
+
+  function confirmSendReview() {
+    if (!pendingSendReview) return false;
+    const review = pendingSendReview;
+    pendingSendReview = null;
+    syncReviewBanner();
+    if (review.mode === 'chat') {
+      const chatTurnId = review.segmentId || newID();
+      resetChatPendingSpeech();
+      aiChatHistory.startTurn(chatTurnId, review.prompt);
+      if (els.chatQuestion) els.chatQuestion.textContent = review.prompt;
+      if (els.hintStatus) els.hintStatus.textContent = 'AI 채팅 · 대화 히스토리에 추가됨';
+      renderLiveHUD();
+      enqueueAI(review.segmentId, review.prompt, '', 'chat', review.targetLang, {
+        directQuestion: true,
+        forceSearch: review.directIntent.search,
+        chatSession: true,
+        chatTurnId,
+        traceId: review.segmentId,
+        chatEpoch: review.chatEpoch,
+      });
+      return true;
+    }
+    const wakeName = triggerLabels()[0] || 'AI';
+    setWakeSubmitted(wakeName, review.prompt);
+    if (els.hintStatus) els.hintStatus.textContent = 'AI 채팅 · 이전 질문·답변 참조';
+    renderLiveHUD();
+    enqueueAI(review.segmentId, review.prompt, '', 'ai', review.targetLang, {
+      directQuestion: true,
+      forceSearch: review.directIntent.search,
+      chatSession: review.chatSession,
+      wakeToken: review.wakeToken,
+      traceId: review.segmentId,
+      chatEpoch: review.chatEpoch,
+    });
+    return true;
+  }
+
   function buildChatInputBarText() {
     if (captureFailure) return `> ${captureFailure.split('\n')[0]}`;
+    if (pendingSendReview && pendingSendReview.mode === 'chat') {
+      const win = reviewDraftWindow(pendingSendReview.prompt, pendingSendReview.scrollOffset);
+      pendingSendReview.scrollOffset = win.offsetLine;
+      return win.visibleText || '> ';
+    }
     if (processingAI || isThinking) return '> 처리 중... / 길게 탭해서 취소';
     if ((draining || pendingClips.length) && !isChatManualListening()) return '> 음성 처리 중...';
     if (isChatLongPressMode() && !chatLongPressListening) return '> 대기 중... / 길게 눌러 입력';
@@ -1913,7 +2108,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     if (draft) return `> ${draft}`;
     if (capturePreparing || pendingMicOpen) return '> 마이크 준비 중...';
     if (draining || pendingClips.length) return '> 음성 처리 중...';
-    return isChatHoldToTalkMode() ? '> 듣는 중... (떼면 전송)' : '> 듣는 중...';
+    return isChatHoldToTalkMode() ? (config.confirmBeforeSend ? '> 듣는 중... (떼면 확인)' : '> 듣는 중... (떼면 전송)') : '> 듣는 중...';
   }
 
   function buildTranscriptSectionText() {
@@ -2163,7 +2358,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     if(mode==='translate')return currentTranslationHeader();
     const micOn=captureListening();
     const error=micCloseUncertain?'마이크 종료 확인 실패':captureFailure?'전사 오류':'';
-    const detail=captureStatus() || (pendingTrigger?'질문 대기':draining || pendingClips.length?'전사 중...':'');
+    const detail=captureStatus() || (pendingSendReview?'전송 확인':pendingTrigger?'질문 대기':draining || pendingClips.length?'전사 중...':'');
     return modeHeaderText({
       mode,
       compact:iconOnlyHeader(),
@@ -2211,8 +2406,10 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
         renderHUDContainers(answerText,win.visibleText,'이미지 · 탭하여 닫기','',overridePageInfo || `P ${win.page}/${win.totalPages}`,ratio);
         return;
       }
-      const chatInputSlice=sliceHUDWindow(buildChatInputBarText(),Infinity,2,TRANSCRIPT_WIDTH_PX);
-      const chatBottomNative=`${horizontalHUDRule(TRANSCRIPT_WIDTH_PX)}\n${chatInputSlice.visibleText || '> 듣는 중...'}`;
+      const chatInputText = (pendingSendReview && pendingSendReview.mode === 'chat')
+        ? buildChatInputBarText()
+        : (sliceHUDWindow(buildChatInputBarText(),Infinity,2,TRANSCRIPT_WIDTH_PX).visibleText || '> 듣는 중...');
+      const chatBottomNative=`${horizontalHUDRule(TRANSCRIPT_WIDTH_PX)}\n${chatInputText}`;
       if(aiChatHistory.length){
         const win=aiChatHistory.window(body.contentLines);
         const ratio=win.maxOffset>0?win.offsetLine/win.maxOffset:1;
@@ -2230,6 +2427,13 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
       return;
     }
 
+    if(pendingSendReview && pendingSendReview.mode==='ai' && normalizeGlassesMode(config.glassesMode)==='ai'){
+      const win=sliceHUDWindow(pendingSendReview.prompt,pendingSendReview.scrollOffset,body.contentLines,AI_BOX_WIDTH_PX);
+      pendingSendReview.scrollOffset=win.offsetLine;
+      const ratio=win.maxOffset>0?win.offsetLine/win.maxOffset:0;
+      renderHUDContainers(pendingSendReview.prompt,win.visibleText,'전송 확인','',overridePageInfo || `P ${win.page}/${win.totalPages}`,ratio);
+      return;
+    }
     if(body.cards){renderHUDContainers(answerText,body.nativeBody,'',transcriptGlassesText,overridePageInfo || `카드 ${body.cards.length}/${config.hintCardCount}`);return;}
     if (answerText) {
       const win = !chromeTranslateMode && normalizeGlassesMode(config.glassesMode)==='ai' && hintLifetime.active?hintCountdownWindow(answerText,answerTitle,aiScrollOffset,bottomCaptionHidden(),hintLifetime.remaining):body.hint?hintWindow(answerText,answerTitle,aiScrollOffset,bottomCaptionHidden()):sliceHUDWindow(aiPresentationText(), chromeTranslateMode && liveTranslationDraft?Infinity:aiScrollOffset, aiVisibleLines(), AI_BOX_WIDTH_PX);
@@ -2461,6 +2665,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     renderLiveHUD();persistSettings().catch(console.warn);
   }
   function dismissAIWindow(cardID){
+    if(pendingSendReview){return cancelSendReview();}
     const mode=normalizeGlassesMode(config.glassesMode);
     if(mode==='chat'){
       if(!answerImages.length)return false;
@@ -2486,6 +2691,8 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
   function syncCaptureSettings(){
     els.aiForeignTranslation.checked=config.aiForeignTranslation;
     if(els.chatInputMode)els.chatInputMode.value=normalizeChatInputMode(config.chatInputMode);
+    if(els.confirmBeforeSend)els.confirmBeforeSend.checked=config.confirmBeforeSend===true;
+    if(els.optKeepToolPreamble)els.optKeepToolPreamble.checked=config.keepToolPreamble===true;
     syncModeUI();syncGlassesInputUI();
     els.audioInputSource.value=config.audioInputSource;
     els.sttEngine.value=config.sttEngine;
@@ -2499,8 +2706,15 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     if(!Object.entries(patch).some(([key,value])=>JSON.stringify(value)!==JSON.stringify(pendingSettings[key] ?? config[key])))return inputSwitchPromise;
     // These controls affect only future PCM frames or translation requests.
     // Reopening STT here flushes a segment and competes with its finalization.
-    if(!inputSwitchPromise && Object.keys(patch).every(key=>['glassesInput','translationEngine','chatInputMode','sttTranscriptMode'].includes(key))){
+    if(!inputSwitchPromise && Object.keys(patch).every(key=>['glassesInput','translationEngine','chatInputMode','confirmBeforeSend','keepToolPreamble','sttTranscriptMode'].includes(key))){
       Object.assign(config,patch);settingsEdited=true;config.chromeTranslation=config.translationEngine!=='llm';
+      if(Object.prototype.hasOwnProperty.call(patch,'keepToolPreamble')){
+        config.keepToolPreamble=config.keepToolPreamble===true;
+      }
+      if(Object.prototype.hasOwnProperty.call(patch,'confirmBeforeSend')){
+        config.confirmBeforeSend=config.confirmBeforeSend===true;
+        if(!config.confirmBeforeSend && pendingSendReview)cancelSendReview('전송 전 확인 해제됨');
+      }
       if(patch.chatInputMode){
         config.chatInputMode=normalizeChatInputMode(config.chatInputMode);
         chatLongPressListening=false;
@@ -2586,6 +2800,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     config.hintCardCount=hintCardCount(els.hintCardCount.value);config.hintAutoClose=els.hintAutoClose.checked===true;config.hintSecondsPerLine=secondsPerHintLine(els.hintSecondsPerLine.value);
     if (els.glassesMode?.value) config.glassesMode = normalizeGlassesMode(els.glassesMode.value);
     if (els.chatInputMode?.value) config.chatInputMode = normalizeChatInputMode(els.chatInputMode.value);
+    if (els.confirmBeforeSend) config.confirmBeforeSend = els.confirmBeforeSend.checked === true;
     if (els.translateSourceLang?.value) config.translateSourceLang = els.translateSourceLang.value;
     if (els.translateTargetLang?.value) config.translateTargetLang = els.translateTargetLang.value;
     config.voiceMode = 'continuous';
@@ -2925,6 +3140,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     if(pendingTrigger && (!flush || !clip || clip.length<3200) &&
       !(flush && submittedVoiceSegment && pendingClips.some(item=>item.segmentId===submittedVoiceSegment))){
       pendingTrigger=false;tapQuestionAfterSequence=null;submittedVoiceSegment='';
+    pendingSendReview=null;ignoreNextLongRelease=false;syncReviewBanner();
     }
     audioBuffer=[];
     if((!flush || !clip) && liveTranslations.hasDraft()){liveTranslationDraft=false;liveTranslations.reset();}
@@ -3028,6 +3244,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
         if(clipMode==='ai') {
           translateForeignCaption(clip,data,text);
           reconcileHintTranscript(clip.segmentId,text);
+          if(pendingSendReview){renderLiveHUD();continue;}
           const eligible=!submittedVoiceSegment && clip.sequence>dismissedQuestionThroughSequence && !dismissedVoiceSegments.has(clip.segmentId) && (tapQuestionAfterSequence===null || clip.sequence>tapQuestionAfterSequence);
           const route=eligible?routeAIUtterance(data,{waiting:pendingTrigger,name:triggerLabels()[0] || data.matchedTrigger || 'AI'}):{kind:'ambient',waiting:pendingTrigger};
           if(route.kind!=='ambient')tapQuestionAfterSequence=null;
@@ -3044,10 +3261,15 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
             const wakeName=triggerLabels()[0] || data.matchedTrigger || 'AI';
             previewWakeId='';previewWakePrompt='';
             hintLifetime.clear();clearHintStack();answerAutoCloseEligible=false;
-            answerVoicePrompt='';setWakeSubmitted(wakeName,route.prompt);
+            answerVoicePrompt='';
             chatSession=true;prompt=route.prompt;wakeToken=++nextWakeJob;voiceWakeJobs.set(wakeToken,prompt);
             directIntent={...directQuestionIntent(prompt),direct:true};
             hintGate.reset();if(activeAIJob?.hint){activeAIJob.cancelReason='chat_priority';aiAbortController?.abort();}
+            if(config.confirmBeforeSend){
+              enterSendReview({mode:'ai',prompt,segmentId:clip.segmentId,targetLang:clipTargetLang,directIntent,chatSession:true,wakeToken,chatEpoch});
+              continue;
+            }
+            setWakeSubmitted(wakeName,route.prompt);
             els.hintStatus.textContent='AI 채팅 · 이전 질문·답변 참조';
           }else if(isRecording && normalizeGlassesMode(config.glassesMode)==='ai' && eligible && !pendingTrigger && Date.now()-Date.parse(clip.endedAt)<=20000){
             // Ambient questions are observed conversation too. Only the wake
@@ -3055,9 +3277,18 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
             hintGate.observe(text,{id:clip.segmentId,at:Date.parse(clip.endedAt)});
           }
         }else if(clipMode==='chat'){
-          if(processingAI || isThinking || pendingAI.length>0){continue;}
+          if(processingAI || isThinking || pendingAI.length>0 || pendingSendReview){continue;}
           chatSession=true;prompt=text;pendingTrigger=false;tapQuestionAfterSequence=null;submittedVoiceSegment='';
           directIntent={...directQuestionIntent(prompt),direct:true};
+          if(config.confirmBeforeSend){
+            if(isChatManualInputMode()){
+              chatLongPressListening=false;
+              chatHoldListening=false;
+              if(isRecording)stopVoiceRecording(false).catch(console.warn);
+            }
+            enterSendReview({mode:'chat',prompt,segmentId:clip.segmentId,targetLang:clipTargetLang,directIntent,chatSession:true,chatEpoch});
+            continue;
+          }
           const chatTurnId=clip.segmentId || newID();
           resetChatPendingSpeech();
           aiChatHistory.startTurn(chatTurnId,prompt);
@@ -3402,6 +3633,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
       if(options.hint)Object.assign(request,{plan:enrichmentPlan,observed:options.observedText || prompt,
         anchor:Array.from(enrichmentPlan.evidence || options.focusText || prompt).slice(0,160).join(''),preferWeb:config.hintWebSearch!==false});
       const payload=chatPayload(request);
+      if(config.keepToolPreamble && request.task==='chat')payload.keep_tool_preamble=true;
       if(!payload.model)throw Error('설정에서 기본 모델 또는 해당 역할의 LLM 모델을 선택하세요.');
       if (!options.hint) {
         aiPhaseTitle = activeMode === 'translate' ? (translationOnly?'번역 중':'번역 및 답변 생성 중') : '생각 중';
@@ -3607,6 +3839,14 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
         let eventName='';
         let streamComplete=false;
         let serverTurnId='';
+        let preservedToolPreamble='';
+        function mergeToolPreamble(finalText) {
+          const cleanFinal = String(finalText || '');
+          if (!config.keepToolPreamble || !preservedToolPreamble) return cleanFinal;
+          if (!cleanFinal.trim()) return preservedToolPreamble;
+          if (cleanFinal.includes(preservedToolPreamble)) return cleanFinal;
+          return `${preservedToolPreamble}\n\n${cleanFinal}`;
+        }
         function consumeLine(line) {
           if(streamComplete)return;
           if(options.chatEpoch && options.chatEpoch!==chatEpoch)return;
@@ -3633,12 +3873,20 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
 
           const statusChanged = applyStreamStatusEvent(type, parsed);
           if(type==='tool_call.start'){
-            rawAnswer='';
-            if(chatTurnId)aiChatHistory.setAnswer(chatTurnId,'');
+            if(config.keepToolPreamble){
+              const trimmed=rawAnswer.trim();
+              if(trimmed){
+                preservedToolPreamble=trimmed;
+                if(!rawAnswer.endsWith('\n\n'))rawAnswer=trimmed+'\n\n';
+              }
+            }else{
+              rawAnswer='';
+              if(chatTurnId)aiChatHistory.setAnswer(chatTurnId,'');
+            }
           }
 
           const final=finalChatText(parsed);
-          if(final!==null)rawAnswer=final;
+          if(final!==null)rawAnswer=mergeToolPreamble(final);
           else if(type==='message.delta')rawAnswer+=parsed.content || '';
           else rawAnswer+=parsed.choices?.[0]?.delta?.content || parsed.message?.content || '';
           if(type==='request.complete')streamComplete=true;
@@ -3717,7 +3965,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
             const serverContent = typeof turn.assistant_content === 'string' ? turn.assistant_content : '';
             if (turnStatus === 'completed') {
               if (serverContent) {
-                rawAnswer = serverContent;
+                rawAnswer = mergeToolPreamble(serverContent);
                 setVisibleAnswer(rawAnswer);
                 renderLiveHUD();
               }
@@ -3727,7 +3975,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
             }
             if (turnStatus === 'cancelled' || turnStatus === 'interrupted') {
               if (serverContent) {
-                rawAnswer = serverContent;
+                rawAnswer = mergeToolPreamble(serverContent);
                 setVisibleAnswer(rawAnswer);
                 renderLiveHUD();
                 streamReadError = null;
@@ -3739,10 +3987,10 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
                 const toolName = turn.tool.tool_name || turn.tool.summary || '';
                 aiPhaseTitle = toolName ? `${formatChatToolLabel(toolName)} 실행 중` : '도구 실행 중';
                 recordChatActivity('tool', `${formatChatToolLabel(toolName)}...`, true);
-                if (!serverContent && chatTurnId) aiChatHistory.setAnswer(chatTurnId, '');
+                if (!serverContent && !config.keepToolPreamble && chatTurnId) aiChatHistory.setAnswer(chatTurnId, '');
               }
               if (serverContent && serverContent !== rawAnswer) {
-                rawAnswer = serverContent;
+                rawAnswer = mergeToolPreamble(serverContent);
                 setVisibleAnswer(rawAnswer);
               }
               renderLiveHUD();
@@ -4214,6 +4462,24 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
         renderLiveHUD();
         persistSettings().catch(console.warn);
       });
+    }
+    if (els.optKeepToolPreamble) {
+      els.optKeepToolPreamble.addEventListener('change', () => {
+        settingsEdited = true;
+        config.keepToolPreamble = els.optKeepToolPreamble.checked === true;
+        persistSettings().catch(console.warn);
+      });
+    }
+    if (els.confirmBeforeSend) {
+      els.confirmBeforeSend.addEventListener('change', () => {
+        applyLiveSettings({ confirmBeforeSend: els.confirmBeforeSend.checked === true });
+      });
+    }
+    if (els.reviewCancel) {
+      els.reviewCancel.addEventListener('click', () => { cancelSendReview(); });
+    }
+    if (els.reviewSend) {
+      els.reviewSend.addEventListener('click', () => { confirmSendReview(); });
     }
     if (els.glassesMode) {
       els.glassesMode.addEventListener('change', () => {

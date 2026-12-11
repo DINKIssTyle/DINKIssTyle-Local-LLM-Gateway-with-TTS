@@ -47,7 +47,7 @@ function withHintProof(reply,body){
  return {...reply,json:async()=>({...await reply.json(),hint_grounding:proof})};
 }
 const context={DKST_DEFAULT_SERVER_URL:'https://192.168.1.4:2806',waitForEvenAppBridge:async()=>bridge,AudioInputSource:{Glasses:'glasses',Phone:'phone'},OsEventTypeList:{CLICK_EVENT:0,DOUBLE_CLICK_EVENT:3,LONG_PRESS_EVENT:9,LONG_PRESS_RELEASE_EVENT:10},console,TextDecoder,Uint8Array,URL,AbortController,setTimeout:(fn,ms)=>{const timer=setTimeout(fn,ms);if(ms>=1000)timer.unref();return timer;},clearTimeout,alert(){},localStorage:{getItem(){return null;},setItem(){}},window:{location:{origin:'https://192.168.1.4:2806',hostname:'192.168.1.4'},btoa:s=>Buffer.from(s,'binary').toString('base64')},document:{body:{style:{overflow:''}},activeElement:{focus(){}},addEventListener(type,fn){documentHandlers[type]=fn;},readyState:'complete',getElementById:element,createElement:()=>({})},fetch:async(url,opts={})=>{
- if(url.endsWith('/api/chat') && opts.body){const wire=JSON.parse(opts.body);if(wire.glasses_request)opts={...opts,glassesTask:wire.glasses_request.task,body:JSON.stringify(context.expandGatewayRequest(wire,llmMode))};}
+ if(url.endsWith('/api/chat') && opts.body){const wire=JSON.parse(opts.body);if(wire.glasses_request)opts={...opts,wireBody:wire,glassesTask:wire.glasses_request.task,body:JSON.stringify(context.expandGatewayRequest(wire,llmMode))};}
  requests.push({url,opts});
  if(url.includes('/api/glasses/hint-events'))return{ok:true,json:async()=>url.includes('?')?{events:[]}:{saved:true}};
  if(url.endsWith('/api/glasses/hint-compare'))return{ok:true,json:async()=>({checked:true,duplicate:hintComparison[JSON.parse(opts.body).kind]===true})};
@@ -106,7 +106,7 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  const {validateEvenHubPageContainer}=await import('@evenrealities/even_hub_sdk');
  Object.assign(context,await import('./chat-images.mjs'));
  validatePage=page=>{const result=validateEvenHubPageContainer(page);assert.equal(result.valid,true,JSON.stringify(result));};
- for(const module of ['./hint-quality.mjs','./translation-direction.mjs','./audio-upload.mjs','./translation-metrics.mjs','./llm-translation.mjs','./hint-audit.mjs'])Object.assign(context,await import(module));
+ for(const module of ['./one-shot-location.mjs','./hint-quality.mjs','./translation-direction.mjs','./audio-upload.mjs','./translation-metrics.mjs','./llm-translation.mjs','./hint-audit.mjs'])Object.assign(context,await import(module));
  Object.assign(context,await import('./head-gesture.mjs'));
  Object.assign(context,await import('./startup-stt.mjs'));
  const autoCloseModule=await import('./hint-autoclose.mjs');Object.assign(context,autoCloseModule);
@@ -1441,16 +1441,17 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  handler({menuItemClickEvent:{itemID:12}});
  for(let i=0;i<100 && rebuilds.at(-1)?.textObject?.[0]?.content!=='설정';i++)await new Promise(resolve=>setTimeout(resolve,20));
  assert.equal(rebuilds.at(-1).textObject[0].content,'설정');
- assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemCount,5);
+ assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemCount,6);
  assert.ok(rebuilds.at(-1).listObject[0].itemContainer.itemName[0].startsWith('채팅 듣기 방식 - '));
- assert.ok(rebuilds.at(-1).listObject[0].itemContainer.itemName[1].startsWith('번역 엔진 - '));
- assert.ok(rebuilds.at(-1).listObject[0].itemContainer.itemName[4].startsWith('안경 입력 증폭 - '));
- handler({listEvent:{containerID:30,eventType:0,currentSelectItemIndex:4}});
+ assert.ok(rebuilds.at(-1).listObject[0].itemContainer.itemName[1].startsWith('전송 전 확인 - '));
+ assert.ok(rebuilds.at(-1).listObject[0].itemContainer.itemName[2].startsWith('번역 엔진 - '));
+ assert.ok(rebuilds.at(-1).listObject[0].itemContainer.itemName[5].startsWith('안경 입력 증폭 - '));
+ handler({listEvent:{containerID:30,eventType:0,currentSelectItemIndex:5}});
  for(let i=0;i<100 && rebuilds.at(-1)?.textObject?.[0]?.content!=='안경 입력 증폭';i++)await new Promise(resolve=>setTimeout(resolve,20));
  assert.equal(rebuilds.at(-1).textObject[0].content,'안경 입력 증폭');
  handler({listEvent:{containerID:30,eventType:0,currentSelectItemIndex:2}});
  for(let i=0;i<100 && rebuilds.at(-1)?.textObject?.[0]?.content!=='설정';i++)await new Promise(resolve=>setTimeout(resolve,20));
- assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemName[4],'안경 입력 증폭 - 2배');
+ assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemName[5],'안경 입력 증폭 - 2배');
  assert.equal(JSON.parse(nativeSaved).glassesInput.gain,2);
  handler({menuItemClickEvent:{itemID:90}});await tick();
  // Role-based LLM model menu (Level 2 roles -> Level 3 model select -> apply & return to Level 2).
@@ -2390,6 +2391,80 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).at(-1).opts.headers['X-Client-Turn-Id'],undefined,'/api/chat must not send non-CORS custom headers from Even Hub WebView');
  await queue.settings({glassesMode:'ai',chatInputMode:'continuous',connectionMode:'sse'});
  console.log('PASS: chat mode renders /api/chat-media/ images in Even SDK Gray4 container, hold-to-talk records only while held, and oMLX delayed/split responses recover cleanly');
+
+ // Confirm-before-send option in AI Chat mode and AI mode:
+ // 1) AI Chat mode: transcribe -> review state -> tap cancels without calling /api/chat -> transcribe again -> long press sends.
+ await queue.settings({glassesMode:'chat',chatInputMode:'hold-to-talk',confirmBeforeSend:true});
+ assert.equal(element('confirm-before-send').checked,true,'confirmBeforeSend syncs to phone checkbox');
+ let chatCountBefore=requests.filter(r=>r.url.endsWith('/api/chat')).length;
+ nextTranscript='전송 전 확인 채팅 테스트';
+ queue.enqueueClip(new Uint8Array(6400),true,Date.now(),'review-chat-cancel');
+ await tick();await tick();await tick();
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).length,chatCountBefore,'confirmBeforeSend in chat mode must not send before confirmation');
+ assert.equal(element('review-banner').hidden,false,'phone review banner must be visible during chat review');
+ assert.equal(element('review-text').textContent,'전송 전 확인 채팅 테스트');
+ assert.ok(nativePage.textObject.some(c=>c.containerName==='review-hint' && c.content==='탭해서 취소 · 길게 탭해서 보내기'),'chat review HUD must display cancel/send hint');
+ assert.ok(nativePage.textObject.some(c=>c.containerID===4 && c.content.includes('> 전송 전 확인 채팅 테스트')),'chat review input bar must display transcribed draft');
+ handler({sysEvent:{eventType:0}});await tick();await tick();
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).length,chatCountBefore,'tap during chat review must cancel without sending');
+ assert.equal(element('review-banner').hidden,true,'canceling chat review hides phone review banner');
+ assert.ok(!nativePage.textObject.some(c=>c.containerName==='review-hint'),'canceling chat review removes review-hint container');
+
+ nextTranscript='길게 눌러서 보낼 채팅 질문';
+ queue.enqueueClip(new Uint8Array(6400),true,Date.now(),'review-chat-send');
+ await tick();await tick();await tick();
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).length,chatCountBefore);
+ handler({sysEvent:{eventType:9}});
+ handler({sysEvent:{eventType:10}});
+ await tick();await tick();await tick();
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).length,chatCountBefore+1,'long press during chat review must send to /api/chat');
+ assert.equal(element('review-banner').hidden,true,'confirming chat review hides phone review banner');
+
+ // 2) AI mode: wake question -> review state -> tap cancels -> wake question again -> long press sends.
+ await queue.settings({glassesMode:'ai',confirmBeforeSend:true});
+ chatCountBefore=requests.filter(r=>r.url.endsWith('/api/chat')).length;
+ nextTranscript='이븐 오늘 날씨 어때?';
+ queue.enqueueClip(new Uint8Array(6400),true,Date.now(),'review-ai-cancel');
+ await tick();await tick();await tick();
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).length,chatCountBefore,'confirmBeforeSend in AI mode must not send wake question before confirmation');
+ assert.equal(element('review-banner').hidden,false,'phone review banner must be visible during AI mode review');
+ assert.equal(element('review-text').textContent,'오늘 날씨 어때?');
+ assert.ok(nativePage.textObject.some(c=>c.containerName==='review-hint' && c.content==='탭해서 취소 · 길게 탭해서 보내기'),'AI mode review HUD must display cancel/send hint');
+ assert.ok(nativePage.textObject.some(c=>c.containerID===1 && c.content.includes('오늘 날씨 어때?')),'AI mode review HUD must show transcribed question');
+ handler({sysEvent:{eventType:0}});await tick();await tick();
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).length,chatCountBefore,'tap during AI mode review must cancel without sending');
+ assert.equal(element('review-banner').hidden,true);
+ assert.ok(!nativePage.textObject.some(c=>c.containerName==='review-hint'));
+
+ nextTranscript='이븐 내일 일정 알려줘';
+ queue.enqueueClip(new Uint8Array(6400),true,Date.now(),'review-ai-send');
+ await tick();await tick();await tick();
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).length,chatCountBefore);
+ handler({sysEvent:{eventType:9}});
+ handler({sysEvent:{eventType:10}});
+ await tick();await tick();await tick();
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).length,chatCountBefore+1,'long press during AI mode review must send wake question to /api/chat');
+ assert.equal(element('review-banner').hidden,true);
+ await queue.settings({glassesMode:'ai',chatInputMode:'continuous',confirmBeforeSend:false,connectionMode:'sse'});
+ console.log('PASS: confirmBeforeSend option works in both AI chat mode and AI mode (tap cancels, long press sends)');
+
+ // keepToolPreamble option preserves pre-tool prose (e.g. "찾아보겠습니다...") instead of overwriting on tool_call.start / request.complete.
+ await queue.settings({glassesMode:'chat',keepToolPreamble:true,connectionMode:'sse'});
+ assert.equal(element('opt-keep-tool-preamble').checked,true,'keepToolPreamble syncs to phone checkbox');
+ let keepChunkIdx=0;
+ const keepChunks=[
+  'data: '+JSON.stringify({choices:[{delta:{content:'찾아보겠습니다...'}}]})+'\n\n',
+  'data: '+JSON.stringify({type:'tool_call.start',tool:'search_web'})+'\n\n',
+  'data: '+JSON.stringify({type:'tool_call.success',tool:'search_web'})+'\n\n',
+  'data: '+JSON.stringify({choices:[{delta:{content:'오늘 서울 날씨는 맑고 18도입니다.'}}]})+'\n\n',
+  'data: '+JSON.stringify({type:'request.complete',final_assistant_content:'오늘 서울 날씨는 맑고 18도입니다.'})+'\n\n',
+ ];
+ chatReply={ok:true,body:{getReader(){return{read:async()=>keepChunkIdx<keepChunks.length?{done:false,value:Buffer.from(keepChunks[keepChunkIdx++])}:{done:true}};}}};
+ await queue.queryChat('서울 날씨 찾아줘','','chat','ko',{chatSession:true,chatTurnId:'keep-preamble-turn'});
+ assert.equal(queue.state().answer,'찾아보겠습니다...\n\n오늘 서울 날씨는 맑고 18도입니다.');
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).at(-1).opts.wireBody.keep_tool_preamble,true,'keep_tool_preamble must be sent in JSON payload without non-CORS headers');
+ await queue.settings({glassesMode:'ai',keepToolPreamble:false,connectionMode:'sse'});
+ console.log('PASS: keepToolPreamble preserves pre-tool prose across tool_call.start and request.complete');
  const restoredPrepareStart=requests.length;
  nativeSaved=JSON.stringify({...JSON.parse(nativeSaved),aiHeaderLayout:'status-icon',aiIconPosition:276,translationLayout:'subtitles',subtitleLines:3});
  elements.clear();

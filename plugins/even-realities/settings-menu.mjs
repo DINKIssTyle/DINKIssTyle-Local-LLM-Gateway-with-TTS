@@ -27,11 +27,12 @@ export const SETTINGS_MENUS={
   9:{title:'안경 입력 감지 민감도',key:'glassesInput',subKey:'sensitivity',options:[['standard','표준 · 기존 감지 기준'],['high','높음 · 작은 목소리 감지'],['very_high','매우 높음 · 조용한 환경'],['auto','자동 · 주변 음량에 맞춤']]},
   14:{title:'안경 입력 증폭',key:'glassesInput',subKey:'gain',options:[['auto','자동 · 1~4배'],[1,'없음 · 1배'],[2,'2배 · 약 +6 dB'],[4,'4배 · 약 +12 dB']]},
   19:{title:'채팅 듣기 방식',key:'chatInputMode',options:[['continuous','연속 듣기 · 항상 들으며 자동 전송'],['long-press','길게 눌러 입력 · 길게 눌러 1회 질문'],['hold-to-talk','누르는 동안 말하기 · 누르고 있는 동안 입력']]},
+  20:{title:'전송 전 확인',key:'confirmBeforeSend',options:[[false,'끔 · 전사 후 바로 전송'],[true,'켬 · 탭 취소 · 길게 탭 전송']]},
 };
 
 const DISPLAY_HUB_IDS=[10,15,16,17];
 const LANGUAGE_HUB_IDS=[4,5,8];
-const SETTINGS_HUB_IDS=[19,6,7,9,14];
+const SETTINGS_HUB_IDS=[19,20,6,7,9,14];
 const MAX_LIST_ITEMS=20;
 const MAX_LIST_LABEL_CHARS=60;
 

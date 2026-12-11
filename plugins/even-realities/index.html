@@ -49,6 +49,14 @@
       <!-- Direct Text Chat Card -->
       <form id="text-chat-form" class="settings-card">
         <div class="section-title">AI에게 질문</div>
+        <div id="review-banner" class="review-banner" hidden>
+          <div class="review-banner-title">전송 확인 · 안경에서 탭=취소 / 길게 탭=보내기</div>
+          <p id="review-text" class="review-banner-text"></p>
+          <div class="input-row">
+            <button id="review-cancel" type="button" class="btn btn-secondary">취소</button>
+            <button id="review-send" type="button" class="btn btn-primary">보내기</button>
+          </div>
+        </div>
         <div class="form-group">
           <label for="chat-input">질문</label>
           <textarea id="chat-input" rows="3" maxlength="8000" placeholder="질문을 입력하세요"></textarea>
@@ -231,6 +239,13 @@
               <option value="hold-to-talk">누르는 동안 말하기 · 누르고 있는 동안 입력</option>
             </select>
             <p class="setting-help">연속 듣기는 마이크를 유지하며 말한 문장을 바로 전송합니다. 길게 눌러 입력은 대기 중 길게 눌러 듣기 시작 후 발화가 끝나면 다시 대기 상태로 돌아갑니다. 누르는 동안 말하기는 무전기처럼 누르고 있는 동안만 듣고 떼면 바로 전송합니다.</p>
+          </div>
+          <div class="form-group">
+            <label class="setting-toggle">
+              <input type="checkbox" id="confirm-before-send">
+              <span>전송 전 확인 (AI 모드 · AI 채팅)</span>
+            </label>
+            <p class="setting-help">음성 전사 내용을 확정하고 바로 보내지 않고 확인합니다. 안경에서 탭해서 취소, 길게 탭해서 보냅니다.</p>
           </div>
           <div class="form-group">
             <label for="trigger-word">AI 호출어</label>
@@ -518,6 +533,13 @@
                 <input type="checkbox" id="opt-concise-mode" checked>
                 <span>간결한 AI 답변</span>
               </label>
+            </div>
+            <div class="form-group">
+              <label class="setting-toggle">
+                <input type="checkbox" id="opt-keep-tool-preamble">
+                <span>도구 실행 중 중간 메시지 유지</span>
+              </label>
+              <p class="setting-help">도구를 호출하기 전에 LLM이 출력한 안내 문구(예: "찾아보겠습니다")를 지우지 않고 답변에 남깁니다.</p>
             </div>
             <div class="form-group">
               <label class="setting-toggle">

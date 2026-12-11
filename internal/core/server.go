@@ -5409,10 +5409,12 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		data, _ := json.Marshal(raw)
 		_ = json.Unmarshal(data, &hintResearch)
 	}
+	keepToolPreambleFromBody, _ := hintEnvelope["keep_tool_preamble"].(bool)
 	delete(hintEnvelope, "glasses_client")
 	delete(hintEnvelope, "glasses_hint_phase")
 	delete(hintEnvelope, "hint_research")
-	if _, exists := hintEnvelope["glasses_hint"]; exists || glassesClient || glassesChat {
+	delete(hintEnvelope, "keep_tool_preamble")
+	if _, exists := hintEnvelope["glasses_hint"]; exists || glassesClient || glassesChat || keepToolPreambleFromBody {
 		delete(hintEnvelope, "glasses_hint")
 		if glassesRequest {
 			delete(hintEnvelope, "previous_response_id")
@@ -5465,7 +5467,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		clientTurnID = "glasses-" + rand.Text()
 	}
 	requestContextStrategy := strings.TrimSpace(r.Header.Get("X-Context-Strategy"))
-	keepToolPreamble := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Keep-Tool-Preamble")), "true")
+	keepToolPreamble := keepToolPreambleFromBody || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Keep-Tool-Preamble")), "true")
 	statefulTurnCount := strings.TrimSpace(r.Header.Get("X-Stateful-Turn-Count"))
 	statefulEstChars := strings.TrimSpace(r.Header.Get("X-Stateful-Est-Chars"))
 	statefulSummaryChars := strings.TrimSpace(r.Header.Get("X-Stateful-Summary-Chars"))
