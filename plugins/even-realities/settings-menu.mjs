@@ -19,6 +19,7 @@ export const SETTINGS_MENUS={
   15:{title:'상단 레이아웃',key:'aiHeaderLayout',options:[['standard','기본 · 모드·상태, 시각·배터리'],['status-icon','간결 · 마이크·상태만 표시']]},
   16:{title:'번역모드 레이아웃',key:'translationLayout',options:[['standard','기본 · 번역과 예상 답변'],['subtitles','간결 · 번역문만 표시']]},
   17:{title:'자막 표시 줄 수',key:'subtitleLines',options:[[1,'1줄'],[2,'2줄'],[3,'3줄'],[4,'4줄'],[5,'5줄']]},
+  21:{title:'스크롤 단위',key:'chatScrollUnit',options:[['1','1줄 · 한 줄씩 이동'],['3','3줄 · 세 줄씩 이동'],['page','페이지 · 한 화면씩 이동']]},
   4:{title:'인식 언어',key:'translateSourceLang',options:[['auto','자동 (상대 언어)'],['en','영어 (English)'],['ko','한국어 (Korean)'],['ja','일본어 (Japanese)'],['zh','중국어 (Chinese)'],['es','스페인어 (Spanish)'],['fr','프랑스어 (French)'],['de','독일어 (German)'],['vi','베트남어 (Vietnamese)'],['th','태국어 (Thai)']]},
   5:{title:'번역 언어',key:'translateTargetLang',options:[['ko','한국어 (Korean)'],['en','영어 (English)'],['ja','일본어 (Japanese)'],['zh','중국어 (Chinese)'],['es','스페인어 (Spanish)'],['fr','프랑스어 (French)'],['de','독일어 (German)'],['vi','베트남어 (Vietnamese)'],['th','태국어 (Thai)']]},
   6:{title:'번역 엔진',key:'translationEngine',options:[['llm','LLM 번역'],['chrome','Chrome 로컬 번역'],['apple','Apple 로컬 번역 · macOS 26+']]},
@@ -30,7 +31,7 @@ export const SETTINGS_MENUS={
   20:{title:'전송 전 확인',key:'confirmBeforeSend',options:[[false,'끔 · 전사 후 바로 전송'],[true,'켬 · 탭 취소 · 길게 탭 전송']]},
 };
 
-const DISPLAY_HUB_IDS=[10,15,16,17];
+const DISPLAY_HUB_IDS=[10,15,16,17,21];
 const LANGUAGE_HUB_IDS=[4,5,8];
 const SETTINGS_HUB_IDS=[19,20,6,7,9,14];
 const MAX_LIST_ITEMS=20;

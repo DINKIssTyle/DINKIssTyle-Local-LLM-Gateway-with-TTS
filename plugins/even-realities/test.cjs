@@ -1411,11 +1411,12 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  // Display hub (Level 2: 3 inline toggles + Level 3 subtitleLines picker).
  handler({menuItemClickEvent:{itemID:10}});
  for(let i=0;i<100 && rebuilds.at(-1)?.textObject?.[0]?.content!=='화면 표시';i++)await new Promise(resolve=>setTimeout(resolve,20));
- assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemCount,4);
+ assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemCount,5);
  assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemName[0],'전사문 숨기기 - 3줄');
  assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemName[1],'상단 레이아웃 - 기본');
  assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemName[2],'번역모드 레이아웃 - 기본');
  assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemName[3],'자막 표시 줄 수 - 2줄');
+ assert.equal(rebuilds.at(-1).listObject[0].itemContainer.itemName[4],'스크롤 단위 - 1줄');
  handler({listEvent:{containerID:30,eventType:0,currentSelectItemIndex:1}});
  for(let i=0;i<100 && rebuilds.at(-1)?.listObject?.[0]?.itemContainer?.itemName?.[1]!=='AI모드 상단 레이아웃 - 간결';i++)await new Promise(resolve=>setTimeout(resolve,20));
  assert.equal(JSON.parse(nativeSaved).aiHeaderLayout,'status-icon');
@@ -2471,7 +2472,25 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  assert.equal(inputSink.height,33);
  assert.equal(inputSink.content,' ');
  assert.equal(nativePage.textObject.filter(c=>c.isEventCapture===1).length,1,'exactly one container captures events');
- await queue.settings({glassesMode:'ai',keepToolPreamble:false,connectionMode:'sse'});
+ // Scroll unit option (1 line, 3 lines, page) controls chat scroll step size.
+ const longLines=Array.from({length:18},(_,i)=>`라인${i+1}`).join('\n');
+ chatReply={ok:true,body:{getReader(){let sent=false;return{read:async()=>sent?{done:true}:(sent=true,{done:false,value:Buffer.from('data: '+JSON.stringify({type:'request.complete',final_assistant_content:longLines})+'\n\n')})};}}};
+ await queue.settings({glassesMode:'chat',chatInputMode:'continuous',chatScrollUnit:'3',confirmBeforeSend:false,keepToolPreamble:false,connectionMode:'sse'});
+ assert.equal(element('chat-scroll-unit').value,'3');
+ nextTranscript='긴 답변 테스트';
+ queue.enqueueClip(new Uint8Array(6400),true,Date.now(),'scroll-unit-turn');
+ for(let i=0;i<20 && !nativePage.textObject.find(c=>c.containerID===1)?.content?.includes('라인18');i++)await tick();
+ const chatBeforeScroll=nativePage.textObject.find(c=>c.containerID===1).content;
+ assert.ok(chatBeforeScroll.includes('라인18'),'chat follows bottom after response');
+ handler({sysEvent:{eventType:1}});await tick();await tick();
+ const chatAfter3=nativePage.textObject.find(c=>c.containerID===1).content;
+ assert.ok(chatAfter3.includes('라인15') && !chatAfter3.includes('라인18'),'3-line scroll unit moves up by 3 lines');
+ await queue.settings({chatScrollUnit:'page'});
+ handler({sysEvent:{eventType:1}});await tick();await tick();
+ const chatAfterPage=nativePage.textObject.find(c=>c.containerID===1).content;
+ assert.ok(chatAfterPage.includes('라인9') && !chatAfterPage.includes('라인15'),'page scroll unit moves up by one full 6-line viewport');
+ await queue.settings({glassesMode:'ai',chatScrollUnit:'1',keepToolPreamble:false,connectionMode:'sse'});
+ console.log('PASS: chatScrollUnit option (1 line, 3 lines, page) scrolls chat history by configured step');
  console.log('PASS: keepToolPreamble preserves pre-tool prose across tool_call.start and request.complete');
  const restoredPrepareStart=requests.length;
  nativeSaved=JSON.stringify({...JSON.parse(nativeSaved),aiHeaderLayout:'status-icon',aiIconPosition:276,translationLayout:'subtitles',subtitleLines:3});

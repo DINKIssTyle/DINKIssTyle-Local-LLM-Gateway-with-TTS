@@ -9,8 +9,8 @@ assert.ok(topItems.length+2<=10);
 assert.deepEqual(topItems.map(item=>item.itemID),[LANGUAGE_MENU_ID,DISPLAY_MENU_ID,ROLE_MODEL_MENU_ID,SETTINGS_HUB_MENU_ID]);
 
 // Display hub (Level 2) previews current values inline.
-const dispHub=displayHubPicker({hideTranscript:false,aiHeaderLayout:'standard',translationLayout:'subtitles',subtitleLines:3});
-assert.deepEqual(dispHub.options.map(([,label])=>label),['전사문 숨기기 - 3줄','상단 레이아웃 - 기본','번역모드 레이아웃 - 간결','자막 표시 줄 수 - 3줄']);
+const dispHub=displayHubPicker({hideTranscript:false,aiHeaderLayout:'standard',translationLayout:'subtitles',subtitleLines:3,chatScrollUnit:'3'});
+assert.deepEqual(dispHub.options.map(([,label])=>label),['전사문 숨기기 - 3줄','상단 레이아웃 - 기본','번역모드 레이아웃 - 간결','자막 표시 줄 수 - 3줄','스크롤 단위 - 3줄']);
 assert.equal(validateEvenHubPageContainer(settingsPickerPage(dispHub)).valid,true);
 
 // Language hub (Level 2) previews current values inline.

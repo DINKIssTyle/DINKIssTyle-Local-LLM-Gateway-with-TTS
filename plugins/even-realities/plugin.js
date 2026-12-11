@@ -83,6 +83,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     headGestureCalibration:null,
     glassesMode: 'ai',
     chatInputMode: 'continuous',
+    chatScrollUnit: '1',
     confirmBeforeSend: false,
     translateSourceLang: 'auto',
     translateTargetLang: 'ko',
@@ -403,6 +404,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     modeBtnChat: document.getElementById('mode-btn-chat'),
     modeBtnTranslate: document.getElementById('mode-btn-translate'),
     chatInputMode: document.getElementById('chat-input-mode'),
+    chatScrollUnit: document.getElementById('chat-scroll-unit'),
     confirmBeforeSend: document.getElementById('confirm-before-send'),
     reviewBanner: document.getElementById('review-banner'),
     reviewText: document.getElementById('review-text'),
@@ -967,6 +969,13 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
   let startupAuthenticatedScope='';
   const startupAuthScope=()=>JSON.stringify([config.serverUrl,config.authToken || '',config.apiKey || '']);
   const normalizeChatInputMode = value => (value === 'long-press' || value === 'hold-to-talk') ? value : 'continuous';
+  const normalizeChatScrollUnit = value => (value === '3' || value === 'page') ? value : '1';
+  function chatScrollStep(visibleLines = aiVisibleLines()) {
+    const unit = normalizeChatScrollUnit(config.chatScrollUnit);
+    if (unit === 'page') return Math.max(1, Number(visibleLines) || 6);
+    if (unit === '3') return 3;
+    return 1;
+  }
   function isChatLongPressMode(mode = config.glassesMode) {
     return normalizeGlassesMode(mode) === 'chat' && normalizeChatInputMode(config.chatInputMode) === 'long-press';
   }
@@ -1077,6 +1086,8 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     config.glassesMode = normalizeGlassesMode(config.glassesMode);
     config.chatInputMode = normalizeChatInputMode(config.chatInputMode);
     if (els.chatInputMode) els.chatInputMode.value = config.chatInputMode;
+    config.chatScrollUnit = normalizeChatScrollUnit(config.chatScrollUnit);
+    if (els.chatScrollUnit) els.chatScrollUnit.value = config.chatScrollUnit;
     config.confirmBeforeSend = config.confirmBeforeSend === true;
     if (els.confirmBeforeSend) els.confirmBeforeSend.checked = config.confirmBeforeSend;
     config.translateSourceLang = config.translateSourceLang || 'auto';
@@ -1273,6 +1284,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     config.enableTTS = els.optEnableTts.checked;
     if (els.glassesMode?.value) config.glassesMode = normalizeGlassesMode(els.glassesMode.value);
     if (els.chatInputMode?.value) config.chatInputMode = normalizeChatInputMode(els.chatInputMode.value);
+    if (els.chatScrollUnit?.value) config.chatScrollUnit = normalizeChatScrollUnit(els.chatScrollUnit.value);
     if (els.confirmBeforeSend) config.confirmBeforeSend = els.confirmBeforeSend.checked === true;
     if (els.translateSourceLang?.value) config.translateSourceLang = els.translateSourceLang.value;
     if (els.translateTargetLang?.value) config.translateTargetLang = els.translateTargetLang.value;
@@ -1526,6 +1538,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     if(key==='aiHeaderLayout'){config.aiHeaderLayout=normalizeAIHeaderLayout(value);syncAIHeaderControls();}
     else if(key==='translationLayout'){config.translationLayout=value==='subtitles'?'subtitles':'standard';syncTranslationLayoutControls();syncAIHeaderControls();}
     else if(key==='subtitleLines'){config.subtitleLines=Number(value);syncTranslationLayoutControls();syncAIHeaderControls();}
+    else if(key==='chatScrollUnit'){config.chatScrollUnit=normalizeChatScrollUnit(value);if(els.chatScrollUnit)els.chatScrollUnit.value=config.chatScrollUnit;}
     renderLiveHUD();persistSettings().catch(console.warn);
   }
   function openDisplayHub(values=config,index=0){
@@ -1586,7 +1599,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
       openRoleModelHub();
       return;
     }
-    if(['hideTranscript','aiHeaderLayout','translationLayout','subtitleLines'].includes(picker.key)){
+    if(['hideTranscript','aiHeaderLayout','translationLayout','subtitleLines','chatScrollUnit'].includes(picker.key)){
       const nextPreview={...config,[picker.key]:value};
       if(picker.parent==='display-hub')openDisplayHub(nextPreview);
       else{settingsPicker=null;flushHUD();}
@@ -1748,11 +1761,12 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
               if (win.maxOffset > 0) {
                 pendingSendReview.scrollOffset = Math.max(0, Math.min(win.maxOffset, pendingSendReview.scrollOffset - 1));
               } else {
-                aiChatHistory.scroll(-1, 5);
+                aiChatHistory.scroll(-chatScrollStep(5), 5);
               }
             } else {
+              const step = chatScrollStep(aiVisibleLines());
               const win = sliceHUDWindow(pendingSendReview.prompt, pendingSendReview.scrollOffset, aiVisibleLines(), AI_BOX_WIDTH_PX);
-              pendingSendReview.scrollOffset = Math.max(0, Math.min(win.maxOffset, pendingSendReview.scrollOffset - 1));
+              pendingSendReview.scrollOffset = Math.max(0, Math.min(win.maxOffset, pendingSendReview.scrollOffset - step));
             }
             renderLiveHUD();
             return;
@@ -1766,16 +1780,17 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
             }
           } else if (mode === 'chat') {
             stopAIAutoScroll();
+            const step = chatScrollStep(aiVisibleLines());
             if (currentBodyLayout().images) {
-              aiScrollOffset = Math.max(0, aiScrollOffset - 1);
+              aiScrollOffset = Math.max(0, aiScrollOffset - step);
             } else {
-              aiChatHistory.scroll(-1, aiVisibleLines());
+              aiChatHistory.scroll(-step, aiVisibleLines());
             }
             renderLiveHUD();
           } else if (hintHistory.active) {
             stopAIAutoScroll();
             if (aiScrollOffset > 0) {
-              aiScrollOffset = Math.max(0, aiScrollOffset - 1);
+              aiScrollOffset = Math.max(0, aiScrollOffset - chatScrollStep(aiVisibleLines()));
               renderLiveHUD();
             } else {
               const step = hintHistory.stepOlder();
@@ -1801,7 +1816,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
             if (older) showHintHistoryItem(older);
           } else {
             stopAIAutoScroll();
-            aiScrollOffset = Math.max(0, aiScrollOffset - 1);
+            aiScrollOffset = Math.max(0, aiScrollOffset - chatScrollStep(aiVisibleLines()));
             renderLiveHUD();
           }
         } else if (evType === (OsEventTypeList.SCROLL_BOTTOM_EVENT ?? 2)) {
@@ -1811,11 +1826,12 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
               if (win.maxOffset > 0) {
                 pendingSendReview.scrollOffset = Math.max(0, Math.min(win.maxOffset, pendingSendReview.scrollOffset + 1));
               } else {
-                aiChatHistory.scroll(1, 5);
+                aiChatHistory.scroll(chatScrollStep(5), 5);
               }
             } else {
+              const step = chatScrollStep(aiVisibleLines());
               const win = sliceHUDWindow(pendingSendReview.prompt, pendingSendReview.scrollOffset, aiVisibleLines(), AI_BOX_WIDTH_PX);
-              pendingSendReview.scrollOffset = Math.max(0, Math.min(win.maxOffset, pendingSendReview.scrollOffset + 1));
+              pendingSendReview.scrollOffset = Math.max(0, Math.min(win.maxOffset, pendingSendReview.scrollOffset + step));
             }
             renderLiveHUD();
             return;
@@ -1829,18 +1845,19 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
             }
           } else if (mode === 'chat') {
             stopAIAutoScroll();
+            const step = chatScrollStep(aiVisibleLines());
             if (currentBodyLayout().images) {
               const win = sliceHUDWindow(aiPresentationText(), aiScrollOffset, aiVisibleLines(), AI_BOX_WIDTH_PX);
-              aiScrollOffset = Math.min(win.maxOffset, aiScrollOffset + 1);
+              aiScrollOffset = Math.min(win.maxOffset, aiScrollOffset + step);
             } else {
-              aiChatHistory.scroll(1, aiVisibleLines());
+              aiChatHistory.scroll(step, aiVisibleLines());
             }
             renderLiveHUD();
           } else if (hintHistory.active) {
             stopAIAutoScroll();
             const win = sliceHUDWindow(aiPresentationText(), aiScrollOffset, aiVisibleLines(), AI_BOX_WIDTH_PX);
             if (aiScrollOffset < win.maxOffset) {
-              aiScrollOffset = Math.min(win.maxOffset, aiScrollOffset + 1);
+              aiScrollOffset = Math.min(win.maxOffset, aiScrollOffset + chatScrollStep(aiVisibleLines()));
               renderLiveHUD();
             } else {
               const step = hintHistory.stepNewer();
@@ -1851,7 +1868,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
             stopAIAutoScroll();
             const win = sliceHUDWindow(aiPresentationText(), aiScrollOffset, aiVisibleLines(), AI_BOX_WIDTH_PX);
             if (hintStackActive()) hintStack.scroll(1);
-            else aiScrollOffset = Math.min(win.maxOffset, aiScrollOffset + 1);
+            else aiScrollOffset = Math.min(win.maxOffset, aiScrollOffset + chatScrollStep(aiVisibleLines()));
             renderLiveHUD();
           }
         } else if (evType === OsEventTypeList.CLICK_EVENT) {
@@ -2695,6 +2712,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
   function syncCaptureSettings(){
     els.aiForeignTranslation.checked=config.aiForeignTranslation;
     if(els.chatInputMode)els.chatInputMode.value=normalizeChatInputMode(config.chatInputMode);
+    if(els.chatScrollUnit)els.chatScrollUnit.value=normalizeChatScrollUnit(config.chatScrollUnit);
     if(els.confirmBeforeSend)els.confirmBeforeSend.checked=config.confirmBeforeSend===true;
     if(els.optKeepToolPreamble)els.optKeepToolPreamble.checked=config.keepToolPreamble===true;
     syncModeUI();syncGlassesInputUI();
@@ -2710,8 +2728,11 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     if(!Object.entries(patch).some(([key,value])=>JSON.stringify(value)!==JSON.stringify(pendingSettings[key] ?? config[key])))return inputSwitchPromise;
     // These controls affect only future PCM frames or translation requests.
     // Reopening STT here flushes a segment and competes with its finalization.
-    if(!inputSwitchPromise && Object.keys(patch).every(key=>['glassesInput','translationEngine','chatInputMode','confirmBeforeSend','keepToolPreamble','sttTranscriptMode'].includes(key))){
+    if(!inputSwitchPromise && Object.keys(patch).every(key=>['glassesInput','translationEngine','chatInputMode','chatScrollUnit','confirmBeforeSend','keepToolPreamble','sttTranscriptMode'].includes(key))){
       Object.assign(config,patch);settingsEdited=true;config.chromeTranslation=config.translationEngine!=='llm';
+      if(Object.prototype.hasOwnProperty.call(patch,'chatScrollUnit')){
+        config.chatScrollUnit=normalizeChatScrollUnit(config.chatScrollUnit);
+      }
       if(Object.prototype.hasOwnProperty.call(patch,'keepToolPreamble')){
         config.keepToolPreamble=config.keepToolPreamble===true;
       }
@@ -2804,6 +2825,7 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
     config.hintCardCount=hintCardCount(els.hintCardCount.value);config.hintAutoClose=els.hintAutoClose.checked===true;config.hintSecondsPerLine=secondsPerHintLine(els.hintSecondsPerLine.value);
     if (els.glassesMode?.value) config.glassesMode = normalizeGlassesMode(els.glassesMode.value);
     if (els.chatInputMode?.value) config.chatInputMode = normalizeChatInputMode(els.chatInputMode.value);
+    if (els.chatScrollUnit?.value) config.chatScrollUnit = normalizeChatScrollUnit(els.chatScrollUnit.value);
     if (els.confirmBeforeSend) config.confirmBeforeSend = els.confirmBeforeSend.checked === true;
     if (els.translateSourceLang?.value) config.translateSourceLang = els.translateSourceLang.value;
     if (els.translateTargetLang?.value) config.translateTargetLang = els.translateTargetLang.value;
@@ -4465,6 +4487,11 @@ import { requestOneShotLocation } from './one-shot-location.mjs';
         }
         renderLiveHUD();
         persistSettings().catch(console.warn);
+      });
+    }
+    if (els.chatScrollUnit) {
+      els.chatScrollUnit.addEventListener('change', () => {
+        applyDisplaySetting('chatScrollUnit', els.chatScrollUnit.value);
       });
     }
     if (els.optKeepToolPreamble) {
