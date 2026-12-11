@@ -3088,6 +3088,8 @@ func createServerMux(app *App, authMgr *AuthManager) *http.ServeMux {
 	mux.HandleFunc("/api/chat-attachments/", AuthMiddleware(authMgr, handleChatAttachment()))
 	mux.HandleFunc("/api/chat-media/", AuthMiddleware(authMgr, handleChatMedia()))
 	mux.HandleFunc("/api/computer/screenshots/", AuthMiddleware(authMgr, handleComputerScreenshot()))
+	mux.HandleFunc("/api/computer/confirm", AuthMiddleware(authMgr, handleComputerConfirm()))
+	mux.HandleFunc("/api/computer/control", AuthMiddleware(authMgr, handleComputerControl()))
 	mux.HandleFunc("/api/tts", AuthMiddleware(authMgr, handleTTS))
 	mux.HandleFunc("/api/tts/on-device/status", AuthMiddleware(authMgr, handleOnDeviceTTSStatus(app)))
 	mux.HandleFunc("/api/tts/on-device/assets/", AuthMiddleware(authMgr, handleOnDeviceTTSAsset()))

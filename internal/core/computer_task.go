@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"dinkisstyle-chat/internal/chatharness"
+	"dinkisstyle-chat/internal/computeruse"
 	"dinkisstyle-chat/internal/promptkit"
 	"dinkisstyle-chat/internal/toolruntime"
 )
@@ -128,6 +130,56 @@ func normalizeEvidence(s string) string {
 func evidenceInQuestion(question, evidence string) bool {
 	e := normalizeEvidence(evidence)
 	return e != "" && strings.Contains(strings.Join(strings.Fields(question), " "), e)
+}
+
+// desktopAutoObserveSettle controls post-action UI settle delay before auto-observe.
+// Tests may override it to 0 for instant deterministic execution.
+var desktopAutoObserveSettle = 250 * time.Millisecond
+
+func latestObservedElementIDs(receipts []chatharness.DesktopReceipt) []string {
+	for i := len(receipts) - 1; i >= 0; i-- {
+		r := receipts[i]
+		if r.Tool != "computer_observe" || !r.Success {
+			continue
+		}
+		var obs struct {
+			Elements []struct {
+				ID string `json:"id"`
+			} `json:"elements"`
+		}
+		if json.Unmarshal([]byte(r.Result), &obs) != nil {
+			return nil
+		}
+		ids := make([]string, 0, len(obs.Elements))
+		for _, el := range obs.Elements {
+			if el.ID != "" {
+				ids = append(ids, el.ID)
+			}
+		}
+		return ids
+	}
+	return nil
+}
+
+func observationScreenUnchanged(receiptResult string) bool {
+	var obs struct {
+		ScreenChanged *bool `json:"screen_changed"`
+	}
+	if json.Unmarshal([]byte(receiptResult), &obs) != nil || obs.ScreenChanged == nil {
+		return false
+	}
+	return !*obs.ScreenChanged
+}
+
+func isStateChangingDesktopTool(tool string) bool {
+	switch tool {
+	case "computer_click", "computer_type", "computer_key", "computer_scroll",
+		"computer_drag", "computer_hover", "computer_switch_app", "computer_launch_app",
+		"computer_wait", "computer_window":
+		return true
+	default:
+		return false
+	}
 }
 
 // Returns the observation_id of the latest successful observe if no input
@@ -311,11 +363,19 @@ func desktopReviewSchema(tools []promptkit.ToolDefinition, task chatharness.Desk
 					pid["enum"] = desktopObservedPIDs(receipts)
 				}
 			}
-			// Pin the one-use token so the model cannot hallucinate or mistype it.
+			// Pin the one-use token and observed element IDs so local models
+			// cannot hallucinate or mistype them.
 			if properties, ok := args["properties"].(map[string]any); ok {
 				if obs, ok := properties["observation_id"].(map[string]any); ok {
 					if id := latestObservationID(receipts); id != "" {
 						obs["enum"] = []string{id}
+					}
+				}
+				if elemIDs := latestObservedElementIDs(receipts); len(elemIDs) > 0 {
+					for _, key := range []string{"element_id", "from_element_id", "to_element_id"} {
+						if prop, ok := properties[key].(map[string]any); ok {
+							prop["enum"] = elemIDs
+						}
 					}
 				}
 			}
@@ -526,6 +586,12 @@ func runDesktopTask(ctx context.Context, m desktopTaskModel, question, history s
 	if err := task.Initialize(); err != nil {
 		return true, "유효한 작업 단계와 완료 조건을 만들지 못해 실행을 시작하지 못했습니다."
 	}
+	taskCtx, cancelTask := context.WithCancel(ctx)
+	defer cancelTask()
+	unregisterTask := computerConfirmations.RegisterTask(execCtx.RequestID, execCtx.UserID, cancelTask)
+	defer unregisterTask()
+	task.RequestID = execCtx.RequestID
+
 	progress := func() { emit("task.progress", map[string]any{"task": task}) }
 	progress()
 	receipts := []chatharness.DesktopReceipt{}
@@ -535,15 +601,65 @@ func runDesktopTask(ctx context.Context, m desktopTaskModel, question, history s
 	validation := ""
 	rejections := 0
 	failures := map[int]int{}
-	for action := 0; action <= 32; {
-		if ctx.Err() != nil {
+	ownerKey := execCtx.UserID + ":" + execCtx.RequestID
+	lastUnchangedActionSig := ""
+	action := 0
+
+	performAutoObserve := func(settle time.Duration) {
+		if !allowed["computer_observe"] || taskCtx.Err() != nil {
+			return
+		}
+		if settle > 0 {
+			select {
+			case <-taskCtx.Done():
+				return
+			case <-time.After(settle):
+			}
+		}
+		emit("tool_call.start", map[string]any{"tool": "computer_observe"})
+		emit("tool_call.arguments", map[string]any{"tool": "computer_observe", "arguments": map[string]any{"auto": true}})
+		obsRes, obsErr := toolruntime.Default.Call(taskCtx, execCtx, "computer_observe", json.RawMessage(`{}`))
+		obsOK := obsErr == nil && !obsRes.IsError
+		obsText := obsRes.Content
+		if obsErr != nil {
+			obsText = obsErr.Error() + "\n" + obsText
+		}
+		if obsOK {
+			emit("tool_call.success", map[string]any{"tool": "computer_observe"})
+		} else {
+			emit("tool_call.failure", map[string]any{"tool": "computer_observe", "reason": obsText})
+		}
+		action++
+		receipts = append(receipts, chatharness.DesktopReceipt{
+			ID:        action,
+			Tool:      "computer_observe",
+			Arguments: json.RawMessage(`{}`),
+			Result:    desktopReceiptText("computer_observe", obsText),
+			Success:   obsOK,
+			HasImage:  obsOK && len(obsRes.ImageURLs) > 0,
+		})
+		if obsOK && len(obsRes.ImageURLs) > 0 {
+			images = obsRes.ImageURLs
+			if snap, ok := computeruse.Default.LatestObservation(ownerKey); ok {
+				if previewURL := buildTargetPreviewURL(execCtx.UserID, &snap, nil); previewURL != "" {
+					task.PreviewURL = previewURL
+					emit("task.preview", map[string]any{"url": previewURL, "application": snap.Screen.Application})
+				}
+			}
+		}
+		progress()
+	}
+
+	for action <= 32 {
+		if taskCtx.Err() != nil {
 			task.Status = "cancelled"
+			task.PendingConfirmation = nil
 			task.Reason = "작업이 취소되었거나 제한 시간을 초과했습니다."
 			progress()
 			return true, task.Reason
 		}
 		state, _ := json.Marshal(map[string]any{"task": task, "receipts": receipts})
-		prompt := `Inside decision, choose action_type FIRST, then the matching fields. Review every step against ACTUAL execution receipts and the latest attached screenshot. The steps object MUST have one key for EVERY step ID (for example 1 and 2), each with status and evidence_ids. A plan, promise, PID discovery or input_posted does not prove an app's internal status or changed UI. Completed steps MUST cite successful receipt IDs; steps requiring a screen MUST cite computer_observe with has_image=true. Never invent evidence IDs or read values from tool descriptions. If work remains, action_type=continue and select exactly one available next_tool, its arguments as a JSON object (not a string), and the unfinished next_step id. Use exact pids and fresh observation_id values from receipts. If the target is on another monitor, observe it using an exact display_id from the displays list. Verify actions on the same display unless the target moved. Observe before every input and after actions. On observation_id expiry or foreground changes, observe again. Do not restart app discovery when the correct app is already active. No further permission is needed for navigation within the requested scope. Inspection must not change settings or cancel downloads. Never call computer_type for narration or planning. When allow_text_input=false, text input and submit shortcuts are unavailable. For completion, findings MUST quote concrete values or messages actually visible (e.g. progress amount/status or tab titles), and answer must contain those exact facts. A statement that information is displayed, a promise, or telling the user to inspect an image is NOT a finding. Only action_type=completed when ALL criteria are visibly verified (running app lists need only list evidence); give a concise answer in the user's language with observed facts. For real obstacles or two unsuccessful attempts at the same step, action_type=blocked, cite the blocker receipt in top-level evidence_ids and explain the specific unfinished part in answer. Empty next_tool and arguments={}, next_step=1 for terminal outcomes (ignored). Do not finish merely because a tool was called or because you said you would continue.
+		prompt := `Inside decision, choose action_type FIRST, then the matching fields. Review every step against ACTUAL execution receipts and the latest attached screenshot. The steps object MUST have one key for EVERY step ID (for example 1 and 2), each with status and evidence_ids. A plan, promise, PID discovery or input_posted does not prove an app's internal status or changed UI. Completed steps MUST cite successful receipt IDs; steps requiring a screen MUST cite computer_observe with has_image=true. Never invent evidence IDs or read values from tool descriptions. If work remains, action_type=continue and select exactly one available next_tool, its arguments as a JSON object (not a string), and the unfinished next_step id. Prefer element_id from the latest observation's elements when clicking, hovering, scrolling, or dragging. Use exact pids and fresh observation_id values from receipts. If the target is on another monitor, observe it using an exact display_id from the displays list. Verify actions on the same display unless the target moved. If screen_changed is false after an input, do NOT repeat the exact same action; try another element_id, scroll, zoom, or shortcut. Do not restart app discovery when the correct app is already active. No further permission is needed for navigation within the requested scope. Inspection must not change settings or cancel downloads. Never call computer_type for narration or planning. When allow_text_input=false, text input and submit shortcuts are unavailable. For completion, findings MUST quote concrete values or messages actually visible (e.g. progress amount/status or tab titles), and answer must contain those exact facts. A statement that information is displayed, a promise, or telling the user to inspect an image is NOT a finding. Only action_type=completed when ALL criteria are visibly verified (running app lists need only list evidence); give a concise answer in the user's language with observed facts. For real obstacles or two unsuccessful attempts at the same step, action_type=blocked, cite the blocker receipt in top-level evidence_ids and explain the specific unfinished part in answer. Empty next_tool and arguments={}, next_step=1 for terminal outcomes (ignored). Do not finish merely because a tool was called or because you said you would continue.
 ` + goalContext + "\nAvailable tools:\n" + string(catalogJSON) + "\nExecution state:\n" + string(state) + "\nPrevious validation feedback:\n" + validation
 		if needsAttachment {
 			prompt += fmt.Sprintf("\nAn image attachment is required. Stored attachments: %d. An observe image is model-only evidence. Call computer_screenshot with the requested region or display before completing.", len(attachedScreenshots))
@@ -556,7 +672,7 @@ func runDesktopTask(ctx context.Context, m desktopTaskModel, question, history s
 		for _, tool := range legalTools {
 			legal[tool.Name] = true
 		}
-		err := m.structured(ctx, "review", prompt, desktopReviewSchema(legalTools, task, receipts, needsAttachment && len(attachedScreenshots) == 0), images, &envelope)
+		err := m.structured(taskCtx, "review", prompt, desktopReviewSchema(legalTools, task, receipts, needsAttachment && len(attachedScreenshots) == 0), images, &envelope)
 		decision := envelope.Decision
 		if err == nil && decision.Outcome == "continue" && decision.NextTool == "computer_switch_app" {
 			var input struct {
@@ -594,7 +710,7 @@ func runDesktopTask(ctx context.Context, m desktopTaskModel, question, history s
 			candidate := task
 			err = candidate.Apply(decision, receipts, legal)
 			if err == nil && decision.Outcome == "completed" {
-				err = m.verifyCompletion(ctx, question, candidate, decision, receipts, images)
+				err = m.verifyCompletion(taskCtx, question, candidate, decision, receipts, images)
 			}
 			if err == nil {
 				task = candidate
@@ -632,7 +748,7 @@ func runDesktopTask(ctx context.Context, m desktopTaskModel, question, history s
 			return true, task.Reason
 		}
 		args := decision.Arguments
-		if id := latestObservationID(receipts); id != "" && decision.NextTool != "computer_observe" && decision.NextTool != "computer_screenshot" && decision.NextTool != "computer_list_apps" && decision.NextTool != "computer_launch_app" && decision.NextTool != "computer_switch_app" {
+		if id := latestObservationID(receipts); id != "" && decision.NextTool != "computer_observe" && decision.NextTool != "computer_screenshot" && decision.NextTool != "computer_list_apps" && decision.NextTool != "computer_launch_app" && decision.NextTool != "computer_switch_app" && decision.NextTool != "computer_wait" {
 			var fields map[string]any
 			if json.Unmarshal(args, &fields) == nil && fields != nil {
 				fields["observation_id"] = id
@@ -641,12 +757,112 @@ func runDesktopTask(ctx context.Context, m desktopTaskModel, question, history s
 				}
 			}
 		}
+
+		// HITL Risk Assessment & Confirmation Gate (Tier 2).
+		var snapPtr *computeruse.ObservationSnapshot
+		if snap, ok := computeruse.Default.LatestObservation(ownerKey); ok {
+			snapPtr = &snap
+		}
+		risk := assessDesktopActionRisk(decision.NextTool, args, snapPtr, false)
+		if risk.Tier >= 2 {
+			confirmID := newConfirmationID()
+			previewURL := buildTargetPreviewURL(execCtx.UserID, snapPtr, args)
+			if previewURL != "" {
+				task.PreviewURL = previewURL
+			}
+			pending := &chatharness.DesktopConfirmation{
+				ConfirmationID:      confirmID,
+				Tool:                decision.NextTool,
+				ActionSummary:       risk.ActionSummary,
+				RiskLevel:           risk.Level,
+				RiskReason:          risk.Reason,
+				PreviewURL:          previewURL,
+				TakeoverRecommended: risk.TakeoverRecommended,
+			}
+			task.Status = "awaiting_confirmation"
+			task.PendingConfirmation = pending
+			progress()
+			emit("task.confirmation_required", map[string]any{"confirmation": pending, "task": task})
+
+			userDec, waitErr := computerConfirmations.Wait(taskCtx, execCtx.UserID, confirmID)
+			task.PendingConfirmation = nil
+			if waitErr != nil || userDec.Decision == "abort" {
+				task.Status = "cancelled"
+				task.Reason = "사용자 요청으로 작업을 중단했습니다."
+				progress()
+				return true, task.Reason
+			}
+			task.Status = "running"
+			progress()
+
+			if userDec.Decision == "deny" {
+				action++
+				note := "User denied this high-risk action. Do not repeat it; choose a safe alternative or report blocked."
+				if strings.TrimSpace(userDec.Note) != "" {
+					note += " User note: " + userDec.Note
+				}
+				receipts = append(receipts, chatharness.DesktopReceipt{
+					ID:        action,
+					Tool:      decision.NextTool,
+					Arguments: args,
+					Result:    note,
+					Success:   false,
+				})
+				validation = note
+				continue
+			}
+			if userDec.Decision == "takeover_done" {
+				computeruse.Default.ResetTakeoverTracking()
+				performAutoObserve(0)
+				continue
+			}
+			// "approve": fall through and execute the action.
+		} else if snapPtr != nil && (decision.NextTool == "computer_click" || decision.NextTool == "computer_hover" || decision.NextTool == "computer_scroll") {
+			if previewURL := buildTargetPreviewURL(execCtx.UserID, snapPtr, args); previewURL != "" {
+				task.PreviewURL = previewURL
+				emit("task.preview", map[string]any{"url": previewURL, "application": snapPtr.Screen.Application})
+				progress()
+			}
+		}
+
 		desktopTrace("task.action", "Executing desktop tool", map[string]any{"tool": decision.NextTool, "step": decision.NextStep, "arguments": json.RawMessage(args)})
 		emit("tool_call.start", map[string]any{"tool": decision.NextTool})
 		var argObject map[string]any
 		_ = json.Unmarshal(args, &argObject)
 		emit("tool_call.arguments", map[string]any{"tool": decision.NextTool, "arguments": argObject})
-		result, callErr := toolruntime.Default.Call(ctx, execCtx, decision.NextTool, args)
+		result, callErr := toolruntime.Default.Call(taskCtx, execCtx, decision.NextTool, args)
+
+		// Physical host user takeover detection -> pause cleanly and let user resume or abort.
+		if errors.Is(callErr, computeruse.ErrUserTakeoverDetected) {
+			confirmID := newConfirmationID()
+			pending := &chatharness.DesktopConfirmation{
+				ConfirmationID:      confirmID,
+				Tool:                decision.NextTool,
+				ActionSummary:       "호스트 Mac 사용자 개입으로 일시 중지됨",
+				RiskLevel:           "high",
+				RiskReason:          "호스트 Mac에서 마우스 이동 또는 ESC 키가 감지되어 자동 제어를 일시 중지했습니다. 직접 조작을 마친 뒤 계속하거나 작업을 중단할 수 있습니다.",
+				PreviewURL:          task.PreviewURL,
+				TakeoverRecommended: true,
+			}
+			task.Status = "paused_by_user"
+			task.PendingConfirmation = pending
+			progress()
+			emit("task.confirmation_required", map[string]any{"confirmation": pending, "task": task})
+			userDec, waitErr := computerConfirmations.Wait(taskCtx, execCtx.UserID, confirmID)
+			task.PendingConfirmation = nil
+			if waitErr != nil || userDec.Decision == "abort" || userDec.Decision == "deny" {
+				task.Status = "cancelled"
+				task.Reason = "호스트 사용자 개입으로 작업을 중단했습니다."
+				progress()
+				return true, task.Reason
+			}
+			computeruse.Default.ResetTakeoverTracking()
+			task.Status = "running"
+			progress()
+			performAutoObserve(0)
+			continue
+		}
+
 		success := callErr == nil && !result.IsError
 		text := result.Content
 		if callErr != nil {
@@ -681,6 +897,40 @@ func runDesktopTask(ctx context.Context, m desktopTaskModel, question, history s
 		}
 		if success && decision.NextTool != "computer_screenshot" && len(result.ImageURLs) > 0 {
 			images = result.ImageURLs
+			if decision.NextTool == "computer_observe" {
+				if snap, ok := computeruse.Default.LatestObservation(ownerKey); ok {
+					if previewURL := buildTargetPreviewURL(execCtx.UserID, &snap, nil); previewURL != "" {
+						task.PreviewURL = previewURL
+						emit("task.preview", map[string]any{"url": previewURL, "application": snap.Screen.Application})
+						progress()
+					}
+				}
+			}
+		}
+		// Auto-Observe after every successful state-changing action to cut VLM
+		// review turns roughly in half and immediately detect stuck/no-op inputs.
+		if success && isStateChangingDesktopTool(decision.NextTool) && action < 32 {
+			settle := desktopAutoObserveSettle
+			if decision.NextTool == "computer_launch_app" || decision.NextTool == "computer_switch_app" {
+				settle = settle * 2
+			}
+			if decision.NextTool == "computer_wait" {
+				settle = 0
+			}
+			performAutoObserve(settle)
+			if len(receipts) > 0 && receipts[len(receipts)-1].Tool == "computer_observe" && receipts[len(receipts)-1].Success {
+				if observationScreenUnchanged(receipts[len(receipts)-1].Result) {
+					sig := decision.NextTool + ":" + string(decision.Arguments)
+					if sig == lastUnchangedActionSig {
+						validation = "Warning: the same action produced no visual change twice. Choose a different element_id, scroll, zoom, or keyboard shortcut."
+					} else {
+						validation = "Notice: the screen did not visually change after the last action. Verify whether the target was focused or try an alternative element_id/scroll."
+					}
+					lastUnchangedActionSig = sig
+				} else {
+					lastUnchangedActionSig = ""
+				}
+			}
 		}
 	}
 	return true, "작업을 완료하지 못했습니다."

@@ -195,3 +195,42 @@ test('splitAssistantSources strips dangling emoji line, bold heading, and extrac
     assert.equal(parsedInline.bodyText, '본문입니다.');
     assert.deepEqual(parsedInline.sources, [{ title: 'https://example.com/a', url: 'https://example.com/a' }]);
 });
+
+test('desktop task cards render live preview, stop button, and escaped HITL confirmation actions', () => {
+    const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+    const start = source.indexOf('function desktopTaskMarkup(');
+    const end = source.indexOf('\nfunction renderDesktopTask(', start);
+    const context = { escapeHtml: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;') };
+    runInNewContext(source.slice(start, end), context);
+
+    const runningHtml = context.desktopTaskMarkup({
+        goal: '메일 확인',
+        status: 'running',
+        request_id: 'req-42',
+        preview_url: '/api/computer/screenshots/abc-123.png',
+        steps: [{ title: '화면 관찰', done_when: '목록 표시', status: 'in_progress' }]
+    });
+    assert.ok(runningHtml.includes('data-task-abort="req-42"'));
+    assert.ok(runningHtml.includes('/api/computer/screenshots/abc-123.png'));
+
+    const confirmHtml = context.desktopTaskMarkup({
+        goal: '메일 전송',
+        status: 'awaiting_confirmation',
+        steps: [{ title: '전송 클릭', done_when: '전송 완료', status: 'in_progress' }],
+        pending_confirmation: {
+            confirmation_id: 'cf-99',
+            tool: 'computer_click',
+            action_summary: 'Mail의 "보내기" <img onerror=x> 클릭',
+            risk_reason: '외부 전송 전 승인이 필요합니다.',
+            preview_url: '/api/computer/screenshots/target-99.png',
+            takeover_recommended: false
+        }
+    });
+    assert.ok(confirmHtml.includes('승인 대기'));
+    assert.ok(confirmHtml.includes('data-confirm-decision="approve"'));
+    assert.ok(confirmHtml.includes('data-confirm-decision="takeover_done"'));
+    assert.ok(confirmHtml.includes('data-confirm-decision="deny"'));
+    assert.ok(confirmHtml.includes('data-confirm-decision="abort"'));
+    assert.ok(confirmHtml.includes('/api/computer/screenshots/target-99.png'));
+    assert.ok(!confirmHtml.includes('<img onerror=x>'));
+});

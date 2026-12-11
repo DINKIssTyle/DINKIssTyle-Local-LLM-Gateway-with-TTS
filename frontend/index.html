@@ -4940,9 +4940,8 @@
                     },
                     {
                         id: 'computer_use',
-                        name: currentServerLanguage === 'ko' ? '컴퓨터 제어 (macOS · 일시 비활성화)' : 'Computer Use (macOS · Temporarily Disabled)',
-                        desc: currentServerLanguage === 'ko' ? '현재 서버에서 컴퓨터 유즈 도구와 스킬이 비활성화되어 있습니다.' : 'Computer Use tools and skill are currently disabled on the server.',
-                        forceDisabled: true
+                        name: currentServerLanguage === 'ko' ? '컴퓨터 제어 (macOS)' : 'Computer Use (macOS)',
+                        desc: currentServerLanguage === 'ko' ? '서버 Mac 화면 관찰·AX 요소 탐색·마우스/키보드 조작 및 고위험 작업 승인 제어' : 'Observe the host Mac screen, inspect Accessibility elements, control mouse/keyboard with HITL approval'
                     },
                     {
                         id: 'skill_creator',
@@ -5083,7 +5082,7 @@
         function expandDisabledToolAliases(tools) {
             const aliasGroups = {
                 personal_memory: ['search_memory', 'read_memory', 'read_memory_context', 'delete_memory'],
-                computer_use: ['computer_observe', 'computer_list_apps', 'computer_launch_app', 'computer_switch_app', 'computer_click', 'computer_type', 'computer_key', 'computer_scroll'],
+                computer_use: ['computer_observe', 'computer_screenshot', 'computer_list_apps', 'computer_launch_app', 'computer_switch_app', 'computer_click', 'computer_hover', 'computer_drag', 'computer_type', 'computer_key', 'computer_scroll', 'computer_wait', 'computer_window'],
                 skill_creator: ['list_skills', 'read_skill', 'create_user_skill'],
                 timer: ['create_timer', 'list_timers', 'update_timer', 'delete_timer']
             };

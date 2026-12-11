@@ -330,8 +330,8 @@ func NewApp(assets embed.FS) *App {
 	a := &App{
 		authMgr:               NewAuthManager(GetResourcePath("users.json")),
 		assets:                assets,
-		computerUseDisabled:   true,
-		computerTaskPlanning:  false,
+		computerUseDisabled:   false,
+		computerTaskPlanning:  true,
 		multiStepTaskPlanning: true,
 	}
 	globalApp = a

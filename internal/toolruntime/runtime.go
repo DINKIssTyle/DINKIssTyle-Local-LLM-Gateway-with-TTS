@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -166,6 +167,7 @@ func (r *Registry) Call(ctx context.Context, execCtx ExecutionContext, name stri
 	if len(arguments) == 0 {
 		arguments = json.RawMessage(`{}`)
 	}
+	arguments = coerceArgumentsToSchema(tool.definition.InputSchema, arguments)
 	if err := validateRequiredArguments(tool.definition.InputSchema, arguments); err != nil {
 		feedback := fmt.Sprintf("The tool was not executed. Correct the arguments using this input schema and call the tool again if needed: %s\nUse values supported by the conversation or previous tool results. Do not invent missing values; search for them or ask the user when necessary. This is an argument validation failure, not evidence that the service is unavailable.", tool.definition.InputSchema)
 		return Result{IsError: true, Content: feedback}, &ArgumentError{Tool: name, Cause: err}
@@ -251,6 +253,64 @@ func stringSet(values []string) map[string]bool {
 		}
 	}
 	return set
+}
+
+// coerceArgumentsToSchema converts stringified integers, numbers, and booleans
+// (commonly emitted by local LLM XML/JSON tool parsers such as Qwen <parameter=pid>4925</parameter>)
+// into their schema-declared JSON types before validation and handler unmarshaling.
+func coerceArgumentsToSchema(schemaJSON, argumentsJSON json.RawMessage) json.RawMessage {
+	var schema struct {
+		Properties map[string]struct {
+			Type string `json:"type"`
+		} `json:"properties"`
+	}
+	if json.Unmarshal(schemaJSON, &schema) != nil || len(schema.Properties) == 0 {
+		return argumentsJSON
+	}
+	var arguments map[string]interface{}
+	if json.Unmarshal(argumentsJSON, &arguments) != nil || len(arguments) == 0 {
+		return argumentsJSON
+	}
+	changed := false
+	for name, prop := range schema.Properties {
+		raw, exists := arguments[name]
+		if !exists || raw == nil {
+			continue
+		}
+		text, isStr := raw.(string)
+		if !isStr {
+			continue
+		}
+		trimmed := strings.TrimSpace(text)
+		switch prop.Type {
+		case "integer":
+			if parsed, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+				arguments[name] = parsed
+				changed = true
+			}
+		case "number":
+			if parsed, err := strconv.ParseFloat(trimmed, 64); err == nil {
+				arguments[name] = parsed
+				changed = true
+			}
+		case "boolean":
+			if strings.EqualFold(trimmed, "true") {
+				arguments[name] = true
+				changed = true
+			} else if strings.EqualFold(trimmed, "false") {
+				arguments[name] = false
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return argumentsJSON
+	}
+	marshaled, err := json.Marshal(arguments)
+	if err != nil {
+		return argumentsJSON
+	}
+	return marshaled
 }
 
 func validateRequiredArguments(schemaJSON, argumentsJSON json.RawMessage) error {

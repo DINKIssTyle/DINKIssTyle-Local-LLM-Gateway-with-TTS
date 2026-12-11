@@ -56,3 +56,20 @@ func TestDesktopStateAllowsRepeatedCallsWithoutChangingWebPolicy(t *testing.T) {
 		t.Fatal("desktop exception changed other tool policies")
 	}
 }
+
+func TestStringifiedIntegerAndBooleanArgumentsAreCoercedBySchema(t *testing.T) {
+	b := &testComputerBackend{}
+	r := NewRegistry()
+	registerComputerTools(r, computeruse.New(b))
+	ctx := ExecutionContext{UserID: "user", RequestID: "chat"}
+
+	// Local models (e.g. Qwen XML parameter parser) often send {"pid": "4925"}.
+	res, err := r.Call(context.Background(), ctx, "computer_switch_app", json.RawMessage(`{"pid":"4925"}`))
+	if err != nil || res.IsError {
+		t.Fatalf("stringified integer pid should be coerced and succeed: res=%+v err=%v", res, err)
+	}
+	// Non-numeric strings must still fail validation.
+	if _, err := r.Call(context.Background(), ctx, "computer_switch_app", json.RawMessage(`{"pid":"not-a-number"}`)); err == nil {
+		t.Fatal("non-numeric pid string should still fail validation")
+	}
+}

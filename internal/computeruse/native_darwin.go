@@ -16,7 +16,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/draw"
 	"image/png"
+	"math"
 	"os"
 	"os/exec"
 	"strings"
@@ -64,6 +66,22 @@ func nativeCall(action string, req Request) (json.RawMessage, error) {
 		return nil, fmt.Errorf("%s", status.Error)
 	}
 	return raw, nil
+}
+
+func (nativeBackend) PointerState() (float64, float64, bool, error) {
+	raw, err := nativeCall("pointer_state", Request{})
+	if err != nil {
+		return 0, 0, false, err
+	}
+	var state struct {
+		X          float64 `json:"x"`
+		Y          float64 `json:"y"`
+		EscapeDown bool    `json:"escape_down"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return 0, 0, false, err
+	}
+	return state.X, state.Y, state.EscapeDown, nil
 }
 
 func (nativeBackend) Execute(ctx context.Context, action string, r Request) (json.RawMessage, error) {
@@ -116,7 +134,84 @@ func (nativeBackend) Execute(ctx context.Context, action string, r Request) (jso
 	return json.Marshal(map[string]any{"status": "activation_requested", "pid": r.PID, "next": "Call computer_observe to verify focus before input."})
 }
 
-func (nativeBackend) Observe(ctx context.Context, displayID uint32) (Screen, []byte, error) {
+type rawAXElement struct {
+	ID        string  `json:"id"`
+	Role      string  `json:"role"`
+	Label     string  `json:"label,omitempty"`
+	Value     string  `json:"value,omitempty"`
+	Sensitive bool    `json:"sensitive,omitempty"`
+	Enabled   bool    `json:"enabled"`
+	Focused   bool    `json:"focused,omitempty"`
+	DesktopX  float64 `json:"desktop_x"`
+	DesktopY  float64 `json:"desktop_y"`
+	DesktopW  float64 `json:"desktop_w"`
+	DesktopH  float64 `json:"desktop_h"`
+}
+
+func (b nativeBackend) Observe(ctx context.Context, displayID uint32) (Screen, []byte, error) {
+	return b.ObserveWithOptions(ctx, Request{DisplayID: displayID})
+}
+
+func frontmostWindowRect(windowsJSON json.RawMessage, frontPID int, displayBounds DesktopRect) (DesktopRect, bool) {
+	if len(windowsJSON) == 0 || frontPID <= 0 {
+		return DesktopRect{}, false
+	}
+	var wins []struct {
+		PID    int `json:"pid"`
+		Bounds struct {
+			X      float64 `json:"X"`
+			Y      float64 `json:"Y"`
+			Width  float64 `json:"Width"`
+			Height float64 `json:"Height"`
+		} `json:"bounds"`
+	}
+	if json.Unmarshal(windowsJSON, &wins) != nil {
+		return DesktopRect{}, false
+	}
+	var best DesktopRect
+	bestArea := 0.0
+	for _, w := range wins {
+		if w.PID != frontPID {
+			continue
+		}
+		candidate, ok := intersectDesktopRect(displayBounds, DesktopRect{
+			X: w.Bounds.X, Y: w.Bounds.Y, Width: w.Bounds.Width, Height: w.Bounds.Height,
+		})
+		if !ok {
+			continue
+		}
+		area := candidate.Width * candidate.Height
+		if candidate.Width >= 120 && candidate.Height >= 100 {
+			// Window list is ordered front-to-back by macOS; pick the first real window.
+			return candidate, true
+		}
+		if area > bestArea {
+			best = candidate
+			bestArea = area
+		}
+	}
+	if bestArea > 0 {
+		return best, true
+	}
+	return DesktopRect{}, false
+}
+
+func cropImageRect(src image.Image, x0, y0, x1, y1 int) image.Image {
+	b := src.Bounds()
+	x0 = max(b.Min.X, min(b.Max.X, b.Min.X+x0))
+	y0 = max(b.Min.Y, min(b.Max.Y, b.Min.Y+y0))
+	x1 = max(x0, min(b.Max.X, b.Min.X+x1))
+	y1 = max(y0, min(b.Max.Y, b.Min.Y+y1))
+	if x1-x0 < 16 || y1-y0 < 16 {
+		return src
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, x1-x0, y1-y0))
+	draw.Draw(dst, dst.Bounds(), src, image.Pt(x0, y0), draw.Src)
+	return dst
+}
+
+func (nativeBackend) ObserveWithOptions(ctx context.Context, req Request) (Screen, []byte, error) {
+	displayID := req.DisplayID
 	raw, err := nativeCall("observe", Request{DisplayID: displayID})
 	if err != nil {
 		return Screen{}, nil, err
@@ -125,6 +220,15 @@ func (nativeBackend) Observe(ctx context.Context, displayID uint32) (Screen, []b
 	if err := json.Unmarshal(raw, &screen); err != nil {
 		return Screen{}, nil, err
 	}
+	var extra struct {
+		RawElements   []rawAXElement `json:"raw_elements"`
+		CursorDesktop *struct {
+			X float64 `json:"x"`
+			Y float64 `json:"y"`
+		} `json:"cursor_desktop"`
+	}
+	_ = json.Unmarshal(raw, &extra)
+
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "dkst-computer-")
@@ -157,8 +261,96 @@ func (nativeBackend) Observe(ctx context.Context, displayID uint32) (Screen, []b
 	if err != nil {
 		return Screen{}, nil, fmt.Errorf("decode screenshot: %w", err)
 	}
+
+	displayRect := DesktopRect{
+		X:      screen.Display.X,
+		Y:      screen.Display.Y,
+		Width:  screen.DesktopWidth,
+		Height: screen.DesktopHeight,
+	}
+	activeRect := displayRect
+	cropped := false
+
+	if req.WindowOnly {
+		if winRect, ok := frontmostWindowRect(screen.Windows, screen.FrontmostPID, displayRect); ok {
+			activeRect = winRect
+			cropped = true
+		}
+	}
+	if req.DesktopCrop != nil {
+		if clamped, ok := intersectDesktopRect(displayRect, *req.DesktopCrop); ok {
+			activeRect = clamped
+			cropped = true
+		}
+	}
+	if req.Region != "" {
+		preset := resolveRegionPreset(activeRect, req.Region)
+		if clamped, ok := intersectDesktopRect(displayRect, preset); ok {
+			activeRect = clamped
+			cropped = true
+		}
+	}
+
+	// Crop from the unscaled native Retina image BEFORE fitScreenshot so text
+	// in zoomed regions or active windows keeps maximum 1:1 native sharpness.
+	if cropped && screen.DesktopWidth > 0 && screen.DesktopHeight > 0 {
+		nativeW := float64(img.Bounds().Dx())
+		nativeH := float64(img.Bounds().Dy())
+		rx0 := int(math.Floor((activeRect.X - displayRect.X) * nativeW / screen.DesktopWidth))
+		ry0 := int(math.Floor((activeRect.Y - displayRect.Y) * nativeH / screen.DesktopHeight))
+		rx1 := int(math.Ceil((activeRect.X + activeRect.Width - displayRect.X) * nativeW / screen.DesktopWidth))
+		ry1 := int(math.Ceil((activeRect.Y + activeRect.Height - displayRect.Y) * nativeH / screen.DesktopHeight))
+		img = cropImageRect(img, rx0, ry0, rx1, ry1)
+		cropCopy := activeRect
+		screen.DesktopCrop = &cropCopy
+	}
+
 	img = fitScreenshot(img)
 	screen.Width, screen.Height = img.Bounds().Dx(), img.Bounds().Dy()
+
+	// Map AX elements and cursor from desktop points to final screenshot pixels.
+	if activeRect.Width > 0 && activeRect.Height > 0 {
+		sx := float64(screen.Width) / activeRect.Width
+		sy := float64(screen.Height) / activeRect.Height
+		if len(extra.RawElements) > 0 {
+			elements := make([]UIElement, 0, len(extra.RawElements))
+			for _, re := range extra.RawElements {
+				px := int(math.Round((re.DesktopX - activeRect.X) * sx))
+				py := int(math.Round((re.DesktopY - activeRect.Y) * sy))
+				pw := int(math.Round(re.DesktopW * sx))
+				ph := int(math.Round(re.DesktopH * sy))
+				x0 := max(0, px)
+				y0 := max(0, py)
+				x1 := min(screen.Width, px+pw)
+				y1 := min(screen.Height, py+ph)
+				if x1-x0 < 2 || y1-y0 < 2 {
+					continue
+				}
+				elements = append(elements, UIElement{
+					ID:        re.ID,
+					Role:      re.Role,
+					Label:     re.Label,
+					Value:     re.Value,
+					Sensitive: re.Sensitive,
+					Enabled:   re.Enabled,
+					Focused:   re.Focused,
+					X:         x0,
+					Y:         y0,
+					Width:     x1 - x0,
+					Height:    y1 - y0,
+				})
+			}
+			screen.Elements = elements
+		}
+		if extra.CursorDesktop != nil {
+			cx := int(math.Round((extra.CursorDesktop.X - activeRect.X) * sx))
+			cy := int(math.Round((extra.CursorDesktop.Y - activeRect.Y) * sy))
+			if cx >= 0 && cx < screen.Width && cy >= 0 && cy < screen.Height {
+				screen.Cursor = &Point{X: cx, Y: cy}
+			}
+		}
+	}
+
 	var encoded bytes.Buffer
 	if err := png.Encode(&encoded, img); err != nil {
 		return Screen{}, nil, err
@@ -181,7 +373,7 @@ func (nativeBackend) Observe(ctx context.Context, displayID uint32) (Screen, []b
 	return screen, encoded.Bytes(), nil
 }
 
-// Keep model input bounded while preserving the coordinate mapping in Screen.
+// Keep model input bounded while preserving crisp UI text and pixel origin.
 func fitScreenshot(src image.Image) image.Image {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -195,11 +387,5 @@ func fitScreenshot(src image.Image) image.Image {
 		w = max(1, w*1440/h)
 		h = 1440
 	}
-	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			dst.Set(x, y, src.At(b.Min.X+x*b.Dx()/w, b.Min.Y+y*b.Dy()/h))
-		}
-	}
-	return dst
+	return resizeBilinear(src, w, h)
 }

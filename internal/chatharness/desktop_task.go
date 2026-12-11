@@ -23,15 +23,28 @@ func DesktopTaskLanguageInstruction(question string) string {
 	return responseLanguageInstruction(question) + " Apply the same language to goal, step titles, done_when and answer."
 }
 
+type DesktopConfirmation struct {
+	ConfirmationID      string `json:"confirmation_id"`
+	Tool                string `json:"tool"`
+	ActionSummary       string `json:"action_summary"`
+	RiskLevel           string `json:"risk_level"`
+	RiskReason          string `json:"risk_reason"`
+	PreviewURL          string `json:"preview_url,omitempty"`
+	TakeoverRecommended bool   `json:"takeover_recommended,omitempty"`
+}
+
 type DesktopTask struct {
-	AllowTextInput    bool              `json:"allow_text_input"`
-	TargetApplication string            `json:"target_application,omitempty"`
-	DesktopRequired   bool              `json:"desktop_required"`
-	Kind              string            `json:"kind"`
-	Goal              string            `json:"goal"`
-	Steps             []DesktopTaskStep `json:"steps"`
-	Status            string            `json:"status"`
-	Reason            string            `json:"reason,omitempty"`
+	AllowTextInput      bool                 `json:"allow_text_input"`
+	TargetApplication   string               `json:"target_application,omitempty"`
+	DesktopRequired     bool                 `json:"desktop_required"`
+	Kind                string               `json:"kind"`
+	Goal                string               `json:"goal"`
+	Steps               []DesktopTaskStep    `json:"steps"`
+	Status              string               `json:"status"`
+	Reason              string               `json:"reason,omitempty"`
+	RequestID           string               `json:"request_id,omitempty"`
+	PreviewURL          string               `json:"preview_url,omitempty"`
+	PendingConfirmation *DesktopConfirmation `json:"pending_confirmation,omitempty"`
 }
 
 type DesktopReceipt struct {

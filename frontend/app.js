@@ -1132,10 +1132,12 @@ async function handleStreamEvent(json, ctx) {
         }
         renderAppliedSkills(elementId, json.skills);
     }
-    else if (eventType === 'task.progress') {
-        const taskSummary = window.DKSTActivityLabel?.describeDesktopTaskActivity?.(json.task, config.language) || '';
-        updateActivityShell(elementId, { phase: 'working', summary: taskSummary });
-        renderDesktopTask(elementId, json.task);
+    else if (eventType === 'task.progress' || eventType === 'task.confirmation_required') {
+        if (json.task) {
+            const taskSummary = window.DKSTActivityLabel?.describeDesktopTaskActivity?.(json.task, config.language) || '';
+            updateActivityShell(elementId, { phase: 'working', summary: taskSummary });
+            renderDesktopTask(elementId, json.task);
+        }
     }
     else if (eventType.startsWith('tool_call.')) {
         ctx.hadToolActivity = true;
@@ -4734,6 +4736,8 @@ function applyCurrentChatSessionEvent(entry) {
             case 'reasoning.end':
             case 'skill.applied':
             case 'task.progress':
+            case 'task.confirmation_required':
+            case 'task.preview':
             case 'tool_call.start':
             case 'tool_call.arguments':
             case 'tool_call.success':
@@ -4755,6 +4759,8 @@ function applyCurrentChatSessionEvent(entry) {
         'reasoning.end',
         'skill.applied',
         'task.progress',
+        'task.confirmation_required',
+        'task.preview',
         'tool_call.start',
         'tool_call.arguments',
         'tool_call.success',
@@ -4768,9 +4774,10 @@ function applyCurrentChatSessionEvent(entry) {
     }
 
     switch (entry.EventType) {
-        case 'task.progress': {
+        case 'task.progress':
+        case 'task.confirmation_required': {
             const id = isLocalActiveTurn ? AppState.chat.activeLocalAssistantId : AppState.session.replay.currentAssistantId;
-            if (id) renderDesktopTask(id, payload.task);
+            if (id && payload.task) renderDesktopTask(id, payload.task);
             break;
         }
         case 'generation.started':
@@ -8572,11 +8579,59 @@ function renderAppliedSkills(elementId, skills) {
 function desktopTaskMarkup(task, language = 'ko') {
     const ko = language === 'ko';
     const labels = ko
-        ? { pending: '대기', in_progress: '진행 중', completed: '완료', running: '진행 중', blocked: '중단', cancelled: '취소' }
-        : { pending: 'Pending', in_progress: 'In progress', completed: 'Complete', running: 'In progress', blocked: 'Blocked', cancelled: 'Cancelled' };
+        ? {
+            pending: '대기',
+            in_progress: '진행 중',
+            completed: '완료',
+            running: '진행 중',
+            awaiting_confirmation: '승인 대기',
+            paused_by_user: '사용자 일시 중지',
+            blocked: '중단',
+            cancelled: '취소'
+        }
+        : {
+            pending: 'Pending',
+            in_progress: 'In progress',
+            completed: 'Complete',
+            running: 'In progress',
+            awaiting_confirmation: 'Awaiting approval',
+            paused_by_user: 'Paused by user',
+            blocked: 'Blocked',
+            cancelled: 'Cancelled'
+        };
     const steps = Array.isArray(task?.steps) ? task.steps : [];
     const done = steps.filter(step => step.status === 'completed').length;
-    return `<div class="desktop-task-heading"><strong>${escapeHtml(task?.goal || (ko ? '작업 계획' : 'Task plan'))}</strong><span>${done}/${steps.length} · ${escapeHtml(labels[task?.status] || labels.running)}</span></div>
+    const isRunning = task?.status === 'running';
+    const stopBtn = isRunning && task?.request_id
+        ? `<button type="button" class="desktop-task-stop-btn" data-task-abort="${escapeHtml(task.request_id)}">${ko ? '즉시 중단' : 'Stop'}</button>`
+        : '';
+    const confirm = task?.pending_confirmation;
+    const previewUrl = confirm?.preview_url || task?.preview_url || '';
+    const previewHtml = previewUrl
+        ? `<div class="desktop-task-preview"><img class="desktop-task-preview-img" src="${escapeHtml(previewUrl)}" alt="${ko ? '실시간 화면 프리뷰' : 'Live screen preview'}" loading="lazy" /></div>`
+        : '';
+    let confirmHtml = '';
+    if (confirm && confirm.confirmation_id) {
+        const cid = escapeHtml(confirm.confirmation_id);
+        const takeover = Boolean(confirm.takeover_recommended);
+        const isPaused = task?.status === 'paused_by_user';
+        confirmHtml = `<div class="desktop-task-confirm" data-confirmation-id="${cid}">
+            <div class="desktop-task-confirm-header">
+                <span class="desktop-task-confirm-badge">${ko ? (isPaused ? '사용자 개입 감지' : '승인 필요') : (isPaused ? 'User takeover' : 'Approval required')}</span>
+                <strong>${escapeHtml(confirm.action_summary || confirm.tool || '')}</strong>
+            </div>
+            <p class="desktop-task-confirm-reason">${escapeHtml(confirm.risk_reason || '')}</p>
+            <div class="desktop-task-confirm-actions">
+                ${!isPaused ? `<button type="button" class="desktop-confirm-btn is-primary" data-confirm-decision="approve" data-confirmation-id="${cid}">${ko ? '승인 후 실행' : 'Approve'}</button>` : ''}
+                <button type="button" class="desktop-confirm-btn ${takeover || isPaused ? 'is-primary' : ''}" data-confirm-decision="takeover_done" data-confirmation-id="${cid}">${ko ? '직접 조작 완료 후 계속' : 'Takeover done & resume'}</button>
+                ${!isPaused ? `<button type="button" class="desktop-confirm-btn" data-confirm-decision="deny" data-confirmation-id="${cid}">${ko ? '거절' : 'Deny'}</button>` : ''}
+                <button type="button" class="desktop-confirm-btn is-danger" data-confirm-decision="abort" data-confirmation-id="${cid}">${ko ? '작업 중단' : 'Abort'}</button>
+            </div>
+        </div>`;
+    }
+    return `<div class="desktop-task-heading"><strong>${escapeHtml(task?.goal || (ko ? '작업 계획' : 'Task plan'))}</strong><span class="desktop-task-heading-meta">${done}/${steps.length} · ${escapeHtml(labels[task?.status] || labels.running)}${stopBtn}</span></div>
+        ${previewHtml}
+        ${confirmHtml}
         <ol>${steps.map(step => `<li><span class="desktop-task-step">${step.status === 'completed' ? '✓' : step.status === 'in_progress' ? '◉' : '○'} ${escapeHtml(step.title || '')}<small>${escapeHtml(labels[step.status] || labels.pending)}</small></span><div class="desktop-task-criterion">${escapeHtml(step.done_when || '')}</div></li>`).join('')}</ol>${task?.status === 'blocked' || task?.status === 'cancelled' ? `<p>${escapeHtml(task.reason || '')}</p>` : ''}`;
 }
 
@@ -8589,6 +8644,48 @@ function renderDesktopTask(elementId, task) {
     if (!card) {
         card = document.createElement('section');
         card.className = 'desktop-task-card';
+        card.addEventListener('click', async (event) => {
+            const previewImg = event.target.closest('.desktop-task-preview-img');
+            if (previewImg) {
+                previewImg.classList.toggle('is-expanded');
+                return;
+            }
+            const stopBtn = event.target.closest('[data-task-abort]');
+            if (stopBtn) {
+                const requestId = stopBtn.getAttribute('data-task-abort');
+                stopBtn.disabled = true;
+                try {
+                    await fetch('/api/computer/control', buildSessionFetchOptions({
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ request_id: requestId, action: 'abort' })
+                    }));
+                } catch (_) {
+                    stopBtn.disabled = false;
+                }
+                return;
+            }
+            const confirmBtn = event.target.closest('[data-confirm-decision]');
+            if (confirmBtn) {
+                const confirmationId = confirmBtn.getAttribute('data-confirmation-id');
+                const decision = confirmBtn.getAttribute('data-confirm-decision');
+                const box = confirmBtn.closest('.desktop-task-confirm');
+                if (box) {
+                    box.querySelectorAll('button').forEach(btn => { btn.disabled = true; });
+                }
+                try {
+                    await fetch('/api/computer/confirm', buildSessionFetchOptions({
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ confirmation_id: confirmationId, decision })
+                    }));
+                } catch (_) {
+                    if (box) {
+                        box.querySelectorAll('button').forEach(btn => { btn.disabled = false; });
+                    }
+                }
+            }
+        });
         host.prepend(card);
     }
     card.innerHTML = desktopTaskMarkup(task, config.language || 'ko');
