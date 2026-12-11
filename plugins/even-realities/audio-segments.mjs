@@ -18,7 +18,8 @@ export function mergePCM(parts) {
 // Segment by audio sample count, so delayed Bluetooth batches do not change VAD.
 export function speechSegmentOptions(engine,mode){
   if(engine==='cohere-transcribe-2.0-nano')return {snapshotMinMs:600,snapshotVoicedMs:250};
-  if(engine==='whisper' || engine==='qwen3-asr' || engine==='cohere-transcribe-2.0')return {};
+  if(engine==='qwen3-asr')return {snapshotMinMs:800,snapshotVoicedMs:300};
+  if(engine==='whisper' || engine==='cohere-transcribe-2.0')return {};
   if(engine==='apple'){
     return {snapshotMinMs:250,snapshotVoicedMs:150,...(mode==='translate'?{silenceMs:900,maxMs:8000}:{})};
   }

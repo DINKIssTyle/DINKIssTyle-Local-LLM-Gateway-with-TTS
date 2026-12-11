@@ -1935,25 +1935,25 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  const closeTapMic=audioCalls.length;handler({textEvent:{}});await tick();await tick();
  assert.equal(queue.state().answer,'');assert.equal(queue.state().recording,true);assert.equal(audioCalls.length,closeTapMic,'tap closes the response without muting');
  handler({sysEvent:{eventType:0}});await tick();assert.equal(queue.state().answer,'','tap from a closed window must not arm AI trigger');
- handler({sysEvent:{eventType:9}});await tick();assert.match(queue.state().answer,/이븐: [_ ]/,'long press from a closed window arms a question');
+ handler({sysEvent:{eventType:9}});await tick();assert.match(queue.state().answer,/이븐: [_ ]/,'long press from a closed window starts hold-to-talk');
  assert.equal(queue.lifetime.active,false);
  const manualTapStarts=requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length;
- nextTranscript='탭으로 호출한 질문입니다';
+ nextTranscript='누르는 동안 말한 질문입니다';
  for(let i=0;i<6;i++)handler({audioEvent:{audioPcm:speech}});
  await tick();
- assert.equal(requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length,manualTapStarts,'speech without a silence boundary remains buffered');
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length,manualTapStarts,'speech while holding remains buffered until release');
  sttReplies=[{ok:false,status:503,text:async()=>'전사 서비스 일시 지연'}];
- handler({sysEvent:{eventType:0}});await tick();
- assert.match(queue.state().answer,/질문 전사 중/);
- for(let i=0;i<100 && queue.state().title!=='탭으로 호출한 질문입니다';i++)await new Promise(resolve=>setTimeout(resolve,10));
+ handler({sysEvent:{eventType:10}});await tick();
+ assert.match(queue.state().answer,/질문 전사 중|누르는 동안 말한 질문입니다/);
+ for(let i=0;i<100 && queue.state().title!=='누르는 동안 말한 질문입니다';i++)await new Promise(resolve=>setTimeout(resolve,10));
  const manualRequests=requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).slice(manualTapStarts).map(r=>JSON.parse(r.opts.body));
  assert.equal(manualRequests.length,2);
  assert.equal(manualRequests[0].segmentId,manualRequests[1].segmentId);
  assert.equal(manualRequests[0].audio,manualRequests[1].audio);
- assert.equal(queue.state().title,'탭으로 호출한 질문입니다');
+ assert.equal(queue.state().title,'누르는 동안 말한 질문입니다');
  handler({sysEvent:{eventType:0}});await tick();
- assert.equal(queue.state().answer,'','third tap closes the answer');
- assert.equal(audioCalls.length,closeTapMic,'manual send and close keep the microphone on');
+ assert.equal(queue.state().answer,'','tap closes the answer');
+ assert.equal(audioCalls.length,closeTapMic,'hold-to-talk send and close keep the microphone on');
  element('hide-transcript').checked=false;await element('hide-transcript').handlers.change();
  element('trigger-transcript-only').checked=true;await element('trigger-transcript-only').handlers.change();
  assert.equal(element('hide-transcript').checked,false);
@@ -2162,18 +2162,19 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  queue.enqueueClip(Buffer.alloc(6400),true,Date.now(),dismissedSnapshot.segmentId);for(let i=0;i<12;i++)await tick();
  assert.equal(queue.state().answer,'','canceled wake final cannot reopen the closed window');
  assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).length,dismissedPreviewChatCount);
- // Tap must not let an older in-flight transcript consume the next question.
+ // Hold-to-talk must not let an older in-flight transcript consume the held question.
  queue.ai();queue.showHint('','','');element('glasses-mode').value='ai';holdChat=false;chatReply=null;
  let finishPriorTapAudio;
- sttReplies=[()=>new Promise(resolve=>{finishPriorTapAudio=()=>resolve({ok:true,json:async()=>({text:'탭 전 주변 대화',saved:true,triggered:false})});}),{ok:true,json:async()=>({text:'호출어 없이 탭한 뒤 질문',saved:true,triggered:false})}];
+ sttReplies=[()=>new Promise(resolve=>{finishPriorTapAudio=()=>resolve({ok:true,json:async()=>({text:'홀드 전 주변 대화',saved:true,triggered:false})});}),{ok:true,json:async()=>({text:'호출어 없이 누르는 동안 질문',saved:true,triggered:false})}];
  queue.enqueueClip(Buffer.alloc(6400),true,Date.now(),'before-tap-inflight');await tick();
  const beforeTapAudioCalls=audioCalls.length;
  handler({sysEvent:{eventType:9}});await tick();
- assert.match(queue.state().answer,/이븐: [_ ]/);assert.equal(audioCalls.length,beforeTapAudioCalls,'AI long press must not mute an active mic');
+ assert.match(queue.state().answer,/이븐: [_ ]/);assert.equal(audioCalls.length,beforeTapAudioCalls,'AI hold-to-talk must not mute an active mic');
  finishPriorTapAudio();for(let i=0;i<10;i++)await tick();
- assert.match(queue.state().answer,/이븐: [_ ]/,'pre-tap speech cannot consume the armed question');
- queue.enqueueClip(Buffer.alloc(6400),true,Date.now(),'after-tap-question');for(let i=0;i<15;i++)await tick();
- assert.equal(queue.state().title,'호출어 없이 탭한 뒤 질문');assert.equal(queue.state().recording,true);
+ assert.match(queue.state().answer,/이븐: [_ ]/,'pre-hold speech cannot consume the held question');
+ for(let i=0;i<6;i++)handler({audioEvent:{audioPcm:speech}});
+ handler({sysEvent:{eventType:10}});for(let i=0;i<15;i++)await tick();
+ assert.equal(queue.state().title,'호출어 없이 누르는 동안 질문');assert.equal(queue.state().recording,true);
  // A delayed finalized wake call must still route to chat, not be discarded.
  sttReplies=[{ok:true,json:async()=>({text:'이븐 지연된 질문',saved:true,triggered:true,prompt:'지연된 질문'})}];
  queue.enqueueClip(Buffer.alloc(6400),true,Date.now()-30000,'delayed-wake');for(let i=0;i<15;i++)await tick();
@@ -2182,10 +2183,12 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  const stoppedTapOpens=audioCalls.filter(c=>c[0]).length;
  handler({sysEvent:{eventType:9}});handler({sysEvent:{eventType:9}});
  for(let i=0;i<20;i++)await tick();
- assert.equal(queue.state().recording,true,'AI long press starts STT when stopped');assert.equal(queue.state().answer,'','second long press during microphone opening cancels the window');
+ assert.equal(queue.state().recording,true,'AI hold-to-talk starts STT when stopped');assert.match(queue.state().answer,/이븐: [_ ]/,'duplicate long press while holding keeps listening');
+ handler({sysEvent:{eventType:10}});await tick();
+ assert.equal(queue.state().answer,'','releasing without audio clears listening window');
  handler({sysEvent:{eventType:9}});await tick();assert.match(queue.state().answer,/이븐: [_ ]/);
  const secondTapMic=audioCalls.length;handler({sysEvent:{eventType:0}});await tick();assert.equal(queue.state().answer,'');assert.equal(audioCalls.length,secondTapMic,'closing listening window preserves STT');
- assert.equal(audioCalls.filter(c=>c[0]).length,stoppedTapOpens+1,'rapid taps open one microphone');
+ assert.equal(audioCalls.filter(c=>c[0]).length,stoppedTapOpens+1,'rapid holds open one microphone');
  await queue.stopVoiceRecording(false);
  const originalCaptionSettings=JSON.parse(nativeSaved);
  await queue.settings({sttEngine:'whisper',translationEngine:'apple',translateSourceLang:'ja',translateTargetLang:'ko'});
@@ -2446,8 +2449,52 @@ const testWatchdog=setTimeout(()=>{console.error('Test timed out while awaiting 
  await tick();await tick();await tick();
  assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).length,chatCountBefore+1,'long press during AI mode review must send wake question to /api/chat');
  assert.equal(element('review-banner').hidden,true);
+
+ // 3) AI mode hold-to-talk respects confirmBeforeSend (true -> review before send; false -> immediate send on release) and buffers silence while held.
+ await queue.settings({glassesMode:'ai',confirmBeforeSend:true,connectionMode:'sse'});
+ if(!queue.state().recording)await queue.microphone();
+ const aiHoldVoiced=new Uint8Array(16000);for(let i=0;i<aiHoldVoiced.length;i+=2){aiHoldVoiced[i]=0x00;aiHoldVoiced[i+1]=0x20;}
+ const aiHoldSilent=new Uint8Array(48000);
+ chatCountBefore=requests.filter(r=>r.url.endsWith('/api/chat')).length;
+ let sttCountBefore=requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length;
+ nextTranscript='AI 모드 홀드 확인 질문';
+ handler({sysEvent:{eventType:9}});await tick();
+ handler({audioEvent:{audioPcm:aiHoldVoiced}});
+ handler({audioEvent:{audioPcm:aiHoldSilent}});
+ handler({audioEvent:{audioPcm:aiHoldVoiced}});
+ for(let i=0;i<15;i++)await tick();
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length,sttCountBefore,'AI mode hold-to-talk must not auto-flush on silence before release');
+ handler({sysEvent:{eventType:10}});
+ for(let i=0;i<20;i++)await tick();
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length,sttCountBefore+1,'releasing AI mode hold flushes all held audio as one STT request');
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).length,chatCountBefore,'confirmBeforeSend=true must hold AI mode hold-to-talk question for review');
+ assert.equal(element('review-banner').hidden,false);
+ assert.equal(element('review-text').textContent,'AI 모드 홀드 확인 질문');
+ assert.equal(queue.state().recording,true,'releasing AI mode hold keeps ambient microphone running');
+ handler({sysEvent:{eventType:9}});
+ handler({sysEvent:{eventType:10}});
+ for(let i=0;i<20 && requests.filter(r=>r.url.endsWith('/api/chat')).length===chatCountBefore;i++)await tick();
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).length,chatCountBefore+1,'long press during AI review sends held question without starting a new hold');
+ assert.equal(element('review-banner').hidden,true);
+
+ await queue.settings({glassesMode:'ai',confirmBeforeSend:false,connectionMode:'sse'});
+ if(!queue.state().recording)await queue.microphone();
+ chatCountBefore=requests.filter(r=>r.url.endsWith('/api/chat')).length;
+ sttCountBefore=requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length;
+ nextTranscript='AI 모드 홀드 즉시 전송 질문';
+ handler({sysEvent:{eventType:9}});await tick();
+ handler({audioEvent:{audioPcm:aiHoldVoiced}});
+ handler({audioEvent:{audioPcm:aiHoldSilent}});
+ handler({audioEvent:{audioPcm:aiHoldVoiced}});
+ handler({sysEvent:{eventType:10}});
+ for(let i=0;i<25 && requests.filter(r=>r.url.endsWith('/api/chat')).length===chatCountBefore;i++)await tick();
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/stt/transcribe')).length,sttCountBefore+1);
+ assert.equal(requests.filter(r=>r.url.endsWith('/api/chat')).length,chatCountBefore+1,'confirmBeforeSend=false must immediately send AI mode hold-to-talk question on release');
+ assert.equal(element('review-banner').hidden,true);
+ assert.equal(queue.state().recording,true);
+
  await queue.settings({glassesMode:'ai',chatInputMode:'continuous',confirmBeforeSend:false,connectionMode:'sse'});
- console.log('PASS: confirmBeforeSend option works in both AI chat mode and AI mode (tap cancels, long press sends)');
+ console.log('PASS: confirmBeforeSend option works in both AI chat mode and AI mode (including AI mode hold-to-talk)');
 
  // keepToolPreamble option preserves pre-tool prose (e.g. "찾아보겠습니다...") instead of overwriting on tool_call.start / request.complete.
  await queue.settings({glassesMode:'chat',keepToolPreamble:true,connectionMode:'sse'});
