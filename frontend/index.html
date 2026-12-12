@@ -2159,6 +2159,21 @@
                         <p id="model-idle-status" class="model-memory-settings__status" role="status"></p>
                     </div>
                 </details>
+                <details class="model-memory-settings" id="hf-token-settings" style="margin-bottom: 10px;">
+                    <summary>
+                        <span>Hugging Face Token (Gated Models: Phonon 40M)</span>
+                        <span id="hf-token-badge" style="margin-left:auto; font-size:11px; opacity:0.8;"></span>
+                    </summary>
+                    <div class="model-memory-settings__body">
+                        <div class="model-memory-settings__row" style="gap: 8px;">
+                            <input id="hf-token-input" type="password" placeholder="hf_..." autocomplete="off" style="flex: 1; min-width: 180px;">
+                            <button type="button" class="btn btn-primary btn-compact" onclick="saveHuggingFaceToken()">Save</button>
+                            <button type="button" class="btn btn-secondary btn-compact" onclick="clearHuggingFaceToken()">Clear</button>
+                        </div>
+                        <p class="model-memory-settings__help">Phonon 40M (CC BY-NC 4.0) 등 Gated 모델 다운로드에 필요합니다. 환경변수 <code>HF_TOKEN</code> 또는 <code>~/.cache/huggingface/token</code>도 자동 인식됩니다.</p>
+                        <p id="hf-token-status" class="model-memory-settings__status" role="status"></p>
+                    </div>
+                </details>
                 <div id="managed-models-list" class="managed-models-list"></div>
             </div>
             <div class="modal-footer" style="display: flex; gap: 8px; justify-content: flex-end;">
@@ -4082,6 +4097,55 @@
             return { cls: 'stt', label: 'STT' };
         }
 
+        async function refreshHuggingFaceTokenStatus() {
+            const badge = document.getElementById('hf-token-badge');
+            const statusEl = document.getElementById('hf-token-status');
+            if (!badge || typeof window.go?.core?.App?.GetHuggingFaceTokenStatus !== 'function') return;
+            try {
+                const st = await window.go.core.App.GetHuggingFaceTokenStatus();
+                const ko = currentServerLanguage === 'ko';
+                if (st?.configured) {
+                    badge.textContent = `${st.masked || 'Configured'} (${st.source})`;
+                    badge.style.color = 'var(--success-color)';
+                    if (statusEl) statusEl.textContent = '';
+                } else {
+                    badge.textContent = ko ? '미설정' : 'Not set';
+                    badge.style.color = 'var(--text-secondary)';
+                }
+            } catch (e) {
+                console.error('HF token status failed:', e);
+            }
+        }
+
+        async function saveHuggingFaceToken() {
+            const input = document.getElementById('hf-token-input');
+            const statusEl = document.getElementById('hf-token-status');
+            if (!input || typeof window.go?.core?.App?.SetHuggingFaceToken !== 'function') return;
+            const value = input.value.trim();
+            try {
+                await window.go.core.App.SetHuggingFaceToken(value);
+                input.value = '';
+                await refreshHuggingFaceTokenStatus();
+                if (statusEl) statusEl.textContent = currentServerLanguage === 'ko' ? '저장되었습니다.' : 'Saved.';
+            } catch (e) {
+                if (statusEl) statusEl.textContent = e?.message || String(e);
+            }
+        }
+
+        async function clearHuggingFaceToken() {
+            const input = document.getElementById('hf-token-input');
+            const statusEl = document.getElementById('hf-token-status');
+            if (typeof window.go?.core?.App?.SetHuggingFaceToken !== 'function') return;
+            try {
+                await window.go.core.App.SetHuggingFaceToken('');
+                if (input) input.value = '';
+                await refreshHuggingFaceTokenStatus();
+                if (statusEl) statusEl.textContent = currentServerLanguage === 'ko' ? '삭제되었습니다.' : 'Cleared.';
+            } catch (e) {
+                if (statusEl) statusEl.textContent = e?.message || String(e);
+            }
+        }
+
         function getAssetModelPresentation(item) {
             const ko = currentServerLanguage === 'ko';
             const key = String(item?.key || '');
@@ -4097,6 +4161,18 @@
                 'tts:libra-tts': {
                     name: 'Libra-TTS (0.3B)',
                     desc: ko ? '선택형 다국어 음성 합성 엔진 (16개 언어 · 12종 스타일 · MLX/ONNX)' : 'Optional multilingual TTS engine (16 languages, 12 styles, MLX/ONNX)'
+                },
+                'tts:phonon-40m-ko': {
+                    name: 'Phonon 40M (KO)',
+                    desc: ko ? '초경량 한국어 TTS (75MB · 서버 CPU & 온디바이스 WebGPU/CPU · Gated CC BY-NC)' : 'Ultra-light Korean TTS (75MB · Server CPU & On-Device WebGPU/CPU · Gated CC BY-NC)'
+                },
+                'tts:phonon-40m-en': {
+                    name: 'Phonon 40M (EN)',
+                    desc: ko ? '초경량 영어 TTS (75MB · 서버 CPU & 온디바이스 WebGPU/CPU · Gated CC BY-NC)' : 'Ultra-light English TTS (75MB · Server CPU & On-Device WebGPU/CPU · Gated CC BY-NC)'
+                },
+                'tts:phonon-40m-ja': {
+                    name: 'Phonon 40M (JA)',
+                    desc: ko ? '초경량 일본어 TTS (75MB · 서버 CPU & 온디바이스 WebGPU/CPU · Gated CC BY-NC)' : 'Ultra-light Japanese TTS (75MB · Server CPU & On-Device WebGPU/CPU · Gated CC BY-NC)'
                 },
                 'embedding:embeddinggemma-2-440m': {
                     name: 'EmbeddingGemma 2',
@@ -4356,6 +4432,9 @@
                 if (key === 'tts:supertonic') return 30;
                 if (key === 'tts:supertonic-mlx') return 31;
                 if (key === 'tts:libra-tts') return 32;
+                if (key === 'tts:phonon-40m-ko') return 33;
+                if (key === 'tts:phonon-40m-en') return 34;
+                if (key === 'tts:phonon-40m-ja') return 35;
                 if (key.startsWith('stt:whisper-')) return 40;
                 if (key.startsWith('stt:qwen3-')) return 50;
                 if (key.startsWith('stt:cohere-')) return 60;
@@ -4378,6 +4457,7 @@
         }
 
         async function refreshManagedModels() {
+            void refreshHuggingFaceTokenStatus();
             const listEl = document.getElementById('managed-models-list');
             const rootEl = document.getElementById('models-root-dir');
             if (!listEl.hasChildNodes()) {

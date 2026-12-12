@@ -246,6 +246,9 @@ func (a *App) GetManagedModels() []ManagedModelStatus {
 		getTTSModelStatus(),
 		getSupertonicMLXModelStatus(),
 		getLibraTTSModelStatus(),
+		getPhononModelStatusFor(phononModelKeyKo),
+		getPhononModelStatusFor(phononModelKeyEn),
+		getPhononModelStatusFor(phononModelKeyJa),
 		getEmbeddingModelStatus(EmbeddingModelConfig{Provider: "local", ModelID: jevModelID, Enabled: currentEmbeddingModelConfig().Enabled}),
 		getONNXRerankerStatus(),
 		getSTTModelStatusFor(defaultSTTModelID),
@@ -314,6 +317,8 @@ func estimatedManagedModelBytes(key string) int64 {
 		return 420 << 20
 	case libraTTSModelKey:
 		return 1100 << 20
+	case phononModelKeyKo, phononModelKeyEn, phononModelKeyJa:
+		return 78 << 20
 	case "embedding:" + jevModelID:
 		return 440 << 20
 	case onnxRerankerModelKey:

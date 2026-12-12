@@ -56,6 +56,8 @@
             if (config.ttsEngine === 'supertonic-ondevice') return 'supertonic-ondevice';
             if (config.ttsEngine === 'supertonic-mlx') return 'supertonic-mlx';
             if (config.ttsEngine === 'libra-tts') return 'libra-tts';
+            if (config.ttsEngine === 'phonon-40m') return 'phonon-40m';
+            if (config.ttsEngine === 'phonon-40m-ondevice') return 'phonon-40m-ondevice';
             return 'supertonic'; // default: server
         }
 
@@ -232,6 +234,9 @@
             if (global.DKSTSupertonic3?.cancelSupertonic3Speech) {
                 global.DKSTSupertonic3.cancelSupertonic3Speech();
             }
+            if (global.DKSTPhononTTS?.cancel) {
+                global.DKSTPhononTTS.cancel();
+            }
 
             if (supportsOSTTS()) {
                 try {
@@ -327,6 +332,13 @@
             if (engine === 'libra-tts') {
                 return `Libra-TTS · ${config.libraVoice || 'nina'}`;
             }
+            if (engine === 'phonon-40m') {
+                return `Phonon 40M · ${config.phononVoice || 'default'}`;
+            }
+            if (engine === 'phonon-40m-ondevice') {
+                const dev = global.DKSTPhononTTS?.getActiveDevice?.() || config.phononDevice || 'auto';
+                return `Phonon 40M (${dev.toUpperCase()}) · ${config.phononVoice || 'default'}`;
+            }
             if (engine === 'supertonic-mlx') {
                 return `Supertonic MLX · ${config.ttsVoice || 'F1'}`;
             }
@@ -383,8 +395,58 @@
                 return;
             }
 
-            // Server-side Supertonic 3
+            if (engine === 'phonon-40m-ondevice') {
+                await speakWithOnDevicePhonon(cleanText, btn, sessionId);
+                return;
+            }
+
+            // Server-side TTS (Supertonic 3 / MLX / Libra-TTS / Phonon 40M)
             await speakWithServerSupertonic(cleanText, btn, sessionId);
+        }
+
+        async function speakWithOnDevicePhonon(cleanText, btn, sessionId, options = {}) {
+            const isStreamingChunk = !!options.isStreaming;
+            const targetBtn = btn || (getPlaybackState?.() || {}).currentAudioBtn;
+            try {
+                const chunks = global.DKSTSupertonic3?.chunkSpeechText
+                    ? global.DKSTSupertonic3.chunkSpeechText(cleanText, config.ttsLang || 'ko')
+                    : [cleanText];
+
+                if (targetBtn) {
+                    targetBtn.classList.remove('loading');
+                    targetBtn.classList.add('playing');
+                    const icon = targetBtn.querySelector('.material-icons-round');
+                    if (icon) icon.textContent = 'stop';
+                }
+                setPlaybackState?.({
+                    playbackStatus: 'playing',
+                    activeVoiceLabel: getActiveVoiceLabel()
+                });
+
+                const result = await global.DKSTPhononTTS.speak(chunks, {
+                    voice: config.phononVoice || 'default',
+                    device: config.phononDevice || 'auto',
+                    speed: getConfiguredTTSSynthesisSpeed(),
+                    language: config.ttsLang || 'ko',
+                    isStreaming: isStreamingChunk,
+                    onPreparationProgress: showPreparationToast
+                });
+
+                if (isStreamingChunk) {
+                    return result;
+                }
+                if (sessionId === activeTTSSessionId) {
+                    endTTS(targetBtn, sessionId);
+                }
+            } catch (err) {
+                if (sessionId === activeTTSSessionId) {
+                    console.error('[On-device Phonon TTS] synthesis error:', err);
+                    global.showToast?.(err?.message || 'Phonon On-Device TTS failed', true);
+                    if (!isStreamingChunk) {
+                        endTTS(targetBtn, sessionId);
+                    }
+                }
+            }
         }
 
         async function speakWithOnDeviceSupertonic(cleanText, btn, sessionId, options = {}) {
@@ -479,6 +541,7 @@
                             libraVoice: config.libraVoice || 'nina',
                             libraStyle: config.libraStyle || '',
                             libraPace: config.libraPace || 'normal',
+                            phononVoice: config.phononVoice || 'default',
                             speed: getConfiguredTTSSynthesisSpeed(),
                             format: config.ttsFormat || config.ttsAudioFormat || 'mp3',
                             steps: parseInt(config.ttsSteps) || 5,
@@ -765,6 +828,11 @@
                     await speakWithOSTTS(chunk, null, sessionId, { isStreaming: true });
                 } else if (engine === 'supertonic-ondevice') {
                     await speakWithOnDeviceSupertonic(chunk, null, sessionId, { isStreaming: true });
+                } else if (engine === 'phonon-40m-ondevice') {
+                    const scheduled = await speakWithOnDevicePhonon(chunk, null, sessionId, { isStreaming: true });
+                    if (scheduled?.playbackPromise) {
+                        lastScheduledPlayback = scheduled.playbackPromise;
+                    }
                 } else {
                     const scheduled = await speakWithServerSupertonic(chunk, null, sessionId, { isStreaming: true });
                     if (scheduled?.playbackPromise) {
@@ -892,24 +960,43 @@
             }
         }
 
+        function populatePhononVoiceOptions() {
+            const select = global.document?.getElementById?.('cfg-phonon-voice');
+            if (!select) return;
+            const normLang = global.DKSTPhononTTS?.normalizePhononLang?.(config.ttsLang || 'ko') || 'ko';
+            const presets = global.DKSTPhononTTS?.PHONON_VOICES_BY_LANG?.[normLang] || [{ id: 'default', label: 'Default' }];
+            const current = config.phononVoice || 'default';
+            select.innerHTML = presets.map((v) => `<option value="${v.id}">${v.label}</option>`).join('');
+            const hasCurrent = presets.some((v) => v.id === current);
+            select.value = hasCurrent ? current : 'default';
+            config.phononVoice = select.value;
+        }
+
         function updateTTSSettingsVisibility() {
             const engine = getCurrentTTSEngine();
             const isOS = engine === 'os';
             const isLibra = engine === 'libra-tts';
             const isSupertonicMLX = engine === 'supertonic-mlx';
-            const isServerTTS = engine === 'supertonic' || isSupertonicMLX || isLibra;
-            const isServerThreaded = engine === 'supertonic' || isLibra;
+            const isPhononServer = engine === 'phonon-40m';
+            const isPhononOnDevice = engine === 'phonon-40m-ondevice';
+            const isPhonon = isPhononServer || isPhononOnDevice;
+            const isServerTTS = engine === 'supertonic' || isSupertonicMLX || isLibra || isPhononServer;
+            const isServerThreaded = engine === 'supertonic' || isLibra || isPhononServer;
             const isSupertonicVoice = engine === 'supertonic' || engine === 'supertonic-ondevice' || isSupertonicMLX;
-            const isSupertonicTuning = isSupertonicVoice;
+            const isSupertonicSpeed = isSupertonicVoice || isPhonon;
+            const isSupertonicSteps = isSupertonicVoice;
 
             const supertonicVoiceIds = [
                 'container-tts-supertonic-voice',
                 'row-tts-voice'
             ];
 
-            const supertonicTuningIds = [
+            const supertonicSpeedIds = [
                 'container-tts-supertonic-speed',
-                'row-tts-speed',
+                'row-tts-speed'
+            ];
+
+            const supertonicStepIds = [
                 'container-tts-supertonic-steps',
                 'row-tts-steps'
             ];
@@ -918,6 +1005,14 @@
                 'container-tts-libra-voice',
                 'container-tts-libra-style',
                 'container-tts-libra-pace'
+            ];
+
+            const phononVoiceIds = [
+                'container-tts-phonon-voice'
+            ];
+
+            const phononDeviceIds = [
+                'container-tts-phonon-device'
             ];
 
             const serverThreadIds = [
@@ -944,15 +1039,34 @@
                 if (el) el.style.display = isSupertonicVoice ? 'block' : 'none';
             });
 
-            supertonicTuningIds.forEach((id) => {
+            supertonicSpeedIds.forEach((id) => {
                 const el = global.document.getElementById(id);
-                if (el) el.style.display = isSupertonicTuning ? 'block' : 'none';
+                if (el) el.style.display = isSupertonicSpeed ? 'block' : 'none';
+            });
+
+            supertonicStepIds.forEach((id) => {
+                const el = global.document.getElementById(id);
+                if (el) el.style.display = isSupertonicSteps ? 'block' : 'none';
             });
 
             libraIds.forEach((id) => {
                 const el = global.document.getElementById(id);
                 if (el) el.style.display = isLibra ? 'block' : 'none';
             });
+
+            phononVoiceIds.forEach((id) => {
+                const el = global.document.getElementById(id);
+                if (el) el.style.display = isPhonon ? 'block' : 'none';
+            });
+
+            phononDeviceIds.forEach((id) => {
+                const el = global.document.getElementById(id);
+                if (el) el.style.display = isPhononOnDevice ? 'block' : 'none';
+            });
+
+            if (isPhonon) {
+                populatePhononVoiceOptions();
+            }
 
             serverThreadIds.forEach((id) => {
                 const el = global.document.getElementById(id);

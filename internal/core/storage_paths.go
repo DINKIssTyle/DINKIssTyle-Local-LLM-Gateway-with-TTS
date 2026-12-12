@@ -18,6 +18,8 @@ const (
 	supertonic3DirName        = "supertonic3"
 	supertonic3MLXDirName     = "supertonic3-mlx"
 	libraTTSDirName           = "libra-tts"
+	phononTTSDirPrefix        = "phonon-40m-"
+	phononVoicesDirName       = "phonon-voices"
 	embeddingsDirName         = "embeddings"
 	runtimeDirName            = "runtime"
 	onnxRuntimeDirName        = "onnxruntime"
@@ -79,6 +81,15 @@ func getWritableSupertonicMLXAssetsDir() string {
 
 func getWritableLibraTTSAssetsDir() string {
 	return joinAppDataPath(assetsDirName, ttsDirName, libraTTSDirName)
+}
+
+func getWritablePhononTTSAssetsDir(lang string) string {
+	lang = normalizePhononLang(lang)
+	return joinAppDataPath(assetsDirName, ttsDirName, phononTTSDirPrefix+lang)
+}
+
+func getWritablePhononVoicesDir() string {
+	return joinAppDataPath(assetsDirName, ttsDirName, phononVoicesDirName)
 }
 
 func getWritableSTTAssetsDir(modelID string) string {

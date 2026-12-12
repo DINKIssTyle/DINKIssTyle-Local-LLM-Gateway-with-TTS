@@ -34,6 +34,12 @@ func (a *App) UninstallManagedModel(key string) error {
 			_ = os.RemoveAll(supertonicMLXRuntimeDir())
 		}
 
+	case phononModelKeyKo, phononModelKeyEn, phononModelKeyJa:
+		meta := phononModelCatalog[key]
+		closePhononTTSRuntime()
+		installDir = getWritablePhononTTSAssetsDir(meta.Lang)
+		afterRemove = cleanupOrphanedPhononRuntime
+
 	case libraTTSModelKey:
 		closeLibraTTSRuntime()
 		installDir = getWritableLibraTTSAssetsDir()

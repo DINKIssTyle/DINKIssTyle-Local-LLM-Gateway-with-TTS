@@ -467,6 +467,8 @@
                             <option value="supertonic-mlx" data-i18n="setting.ttsEngine.option.supertonicMLX">Supertonic 3 MLX (Server)</option>
                             <option value="supertonic-ondevice" data-i18n="setting.ttsEngine.option.supertonicOnDevice">Supertonic 3 (On Device)</option>
                             <option value="libra-tts" data-i18n="setting.ttsEngine.option.libra">Libra-TTS (Server)</option>
+                            <option value="phonon-40m" data-i18n="setting.ttsEngine.option.phonon">Phonon 40M (Server · CPU)</option>
+                            <option value="phonon-40m-ondevice" data-i18n="setting.ttsEngine.option.phononOnDevice">Phonon 40M (On Device · GPU/CPU)</option>
                             <option value="os" data-i18n="setting.ttsEngine.option.os">OS TTS</option>
                         </select>
                     </div>
@@ -530,6 +532,24 @@
                             <option value="normal" data-i18n="setting.libraPace.option.normal">보통 (Normal)</option>
                             <option value="slow" data-i18n="setting.libraPace.option.slow">느리게 (Slow)</option>
                             <option value="fast" data-i18n="setting.libraPace.option.fast">빠르게 (Fast)</option>
+                        </select>
+                    </div>
+
+                    <div class="setting-item" id="container-tts-phonon-voice" style="display:none;">
+                        <label data-i18n="setting.phononVoice.label">Phonon 40M Voice</label>
+                        <p class="setting-desc" data-i18n="setting.phononVoice.desc">Phonon 40M 화자를 선택합니다.</p>
+                        <select id="cfg-phonon-voice">
+                            <option value="default">Default</option>
+                        </select>
+                    </div>
+
+                    <div class="setting-item" id="container-tts-phonon-device" style="display:none;">
+                        <label data-i18n="setting.phononDevice.label">Phonon 40M Device</label>
+                        <p class="setting-desc" data-i18n="setting.phononDevice.desc">온디바이스 Phonon 실행 장치를 선택합니다 (WebGPU GPU 또는 WASM CPU).</p>
+                        <select id="cfg-phonon-device">
+                            <option value="auto" data-i18n="setting.phononDevice.option.auto">자동 (WebGPU 우선)</option>
+                            <option value="webgpu" data-i18n="setting.phononDevice.option.webgpu">GPU (WebGPU)</option>
+                            <option value="cpu" data-i18n="setting.phononDevice.option.cpu">CPU (WASM)</option>
                         </select>
                     </div>
 
@@ -1170,7 +1190,8 @@
     <script src="app-saved-library.js?v=2"></script>
     <script src="app-models.js?v=2"></script>
     <script src="supertonic3.js?v=3"></script>
-    <script src="app-tts.js?v=17"></script>
+    <script src="phonon-tts.js?v=1"></script>
+    <script src="app-tts.js?v=18"></script>
     <script src="app-session.js?v=3"></script>
     <script src="app-cards.js?v=1"></script>
     <script src="app-stream-protocol.js?v=1"></script>

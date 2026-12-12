@@ -3053,9 +3053,11 @@ type ServerTTSConfig struct {
 	VoiceStyle  string  `json:"voiceStyle"`
 	Speed       float32 `json:"speed"`
 	Threads     int     `json:"threads"`
-	LibraVoice  string  `json:"libraVoice,omitempty"`
-	LibraStyle  string  `json:"libraStyle,omitempty"`
-	LibraPace   string  `json:"libraPace,omitempty"`
+	LibraVoice   string  `json:"libraVoice,omitempty"`
+	LibraStyle   string  `json:"libraStyle,omitempty"`
+	LibraPace    string  `json:"libraPace,omitempty"`
+	PhononVoice  string  `json:"phononVoice,omitempty"`
+	PhononDevice string  `json:"phononDevice,omitempty"`
 	OSVoiceURI  string  `json:"osVoiceURI,omitempty"`
 	OSVoiceName string  `json:"osVoiceName,omitempty"`
 	OSVoiceLang string  `json:"osVoiceLang,omitempty"`
@@ -3097,6 +3099,9 @@ func createServerMux(app *App, authMgr *AuthManager) *http.ServeMux {
 	mux.HandleFunc("/api/tts/on-device/status", AuthMiddleware(authMgr, handleOnDeviceTTSStatus(app)))
 	mux.HandleFunc("/api/tts/on-device/assets/", AuthMiddleware(authMgr, handleOnDeviceTTSAsset()))
 	mux.HandleFunc("/__tts-model/supertonic-3/", handleOnDeviceTTSAsset())
+	mux.HandleFunc("/api/tts/phonon/status", AuthMiddleware(authMgr, handlePhononTTSStatus()))
+	mux.HandleFunc("/api/tts/phonon/assets/", AuthMiddleware(authMgr, handlePhononTTSAsset()))
+	mux.HandleFunc("/__tts-model/phonon/", handlePhononTTSAsset())
 	mux.HandleFunc("/api/apple/status", AuthMiddleware(authMgr, handleAppleStatus()))
 	mux.HandleFunc("/api/stt/apple/prepare", AuthMiddleware(authMgr, handleAppleOperation("sttPrepare")))
 	mux.HandleFunc("/api/stt/apple/stop", AuthMiddleware(authMgr, handleAppleOperation("sttStop")))
@@ -8985,9 +8990,10 @@ func handleTTS(w http.ResponseWriter, r *http.Request) {
 		Lang       string  `json:"lang"`
 		ChunkSize  int     `json:"chunkSize"`
 		VoiceStyle string  `json:"voiceStyle"`
-		LibraVoice string  `json:"libraVoice"`
-		LibraStyle string  `json:"libraStyle"`
-		LibraPace  string  `json:"libraPace"`
+		LibraVoice  string  `json:"libraVoice"`
+		LibraStyle  string  `json:"libraStyle"`
+		LibraPace   string  `json:"libraPace"`
+		PhononVoice string  `json:"phononVoice"`
 		Speed      float32 `json:"speed"`
 		Format     string  `json:"format"` // "wav" or "mp3"
 		Steps      int     `json:"steps"`
@@ -9015,6 +9021,85 @@ func handleTTS(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Format == "" {
 		req.Format = "wav" // Default to WAV for backward compatibility
+	}
+
+	if engine == "phonon-40m" {
+		normLang := normalizePhononLang(req.Lang)
+		if !hasRequiredPhononModelFiles(normLang) || !isPhononRuntimeInstalled() {
+			st := getPhononModelStatusFor(phononModelKeyForLang(normLang))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			json.NewEncoder(w).Encode(map[string]string{
+				"status":  "not_available",
+				"message": st.Message,
+			})
+			return
+		}
+
+		queueStarted := time.Now()
+		runCtx, releaseSlot, err := ttsScheduler.acquire(r.Context(), ttsScheduleMetaFromRequest(r))
+		if err != nil {
+			if errors.Is(err, errTTSSuperseded) {
+				http.Error(w, err.Error(), http.StatusConflict)
+			} else if r.Context().Err() == nil {
+				http.Error(w, "TTS request cancelled", http.StatusRequestTimeout)
+			}
+			return
+		}
+		defer releaseSlot()
+		queueWait := time.Since(queueStarted)
+
+		voice := strings.TrimSpace(req.PhononVoice)
+		if voice == "" {
+			voice = ttsConfig.PhononVoice
+		}
+		speed := ttsConfig.Speed
+		if req.Speed > 0 {
+			speed = req.Speed
+		}
+		speed = normalizeTTSSpeed(speed)
+
+		inferenceStarted := time.Now()
+		wavData, sampleRate, synthesisErr := runPhononTTSInference(runCtx, req.Text, normLang, voice, speed, ttsConfig.Threads)
+		inferenceElapsed := time.Since(inferenceStarted)
+		releaseSlot()
+
+		if synthesisErr != nil {
+			if errors.Is(synthesisErr, context.Canceled) || errors.Is(context.Cause(runCtx), errTTSSuperseded) {
+				if r.Context().Err() == nil {
+					http.Error(w, errTTSSuperseded.Error(), http.StatusConflict)
+				}
+				return
+			}
+			log.Printf("Phonon 40M failed: %v", synthesisErr)
+			http.Error(w, "TTS generation failed", http.StatusInternalServerError)
+			return
+		}
+
+		encodeStarted := time.Now()
+		audioBytes, contentType, err := GenerateAudio(wavData, sampleRate, req.Format)
+		encodeElapsed := time.Since(encodeStarted)
+		if err != nil {
+			log.Printf("Audio generation failed: %v", err)
+			http.Error(w, "Audio generation failed", http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(audioBytes)))
+		w.Header().Set("Server-Timing", fmt.Sprintf(
+			"tts_queue;dur=%.2f, tts_infer;dur=%.2f, tts_encode;dur=%.2f, tts_total;dur=%.2f",
+			float64(queueWait.Microseconds())/1000,
+			float64(inferenceElapsed.Microseconds())/1000,
+			float64(encodeElapsed.Microseconds())/1000,
+			float64(time.Since(requestStarted).Microseconds())/1000,
+		))
+		if _, err := w.Write(audioBytes); err != nil {
+			log.Printf("[TTS] Phonon 40M transfer failed: %v", err)
+		} else if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		return
 	}
 
 	if engine == "supertonic-mlx" {

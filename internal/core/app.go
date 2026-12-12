@@ -67,6 +67,7 @@ type App struct {
 	alwaysShowWelcome   bool
 	serverUILanguageMux sync.RWMutex
 	serverUILanguage    string
+	huggingFaceToken    string
 
 	computerUseDisabled   bool
 	computerTaskPlanning  bool
@@ -103,6 +104,7 @@ type AppConfig struct {
 	WelcomeDismissed  bool                 `json:"welcomeDismissed"`
 	AlwaysShowWelcome bool                 `json:"alwaysShowWelcome"`
 	ServerUILanguage  string               `json:"serverUILanguage"`
+	HuggingFaceToken  string               `json:"huggingFaceToken,omitempty"`
 }
 
 type WelcomeState struct {
@@ -424,6 +426,7 @@ func (a *App) loadConfig() {
 	if cfg.CertDomain != "" {
 		a.certDomain = cfg.CertDomain
 	}
+	a.huggingFaceToken = strings.TrimSpace(cfg.HuggingFaceToken)
 
 	fmt.Printf("[loadConfig] Loaded Config from %s\n", cfgPath)
 	fmt.Printf("   -> Port: %s, Connections: %d\n", a.port, len(a.llmConnections))
@@ -444,6 +447,8 @@ func (a *App) loadConfig() {
 	ttsConfig.LibraVoice = normalizeLibraVoice(cfg.TTS.LibraVoice)
 	ttsConfig.LibraStyle = normalizeLibraStyle(cfg.TTS.LibraStyle)
 	ttsConfig.LibraPace = normalizeLibraPace(cfg.TTS.LibraPace)
+	ttsConfig.PhononVoice = normalizePhononVoice(cfg.TTS.PhononVoice)
+	ttsConfig.PhononDevice = normalizePhononDevice(cfg.TTS.PhononDevice)
 	ttsConfig.OSVoiceURI = cfg.TTS.OSVoiceURI
 	ttsConfig.OSVoiceName = cfg.TTS.OSVoiceName
 	ttsConfig.OSVoiceLang = cfg.TTS.OSVoiceLang
@@ -518,6 +523,7 @@ func (a *App) saveConfig() {
 	cfg.WelcomeDismissed = a.welcomeDismissed
 	cfg.AlwaysShowWelcome = a.alwaysShowWelcome
 	cfg.ServerUILanguage = a.GetServerUILanguage()
+	cfg.HuggingFaceToken = strings.TrimSpace(a.huggingFaceToken)
 	idleMinutes := a.GetModelIdleMinutes()
 	cfg.ModelIdleMinutes = &idleMinutes
 	cfg.TTS = ttsConfig
@@ -612,6 +618,7 @@ func (a *App) Shutdown(ctx context.Context) {
 	unloadIdleTTS()
 	closeSupertonicMLXRuntime()
 	closeLibraTTSRuntime()
+	closePhononTTSRuntime()
 	appleNative.Close()
 	chromeTranslation.Close()
 	installEmbeddingProvider(nil)
@@ -738,6 +745,7 @@ func (a *App) SetEnableTTS(enabled bool) {
 		destroyTTSRuntime()
 		closeSupertonicMLXRuntime()
 		closeLibraTTSRuntime()
+		closePhononTTSRuntime()
 		applyEmbeddingRuntimeConfig()
 	}
 	a.saveConfig()
@@ -1592,6 +1600,8 @@ func (a *App) SetServerTTSConfig(cfg ServerTTSConfig) {
 	cfg.LibraVoice = normalizeLibraVoice(cfg.LibraVoice)
 	cfg.LibraStyle = normalizeLibraStyle(cfg.LibraStyle)
 	cfg.LibraPace = normalizeLibraPace(cfg.LibraPace)
+	cfg.PhononVoice = normalizePhononVoice(cfg.PhononVoice)
+	cfg.PhononDevice = normalizePhononDevice(cfg.PhononDevice)
 
 	previous := ttsConfig
 	ttsConfig = cfg
@@ -1603,7 +1613,10 @@ func (a *App) SetServerTTSConfig(cfg ServerTTSConfig) {
 	if previous.Engine == "supertonic-mlx" && cfg.Engine != "supertonic-mlx" {
 		go closeSupertonicMLXRuntime()
 	}
-	if previous.Engine == "supertonic" && (cfg.Engine == "libra-tts" || cfg.Engine == "supertonic-mlx") {
+	if previous.Engine == "phonon-40m" && cfg.Engine != "phonon-40m" {
+		go closePhononTTSRuntime()
+	}
+	if previous.Engine == "supertonic" && (cfg.Engine == "libra-tts" || cfg.Engine == "supertonic-mlx" || cfg.Engine == "phonon-40m" || cfg.Engine == "phonon-40m-ondevice") {
 		go unloadIdleTTS()
 	}
 
@@ -1650,7 +1663,8 @@ func (a *App) CheckAssets() bool {
 func hasAnyLocalTTSAssets() bool {
 	return hasRequiredTTSAssets(getTTSAssetsDir()) ||
 		getSupertonicMLXModelStatus().Installed ||
-		getLibraTTSModelStatus().Installed
+		getLibraTTSModelStatus().Installed ||
+		isAnyPhononModelInstalled()
 }
 
 func hasRequiredTTSAssets(assetsDir string) bool {

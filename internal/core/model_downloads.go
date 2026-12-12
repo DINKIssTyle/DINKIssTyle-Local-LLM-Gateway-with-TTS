@@ -245,6 +245,23 @@ func (a *App) getManagedModelDownloadPlan(key string) (ManagedModelStatus, []Dow
 			}
 			return nil
 		}, nil
+	case phononModelKeyKo, phononModelKeyEn, phononModelKeyJa:
+		meta := phononModelCatalog[key]
+		hfToken, _ := resolveHuggingFaceToken(a)
+		if hfToken == "" {
+			return ManagedModelStatus{}, nil, nil, fmt.Errorf("%s is a gated Hugging Face model (CC BY-NC 4.0). Accept terms at %s and set your Hugging Face token in Model Manager first", meta.DisplayName, meta.RepoURL)
+		}
+		status := getPhononModelStatusFor(key)
+		specs := buildPhononDownloadSpecs(meta, hfToken)
+		return status, specs, func() error {
+			if err := installPhononTTSDependencies(); err != nil {
+				return err
+			}
+			if a.ctx != nil {
+				wruntime.EventsEmit(a.ctx, "assets-ready")
+			}
+			return nil
+		}, nil
 	case libraTTSModelKey:
 		status := getLibraTTSModelStatus()
 		assetsDir := getWritableLibraTTSAssetsDir()

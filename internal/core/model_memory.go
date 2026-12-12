@@ -110,10 +110,11 @@ var kwsModelMemory = newIdleModel("Sherpa-ONNX KWS", closeKWSRuntime)
 var ttsModelMemory = newIdleModel("Supertonic TTS", unloadIdleTTS)
 var supertonicMLXModelMemory = newIdleModel("Supertonic 3 MLX", closeSupertonicMLXRuntime)
 var libraTTSModelMemory = newIdleModel("Libra-TTS", closeLibraTTSRuntime)
+var phononTTSModelMemory = newIdleModel("Phonon 40M", closePhononTTSRuntime)
 var embeddingModelMemory = newIdleModel("Embedding / MediaPipe", unloadIdleEmbedding)
 var appleModelMemory = newIdleModel("Apple speech / translation", func() { appleNative.Close() })
 var chromeModelMemory = newIdleModel("Chrome speech / translation", func() { chromeTranslation.Close() })
-var localModelMemories = []*idleModel{whisperModelMemory, qwenModelMemory, cohereModelMemory, kwsModelMemory, ttsModelMemory, supertonicMLXModelMemory, libraTTSModelMemory, embeddingModelMemory, appleModelMemory, chromeModelMemory}
+var localModelMemories = []*idleModel{whisperModelMemory, qwenModelMemory, cohereModelMemory, kwsModelMemory, ttsModelMemory, supertonicMLXModelMemory, libraTTSModelMemory, phononTTSModelMemory, embeddingModelMemory, appleModelMemory, chromeModelMemory}
 
 func setModelIdleMinutes(minutes int) error {
 	if minutes < 0 || minutes > 120 {
@@ -213,6 +214,23 @@ func getManagedModelRuntimeState(item ManagedModelStatus) string {
 			return "unloaded"
 		}
 		if libraTTSModelMemory.inUse() {
+			return "in-use"
+		}
+		return "unloaded"
+
+	case phononModelKeyKo, phononModelKeyEn, phononModelKeyJa:
+		if phononTTSLock.TryLock() {
+			loaded := activePhononTTSWorker != nil
+			phononTTSLock.Unlock()
+			if loaded {
+				if phononTTSModelMemory.inUse() {
+					return "in-use"
+				}
+				return "loaded"
+			}
+			return "unloaded"
+		}
+		if phononTTSModelMemory.inUse() {
 			return "in-use"
 		}
 		return "unloaded"

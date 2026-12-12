@@ -96,6 +96,22 @@ export namespace core {
 	        this.serverModel = source["serverModel"];
 	    }
 	}
+	export class HuggingFaceTokenStatus {
+	    configured: boolean;
+	    source: string;
+	    masked?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new HuggingFaceTokenStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.configured = source["configured"];
+	        this.source = source["source"];
+	        this.masked = source["masked"];
+	    }
+	}
 	export class LLMConnection {
 	    id: string;
 	    name: string;
@@ -280,6 +296,8 @@ export namespace core {
 	    libraVoice?: string;
 	    libraStyle?: string;
 	    libraPace?: string;
+	    phononVoice?: string;
+	    phononDevice?: string;
 	    osVoiceURI?: string;
 	    osVoiceName?: string;
 	    osVoiceLang?: string;
@@ -299,6 +317,8 @@ export namespace core {
 	        this.libraVoice = source["libraVoice"];
 	        this.libraStyle = source["libraStyle"];
 	        this.libraPace = source["libraPace"];
+	        this.phononVoice = source["phononVoice"];
+	        this.phononDevice = source["phononDevice"];
 	        this.osVoiceURI = source["osVoiceURI"];
 	        this.osVoiceName = source["osVoiceName"];
 	        this.osVoiceLang = source["osVoiceLang"];

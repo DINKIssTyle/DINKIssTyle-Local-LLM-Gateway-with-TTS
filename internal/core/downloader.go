@@ -19,9 +19,10 @@ type Downloader struct {
 }
 
 type DownloadFileSpec struct {
-	URL      string
-	DestPath string
-	Label    string
+	URL         string
+	DestPath    string
+	Label       string
+	BearerToken string
 }
 
 type DownloadProgress struct {
@@ -65,8 +66,19 @@ func (d *Downloader) DownloadFile(url, destPath string) error {
 	return err
 }
 
-func (d *Downloader) probeContentLength(url string) int64 {
-	req, err := http.NewRequest(http.MethodHead, url, nil)
+func (d *Downloader) newRequest(method, url, bearerToken string) (*http.Request, error) {
+	req, err := http.NewRequest(method, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
+	return req, nil
+}
+
+func (d *Downloader) probeContentLength(url, bearerToken string) int64 {
+	req, err := d.newRequest(http.MethodHead, url, bearerToken)
 	if err != nil {
 		return 0
 	}
@@ -104,7 +116,7 @@ func (d *Downloader) DownloadFiles(specs []DownloadFileSpec, onProgress func(Dow
 
 	var totalBytes int64
 	for _, spec := range specs {
-		totalBytes += d.probeContentLength(spec.URL)
+		totalBytes += d.probeContentLength(spec.URL, spec.BearerToken)
 	}
 
 	var downloadedBytes int64
@@ -113,12 +125,19 @@ func (d *Downloader) DownloadFiles(specs []DownloadFileSpec, onProgress func(Dow
 			return err
 		}
 
-		resp, err := http.Get(spec.URL)
+		req, err := d.newRequest(http.MethodGet, spec.URL, spec.BearerToken)
+		if err != nil {
+			return err
+		}
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			return err
 		}
 		if resp.StatusCode != http.StatusOK {
 			resp.Body.Close()
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+				return fmt.Errorf("download rejected (%d) for %s: accept the gated model license on Hugging Face and set your Hugging Face token in Model Manager", resp.StatusCode, spec.Label)
+			}
 			return fmt.Errorf("failed to download file: %s, status code: %d", spec.URL, resp.StatusCode)
 		}
 

@@ -66,6 +66,8 @@ export function GetDebugTraceEntries():Promise<Array<core.DebugTraceEntry>>;
 
 export function GetEmbeddingModelConfig():Promise<core.EmbeddingModelConfig>;
 
+export function GetHuggingFaceTokenStatus():Promise<core.HuggingFaceTokenStatus>;
+
 export function GetLLMApiToken():Promise<string>;
 
 export function GetLLMConnections():Promise<Array<core.LLMConnection>>;
@@ -171,6 +173,8 @@ export function SetEmbeddingModelConfig(arg1:core.EmbeddingModelConfig):Promise<
 export function SetEnableTTS(arg1:boolean):Promise<void>;
 
 export function SetEnableTools(arg1:boolean):Promise<void>;
+
+export function SetHuggingFaceToken(arg1:string):Promise<core.HuggingFaceTokenStatus>;
 
 export function SetLLMApiToken(arg1:string):Promise<void>;
 

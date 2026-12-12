@@ -31,11 +31,13 @@ let config = {
     chunkSize: 300,        // Default: 300 (paragraph-first smart chunking)
     ttsChunkingVersion: 2,
     systemPrompt: 'You are a helpful AI assistant.',
-    ttsEngine: 'supertonic', // 'supertonic', 'supertonic-mlx', 'supertonic-ondevice', 'libra-tts', or 'os'
+    ttsEngine: 'supertonic', // 'supertonic', 'supertonic-mlx', 'supertonic-ondevice', 'libra-tts', 'phonon-40m', 'phonon-40m-ondevice', or 'os'
     ttsVoice: 'F1',        // Default: F1
     libraVoice: 'nina',    // Default Libra-TTS voice
     libraStyle: '',        // Default Libra-TTS speaking style
     libraPace: 'normal',   // Default Libra-TTS pace ('normal', 'slow', 'fast')
+    phononVoice: 'default',// Default Phonon 40M voice
+    phononDevice: 'auto',  // Default Phonon 40M On-Device ('auto', 'webgpu', 'cpu')
     ttsSpeed: 0.9,         // Default: 0.9 (native Supertonic synthesis speed)
     ttsSpeedVersion: 2,
     autoTTS: false,        // Default: False (Auto-play)
@@ -3557,7 +3559,7 @@ function loadConfig() {
 
     config.webTheme = normalizeWebTheme(config.webTheme);
     applyWebTheme({ forceMermaid: true });
-    config.ttsEngine = ['supertonic', 'supertonic-mlx', 'supertonic-ondevice', 'libra-tts', 'os'].includes(config.ttsEngine)
+    config.ttsEngine = ['supertonic', 'supertonic-mlx', 'supertonic-ondevice', 'libra-tts', 'phonon-40m', 'phonon-40m-ondevice', 'os'].includes(config.ttsEngine)
         ? config.ttsEngine
         : 'supertonic';
     config.temperature = normalizeTemperatureValue(config.temperature, null);
@@ -3637,6 +3639,8 @@ function loadConfig() {
     if (libraStyleEl) libraStyleEl.value = config.libraStyle || '';
     const libraPaceEl = document.getElementById('cfg-libra-pace');
     if (libraPaceEl) libraPaceEl.value = config.libraPace || 'normal';
+    const phononDeviceEl = document.getElementById('cfg-phonon-device');
+    if (phononDeviceEl) phononDeviceEl.value = config.phononDevice || 'auto';
     document.getElementById('cfg-tts-lang').value = config.ttsLang;
     document.getElementById('cfg-enable-embeddings').checked = config.enableEmbeddings || false;
     const chunkSizeEl = document.getElementById('cfg-chunk-size');
@@ -3793,7 +3797,7 @@ function setupSettingsListeners() {
     }
 
     // Selects & Inputs: save on change
-    const autoSaveIds = ['cfg-api', 'cfg-tts-lang', 'cfg-tts-voice', 'cfg-libra-voice', 'cfg-libra-style', 'cfg-libra-pace', 'cfg-os-tts-voice', 'cfg-tts-format', 'cfg-chunk-size', 'cfg-system-prompt', 'cfg-llm-mode', 'cfg-context-strategy', 'cfg-show-reasoning-control', 'cfg-force-show-reasoning-control', 'cfg-stateful-turn-limit', 'cfg-stateful-char-budget', 'cfg-stateful-token-budget', 'cfg-secondary-model', 'cfg-tts-engine', 'cfg-web-theme', 'cfg-streaming-scroll-mode', 'cfg-markdown-render-mode', 'cfg-auto-dismiss-mobile-keyboard', 'cfg-enable-haptics', 'cfg-mic-layout', 'cfg-stt-method', 'cfg-stt-transcript-mode', 'cfg-stt-continuous'];
+    const autoSaveIds = ['cfg-api', 'cfg-tts-lang', 'cfg-tts-voice', 'cfg-libra-voice', 'cfg-libra-style', 'cfg-libra-pace', 'cfg-phonon-voice', 'cfg-phonon-device', 'cfg-os-tts-voice', 'cfg-tts-format', 'cfg-chunk-size', 'cfg-system-prompt', 'cfg-llm-mode', 'cfg-context-strategy', 'cfg-show-reasoning-control', 'cfg-force-show-reasoning-control', 'cfg-stateful-turn-limit', 'cfg-stateful-char-budget', 'cfg-stateful-token-budget', 'cfg-secondary-model', 'cfg-tts-engine', 'cfg-web-theme', 'cfg-streaming-scroll-mode', 'cfg-markdown-render-mode', 'cfg-auto-dismiss-mobile-keyboard', 'cfg-enable-haptics', 'cfg-mic-layout', 'cfg-stt-method', 'cfg-stt-transcript-mode', 'cfg-stt-continuous'];
     autoSaveIds.forEach(id => {
         const el = document.getElementById(id);
         if (el) el.onchange = () => saveConfig(false);
@@ -3916,6 +3920,8 @@ function saveConfig(closeModal = true) {
     const previousLibraVoice = config.libraVoice;
     const previousLibraStyle = config.libraStyle;
     const previousLibraPace = config.libraPace;
+    const previousPhononVoice = config.phononVoice;
+    const previousPhononDevice = config.phononDevice;
     const cfgApiEl = document.getElementById('cfg-api');
     // Sanitize Endpoint: Trim whitespace and trailing slash
     let endpoint = cfgApiEl ? cfgApiEl.value.trim() : config.apiEndpoint;
@@ -3998,6 +4004,10 @@ function saveConfig(closeModal = true) {
     if (libraStyleSaveEl) config.libraStyle = libraStyleSaveEl.value || '';
     const libraPaceSaveEl = document.getElementById('cfg-libra-pace');
     if (libraPaceSaveEl) config.libraPace = libraPaceSaveEl.value || 'normal';
+    const phononVoiceSaveEl = document.getElementById('cfg-phonon-voice');
+    if (phononVoiceSaveEl) config.phononVoice = phononVoiceSaveEl.value || 'default';
+    const phononDeviceSaveEl = document.getElementById('cfg-phonon-device');
+    if (phononDeviceSaveEl) config.phononDevice = phononDeviceSaveEl.value || 'auto';
     config.ttsSpeed = Math.max(0.7, Math.min(2.0, parseFloat(document.getElementById('cfg-tts-speed').value) || 0.9));
     config.ttsSteps = Math.max(1, Math.min(20, parseInt(document.getElementById('cfg-tts-steps').value, 10) || 5));
     config.ttsThreads = Math.max(1, Math.min(4, parseInt(document.getElementById('cfg-tts-threads').value, 10) || 4));
@@ -4014,7 +4024,9 @@ function saveConfig(closeModal = true) {
         config.ttsEngine !== previousEngine ||
         config.libraVoice !== previousLibraVoice ||
         config.libraStyle !== previousLibraStyle ||
-        config.libraPace !== previousLibraPace
+        config.libraPace !== previousLibraPace ||
+        config.phononVoice !== previousPhononVoice ||
+        config.phononDevice !== previousPhononDevice
     ) {
         clearTTSAudioCache();
     }
@@ -4051,6 +4063,8 @@ function saveConfig(closeModal = true) {
             libraVoice: config.libraVoice || 'nina',
             libraStyle: config.libraStyle || '',
             libraPace: config.libraPace || 'normal',
+            phononVoice: config.phononVoice || 'default',
+            phononDevice: config.phononDevice || 'auto',
             osVoiceURI: config.osTtsVoiceURI,
             osVoiceName: config.osTtsVoiceName,
             osVoiceLang: config.osTtsVoiceLang,

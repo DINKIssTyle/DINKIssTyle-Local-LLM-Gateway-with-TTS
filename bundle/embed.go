@@ -33,6 +33,9 @@ var libraTTSWorker []byte
 //go:embed runtimes/supertonic_mlx_worker.py
 var supertonicMLXWorker []byte
 
+//go:embed runtimes/phonon_tts_worker.py
+var phononTTSWorker []byte
+
 func MaterializeQwenSTTWorker(path string) error {
 	if err := MaterializeWhisperWorker(filepath.Join(filepath.Dir(path), "whisper_worker.py")); err != nil {
 		return err
@@ -66,6 +69,13 @@ func MaterializeSupertonicMLXWorker(path string) error {
 		return err
 	}
 	return os.WriteFile(path, supertonicMLXWorker, 0644)
+}
+
+func MaterializePhononTTSWorker(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, phononTTSWorker, 0644)
 }
 
 //go:embed runtimes/Silero-VAD-LICENSE.txt

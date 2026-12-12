@@ -118,6 +118,10 @@ export function GetEmbeddingModelConfig() {
   return window['go']['core']['App']['GetEmbeddingModelConfig']();
 }
 
+export function GetHuggingFaceTokenStatus() {
+  return window['go']['core']['App']['GetHuggingFaceTokenStatus']();
+}
+
 export function GetLLMApiToken() {
   return window['go']['core']['App']['GetLLMApiToken']();
 }
@@ -328,6 +332,10 @@ export function SetEnableTTS(arg1) {
 
 export function SetEnableTools(arg1) {
   return window['go']['core']['App']['SetEnableTools'](arg1);
+}
+
+export function SetHuggingFaceToken(arg1) {
+  return window['go']['core']['App']['SetHuggingFaceToken'](arg1);
 }
 
 export function SetLLMApiToken(arg1) {
