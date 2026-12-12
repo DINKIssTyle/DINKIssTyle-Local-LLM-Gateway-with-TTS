@@ -1,8 +1,47 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import './app-activity-label.js';
 
 const api = globalThis.DKSTActivityLabel;
+
+test('collapsed activity header follows specific stages across generic reasoning events and resets for a new run', () => {
+    const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+    const start = source.indexOf('function applyActivityShellActivity(');
+    const end = source.indexOf('\nfunction startActivityShell(', start);
+    const context = {};
+    runInNewContext(source.slice(start, end), context);
+    const shell = { dataset: { activityPhase: 'preparing', activitySummary: '', finalized: 'false' } };
+    const update = (options) => context.applyActivityShellActivity(shell, options);
+    const label = () => api.formatLiveActivityLabel({
+        phase: shell.dataset.activityPhase, summary: shell.dataset.activitySummary, durationText: '2초'
+    });
+
+    update({ phase: 'thinking', summary: '' });
+    assert.equal(label(), '생각 중 2초');
+    for (const summary of ['Skill: 날씨 조회...', 'Search Web: 서울 날씨...', 'Read Web Page: example.com...', '검색창 클릭...', '답변 정리 중...']) {
+        update({ phase: 'working', summary });
+        for (const event of [
+            { phase: 'thinking', summary: '' }, // direct SSE reasoning delta
+            { phase: 'thinking' }, // replay/poll reasoning delta
+            { phase: 'reading', summary: '' }, // provider prefill progress
+            { elapsedMs: 2000 } // timer anchor update
+        ]) {
+            update(event);
+            assert.equal(label(), `${summary} · 2초`);
+        }
+    }
+    // A completed tool is replaced by response preparation, never left running.
+    assert.equal(label(), '답변 정리 중... · 2초');
+    shell.dataset.finalized = 'true';
+    update({ phase: 'thinking', summary: '' });
+    assert.equal(label(), '생각 중 2초');
+    shell.dataset.finalized = 'false';
+    update({ phase: 'working', summary: 'Search Web...' });
+    update({ phase: 'preparing', reset: true });
+    assert.equal(label(), '답변 준비 중 2초');
+});
 
 test('formatLiveActivityLabel shows specific current tool in a single line when summary is present', () => {
     assert.equal(

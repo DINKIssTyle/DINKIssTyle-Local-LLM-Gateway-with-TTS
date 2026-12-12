@@ -8423,21 +8423,36 @@ function toggleActivityShell(btn) {
     btn.setAttribute('aria-expanded', nextCollapsed ? 'false' : 'true');
 }
 
+// Generic provider progress must not replace the more specific current stage
+// (tool/skill/task or response preparation) shown in the collapsed header.
+// Explicit working updates advance the stage; a new run resets it.
+function applyActivityShellActivity(shell, options = {}) {
+    const reset = options.reset || shell.dataset.finalized === 'true';
+    const phase = options.phase || shell.dataset.activityPhase || 'thinking';
+    const hasSpecificActivity = shell.dataset.activityPhase === 'working'
+        && !!shell.dataset.activitySummary?.trim();
+    const isGenericProgress = (phase === 'thinking' || phase === 'reading')
+        && !String(options.summary || '').trim();
+    if (!reset && hasSpecificActivity && isGenericProgress) return;
+
+    shell.dataset.activityPhase = phase;
+    if (options.summary !== undefined) {
+        shell.dataset.activitySummary = String(options.summary || '');
+    } else if (reset) {
+        shell.dataset.activitySummary = '';
+    }
+}
+
 function startActivityShell(elementId, options = {}) {
     const shell = ensureActivityShell(elementId);
     if (!shell) return null;
 
-    const phase = options.phase || shell.dataset.activityPhase || 'thinking';
+    applyActivityShellActivity(shell, options);
+    const phase = shell.dataset.activityPhase;
     shell.hidden = false;
     shell.classList.add('is-live');
     shell.classList.remove('is-completed', 'is-failed');
     shell.dataset.finalized = 'false';
-    shell.dataset.activityPhase = phase;
-    if (options.summary !== undefined) {
-        shell.dataset.activitySummary = String(options.summary || '');
-    } else if (options.reset) {
-        shell.dataset.activitySummary = '';
-    }
 
     if (options.elapsedMs !== undefined && options.elapsedMs !== null && Number.isFinite(Number(options.elapsedMs))) {
         anchorElapsedMs(shell, Math.max(0, Number(options.elapsedMs)));
@@ -8467,12 +8482,7 @@ function updateActivityShell(elementId, options = {}) {
     const shell = ensureActivityShell(elementId);
     if (!shell) return null;
 
-    if (options.phase) {
-        shell.dataset.activityPhase = options.phase;
-    }
-    if (options.summary !== undefined) {
-        shell.dataset.activitySummary = String(options.summary || '');
-    }
+    applyActivityShellActivity(shell, options);
     if (options.elapsedMs !== undefined && options.elapsedMs !== null && Number.isFinite(Number(options.elapsedMs))) {
         anchorElapsedMs(shell, Math.max(0, Number(options.elapsedMs)));
     }

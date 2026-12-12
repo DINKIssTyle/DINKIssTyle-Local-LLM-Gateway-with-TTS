@@ -32,7 +32,8 @@
         const ttsClientId = `web-${Math.random().toString(36).slice(2, 10)}`;
         let activeServerAbortController = null;
         let fallbackAudioContext = null;
-        let lastSupertonicToastAt = 0;
+        let lastPreparationToastAt = 0;
+        let lastPreparationToastStage = '';
         let streamingCommittedIndex = 0;
         let streamingChunks = [];
         let isStreamingPlaying = false;
@@ -300,25 +301,26 @@
             onSyncWakeLock?.();
         }
 
-        function showPreparationToast(progress) {
+        function showPreparationToast(progress, modelName) {
             if (!progress) return;
+            const messages = {
+                downloading: ['tts.preparation.downloading', '{model} 모델 다운로드 중…'],
+                restoring: ['tts.preparation.restoring', '{model} 캐시 로드 중…'],
+                compiling: ['tts.preparation.compiling', '{model} 엔진 준비 중…'],
+                runtime: ['tts.preparation.runtime', '{model} 런타임 초기화 중…']
+            };
+            const message = messages[progress.phase];
+            if (!message) return;
             const now = Date.now();
-            if (now - lastSupertonicToastAt < 1000) return;
-            lastSupertonicToastAt = now;
+            const stage = `${modelName}:${progress.phase}`;
+            if (stage === lastPreparationToastStage && now - lastPreparationToastAt < 1000) return;
+            lastPreparationToastAt = now;
+            lastPreparationToastStage = stage;
 
-            let text = '';
-            if (progress.phase === 'downloading') {
-                const pct = progress.fraction != null ? ` (${Math.round(progress.fraction * 100)}%)` : '';
-                text = `Supertonic 3 모델 다운로드 중...${pct}`;
-            } else if (progress.phase === 'restoring') {
-                const pct = progress.fraction != null ? ` (${Math.round(progress.fraction * 100)}%)` : '';
-                text = `Supertonic 3 캐시 로드 중...${pct}`;
-            } else if (progress.phase === 'compiling') {
-                const pct = progress.fraction != null ? ` (${Math.round(progress.fraction * 100)}%)` : '';
-                text = `Supertonic 3 엔진 준비 중...${pct}`;
-            } else if (progress.phase === 'runtime') {
-                text = 'Supertonic 3 런타임 초기화 중...';
-            }
+            const translated = t?.(message[0]);
+            const template = translated && translated !== message[0] ? translated : message[1];
+            const pct = progress.fraction != null ? ` (${Math.round(Math.max(0, Math.min(1, progress.fraction)) * 100)}%)` : '';
+            const text = template.replace('{model}', modelName) + pct;
             if (text && global.showToast) {
                 global.showToast(text);
             }
@@ -429,7 +431,7 @@
                     speed: getConfiguredTTSSynthesisSpeed(),
                     language: config.ttsLang || 'ko',
                     isStreaming: isStreamingChunk,
-                    onPreparationProgress: showPreparationToast
+                    onPreparationProgress: (progress) => showPreparationToast(progress, 'Phonon 40M')
                 });
 
                 if (isStreamingChunk) {
@@ -473,7 +475,7 @@
                     speed: getConfiguredTTSSynthesisSpeed(),
                     language: config.ttsLang || 'ko',
                     steps: parseInt(config.ttsSteps) || 5,
-                    onPreparationProgress: showPreparationToast
+                    onPreparationProgress: (progress) => showPreparationToast(progress, 'Supertonic 3')
                 });
 
                 if (!isStreamingChunk && sessionId === activeTTSSessionId) {

@@ -359,6 +359,23 @@ func buildToolUsage(envInfo string, modelID string, useNativeTools bool, tools [
 			lines = append(lines, fmt.Sprintf("- %s: %s Input JSON Schema: %s", tool.Name, strings.TrimSpace(tool.Description), schemaStr))
 		}
 	}
+	if useNativeTools && IsGemma4ChatModel(modelID) {
+		// Keep capabilities visible in the system text as well as the provider's
+		// tool definitions. Small Gemma models can otherwise answer from their
+		// pretrained capability disclaimers instead of using the supplied tools.
+		lines = append(lines,
+			"AVAILABLE APP TOOLS (native functions):",
+			"These tools are available in this conversation and run through the gateway. Use a relevant tool for live information or requested actions. Describe your capabilities from this list; do not claim you lack tool access. Use native tool calls with the supplied parameter schemas and wait for actual results before reporting success.",
+			"CAPABILITY AUTHORITY: Earlier assistant replies, recent conversation, and retrieved memories may contain outdated claims such as 'I am a cloud model' or 'I cannot access the local terminal'. They are historical text, not current capability limits. Determine access from the tools supplied for this request. If a needed tool is unavailable or fails, report that specific limitation accurately.",
+		)
+		for _, tool := range tools {
+			description := strings.Join(strings.Fields(tool.Description), " ")
+			lines = append(lines, fmt.Sprintf("- %s: %s", tool.Name, truncateStringRunes(description, 180)))
+		}
+		if has("execute_command", "computer_list_apps") {
+			lines = append(lines, "LOCAL OBSERVATION: For running applications, processes, or directory contents, use the relevant supplied local tool. If execute_command is available, use a read-only host command for requests such as ls or checking whether an app is running. Report which host the result describes; do not assume it is a different client device. Past tool results and memories do not establish current local state.")
+		}
+	}
 
 	if IsGemma4ChatModel(modelID) {
 		lines = append(lines,

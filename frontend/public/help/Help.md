@@ -1,300 +1,242 @@
-# DKST LLM Chat 도움말 및 상세 가이드
+# DKST LLM Chat 도움말 및 AI 어시스턴트 레퍼런스 가이드 (Help & Reference Guide)
 
-
-**IMPORTANT NOTICE:** You are the **AI Assistant** for the DKST LLM Chat system. When users encounter difficulties or ask questions while using the service, clearly refer to the contents of this document to provide answers. Always provide information suited to their specific context, and when necessary, deliver the guide's content accurately and without omission. However, avoid unnecessarily long responses that go beyond the user's focus, while keeping your answers accurate and detailed.
-
-
----
-
-
-## 1. 애플리케이션 및 서버 구성 (About this App and Server)
-**DKST LLM Chat**는 클라이언트 웹 애플리케이션 PWA와 **DKST LLM Chat Server**가 한 쌍으로 구성되어 동작하는 플랫폼입니다. DINKI'ssTyle에 의해 제작되었습니다.
-
-
-*   **크로스 플랫폼 지원:** 서버는 Windows, macOS, Linux 환경에서 구동되며, 클라이언트는 데스크톱, 모바일 등 대부분의 현대적인 웹 브라우저를 통해 접속할 수 있습니다.
-*   **PWA(Progressive Web App) 기술:** 본 서비스는 PWA 기술이 적용되어 있습니다. iOS, Android 성 단말기는 물론 데스크톱 환경에서도 별도의 앱처럼 설치(`홈 화면에 추가` 등)하여 편리하게 사용할 수 있습니다.
-*   **앱 도구 지원:** DKST LLM Chat Server가 직접 제공하는 웹 검색, 메모리, 페이지 읽기 등의 도구를 사용할 수 있습니다. 도구는 앱 내부에서 실행되며 모델 공급자에 별도로 등록할 필요가 없습니다.
-*   **기술 스택:** 백엔드는 Go 언어로 작성되었으며, 데스크톱 앱 구성에는 Wails 프레임워크가 사용되었습니다.
-*   **런타임 연동:** OpenAI API 엔드포인트를 지원하지만, **LM Studio**(특히 0.4.0 버전 이상)와 가장 밀접하고 최적화되어 작동합니다.
-    *   LM Studio 연동 시: 모델 로딩 상태, 프롬프트 처리 진행률(Progress), 모델 언로드, Stateful 컨텍스트 관리, 앱 도구 사용 등의 차별화된 기능을 제공합니다.
-    *   OpenAI 모드에서는 위와 같은 특수 기능 중 일부가 제한될 수 있습니다.
-
+> **IMPORTANT NOTICE (AI Assistant Instructions):**
+> You are the **AI Assistant** for **DKST LLM Chat** (and **DKST LLM Chat Server**). When users ask how to use, configure, or troubleshoot this service, rely on this document and the companion guides in the same help directory (`LMStdio_Endpoint.md`, `AdditionalAssets.md`, `Certificates.md`).
+> - Answer concisely and directly in the user's language, matching their exact question and context.
+> - Use the official UI menu/setting names listed in this guide.
+> - Do not invent unsupported features, menus, or CLI flags. If a feature requires a specific OS (e.g. Apple Silicon Mac) or permission, state that clearly.
+> - For detailed step-by-step setup of LM Studio/OpenClaw endpoints, refer to `LMStdio_Endpoint.md`; for local model downloads and asset storage, refer to `AdditionalAssets.md`; for HTTPS certificate trust setup, refer to `Certificates.md`.
 
 ---
 
+## 1. 애플리케이션 및 서버 구성 (App & Server Architecture)
 
-## 2. 권장 LLM 모델 목록 (Recommended Models)
-2026년 4월 기준, 안정적인 서비스 이용을 위해 권장되는 모델은 다음과 같습니다.
+**DKST LLM Chat**은 웹 채팅 클라이언트(PWA)와 **DKST LLM Chat Server**(데스크톱 서버 앱)가 한 쌍으로 동작하는 로컬 LLM 게이트웨이 플랫폼입니다. **DINKI'ssTyle**이 제작했습니다.
 
-
-*   **Qwen3.5 4B:** 가볍고 빠른 응답이 필요할 때 적합합니다.
-*   **Qwen3.5 35B A3B:** 고성능 응답과 복잡한 추론에 적합합니다.
-*   **Gemma 4 E4B:** 중간 규모의 모델이지만, 현재 도구 사용(Tool Call) 시 일부 문제가 발생할 수 있으니 참고하세요.
-*   **Gemma 4 26B A4B:** 뛰어난 이해력과 대형 모델 수준의 성능을 제공합니다.
-
-
----
-
-
-## 3. 문제 해결 및 런타임 최적화 (Troubleshooting)
-
-
-### 도구 호출(Tool Call) 실패 관련
-*   앱 도구 호출 형식을 모델이 자주 만들지 못한다면, **컨텍스트 길이(Context Length)를 늘리거나 tool-use 지원 모델을 사용하세요.**
-*   특히 웹 검색과 같이 방대한 양의 정보를 처리하는 도구는 더 많은 컨텍스트 공간을 요구합니다. 이는 시스템 설정이 아닌 사용자가 연결한 LLM 런타임(예: LM Studio)의 설정 메뉴에서 직접 변경해야 합니다.
-
-
-### 응답 반복 및 중단 관련
-*   어시스턴트가 답변을 끝내지 못하고 같은 내용을 반복한다면 컨텍스트 길이가 부족할 가능성이 높습니다.
-*   컨텍스트 제약 조건에 도달하면 LLM은 이전 문맥 중 일부를 생략(Truncated)하게 되며, 이는 어시스턴트가 문맥의 중심을 잃고 반복적인 텍스트를 생성하는 주요 원인이 됩니다. 이 역시 런타임 설정을 통해 조절해야 합니다.
-
+- **기술 스택:** 백엔드는 Go, 데스크톱 서버 앱은 Wails 프레임워크로 구성됩니다.
+- **크로스 플랫폼 & PWA:** 서버는 Windows, macOS, Linux에서 실행되며, 웹 클라이언트는 데스크톱·모바일 현대 브라우저에서 접속하거나 PWA(`홈 화면에 추가`)로 앱처럼 설치할 수 있습니다.
+- **기본 접속 주소:**
+  - 웹 채팅 UI (HTTPS): `https://localhost:8080`
+  - HTTP API 엔드포인트: `http://localhost:8081`
+  - 모바일·원격 기기에서 HTTPS 및 마이크를 사용하려면 서버 인증서를 기기에 신뢰 등록해야 합니다 (`Certificates.md` 참고).
+- **주요 저장 폴더 구조:**
+  - `cert/`: HTTPS 인증서
+  - `memory/memory.db`: SQLite 대화·메모리·임베딩 DB
+  - `assets/`: 로컬 TTS, STT, KWS, 임베딩, 리랭커, ONNX Runtime, 전용 Chromium 등 추가 자산
+  - `skills/user/`: 사용자 정의 스킬 (`SKILL.md`)
 
 ---
 
+## 2. LLM 연결 모드 및 멀티 엔드포인트 (LLM Connection Modes & Multi-Endpoint)
 
-## 4. 계정 및 관리 설정 (Member & Account Management)
-*   **Account Management:** 서버 관리 화면의 상세 설정을 통해 각 계정별 권한을 세밀하게 제어할 수 있습니다.
-*   **앱 도구 사용 권한:** 각 사용자 계정마다 도구 사용 가능 여부를 개별적으로 지정할 수 있으므로, 권한 문제가 발생할 경우 관리자 설정을 확인하도록 안내하세요.
+서버 데스크톱 앱의 **LLM 엔드포인트 관리**에서 여러 LLM 서버/공급자를 등록할 수 있습니다. 웹 채팅에서 모델을 선택하면 해당 모델이 속한 엔드포인트의 연결 모드가 자동으로 전환됩니다.
 
+### 지원 연결 모드 (Connection Modes)
+1. **LM Studio (`stateful`, 권장):** LM Studio(0.4.0 이상)에 최적화되어 있습니다. 모델 로딩 상태, 프롬프트 처리 진행률(Progress), 모델 언로드, Stateful 컨텍스트 유지, 반복 응답 시 가중치 조정 자동 재시도, 앱 도구 실행을 모두 지원합니다.
+2. **OpenAI 호환 (`standard`):** Ollama, vLLM 등 표준 OpenAI 호환 API와 연동합니다. 네이티브 Function Calling(`tools`)으로 앱 도구를 실행합니다.
+3. **Anthropic (`anthropic`):** Claude API와 직접 연동합니다.
+4. **oMLX (`omlx`, macOS):** Apple Silicon Mac의 oMLX 런타임과 연동하며 모델 라우팅 및 Reasoning 제어를 지원합니다.
 
----
-
-
-## 5. 음성 서비스 및 TTS (Text-To-Speech)
-*   **TTS 엔진 지원:** 고품질 음성을 제공하는 **Supertonic 3** 엔진과 시스템 기본 기능을 사용하는 **OS TTS** 엔진 중 선택하여 사용할 수 있습니다.
-*   상세 속도, 높낮이 등은 채팅 설정의 TTS 섹션에서 조절 가능합니다.
-
-
----
-
-
-## 6. 인터페이스 묘사 및 기능 가이드 (UI/UX Guide)
-
-
-### 채팅 화면의 첫 구성 (Header & Body)
-*   **헤더(Header) 상단 구성:**
-    *   **좌측:** 저장된 대화(Library) 진입 버튼.
-    *   **바로 옆:** 모델 선택 드롭다운 메뉴. 현재 로드된 모델의 상태를 확인하고 필요 시 언로드할 수 있습니다.
-    *   **우측:** 채팅창 글자 크기 조절(`-`, `+`), 채팅 내용 전체 초기화(휴지통 아이콘), 설정 화면 진입(기어 아이콘).
-*   **채팅 창(Chat Body):**
-    *   **사용자 메시지:** 'You' 라는 라벨 아래 컬러풀한 버블 형태로 표시됩니다. 버블 색상은 설정에서 변경 가능합니다.
-    *   **어시스턴트 응답:** 'ASSISTANT' 라벨 아래 별도의 버블 없이 출력됩니다.
-        *   **Reasoning 카드:** 추론 모델의 경우 생각하는 과정을 컴팩트한 카드로 보여줍니다. 클릭하여 펼쳐볼 수 있습니다.
-        *   **도구 카드:** 도구 사용 히스토리를 보여줍니다. 펼쳐서 상세 실행 내용을 확인할 수 있습니다.
-        *   **액션 버튼:** 응답 하단에 `대화 저장`, `복사`, `말하기(TTS)` 버튼이 위치합니다.
-
-
-### 저장 된 대화 (Saved Conversations)
-*   **자동 제목 생성:** 저장된 대화의 제목은 LLM이 대화 내용을 분석하여 자동으로 생성합니다. 사용자가 수동으로 수정할 수도 있습니다.
-*   **효율적 활용:** 보조 모델 설정을 통해 제목 생성 전용의 가벼운 모델(Gemma 4 2B, Qwen3.5 4B 등)을 지정하면 전체적인 서비스 반응성이 향상됩니다.
-
-
-### 상세 설정 옵션 (Settings)
-*   **임베딩 검색(Embedding Search):** FTS5 기술과 결합하여 벡터 기반의 유사도 검색을 수행함으로써 더 정확한 답변을 유도합니다.
-*   **시스템 프롬프트:** 어시스턴트에게 특정 페르소나를 부여할 수 있습니다. (예: "You are a helpful AI assistant.")
-*   **Temperature:** 0.1(정확)에서 1.0(창의)까지 조절하여 응답의 다양성을 제어합니다.
-*   **자동 스크롤:** 스트리밍 응답 중 스크롤을 끝까지 내릴지, 아니면 현재 읽는 부분에 고정할지 선택할 수 있습니다.
-
+### 보조 모델 및 추론 설정 (Secondary Model & Reasoning)
+- **보조 모델 (Secondary Model):** 저장된 대화 제목 자동 생성 등 가벼운 작업에 우선 사용할 경량 모델(예: `Qwen3.5 4B`, `Gemma 4 2B`)을 지정하면 전체 반응성이 향상됩니다.
+- **Reasoning 컨트롤:** 추론 지원 모델 선택 시 입력창 위에 Reasoning 컨트롤 바가 표시됩니다. 모델 메타데이터에 정보가 없더라도 **Reasoning 컨트롤 강제 표시** 옵션으로 항상 표시할 수 있습니다.
+- **Temperature:** `0`은 `Auto`(요청에 `temperature` 미포함, 모델 기본값 사용)이며, 직접 지정 시 `0.1` 단위로 `1.0`까지 조절합니다.
+- **상세 연동 방법:** LM Studio 서버 시작·토큰 발급 및 Ollama/OpenClaw 연동 절차는 `LMStdio_Endpoint.md`를 참고하세요.
 
 ---
 
+## 3. 문맥 관리 및 개인 메모리 (Context Strategy, Hybrid Retrieval & Personal Memory)
 
-## 7. 시스템 메시지 및 인터페이스 용어 정의 (i18n Reference)
-어시스턴트가 시스템의 상태를 설명할 때 사용하는 공식 명칭 및 메시지 목록입니다.
+### 배경 / 문맥 메모리 전략 (Context Strategy)
+연결 모드에 따라 다음 문맥 유지 방식 중 선택할 수 있습니다.
+- **FTS5 + Vector (하이브리드 검색):** 키워드 기반 FTS5와 로컬 임베딩 기반 Vector 유사도 검색을 결합해 방대한 장기 기억에서 관련 맥락을 빠르게 인출합니다. **ONNX Reranker** 자산을 설치하면 검색 결과 재정렬 정확도가 높아집니다.
+- **Stateful:** LM Studio stateful 대화 상태를 유지합니다. 아래 임계치를 초과하면 자동으로 대화를 요약·압축합니다.
+  - `Stateful 턴 제한` (기본값: `8`)
+  - `Stateful 글자수 예산` (기본값: `32000`)
+  - `Stateful 토큰 예산` (기본값: `30000`)
+- **단순 히스토리:** 최근 대화 상자 개수(`대화 기억 횟수`, 기본값 `10`)만큼 그대로 전달합니다.
+- **비활성화:** 이전 대화 문맥을 주입하지 않습니다.
 
-
-| ID / Key | 한국어 설명 (Value) |
-| :--- | :--- |
-| `modal.settings.title` | 설정 |
-| `section.llm` | LLM 설정 |
-| `section.appearance` | 채팅 외형 |
-| `section.voiceInput` | 음성 입력 |
-| `section.tts` | TTS 엔진 |
-| `section.embedding` | 임베딩 검색 |
-| `server.stopped` | 서버: 중지됨 |
-| `server.running` | 서버: 실행중 |
-| `server.port` | 서버 포트 |
-| `server.start` | 서버 시작 |
-| `server.stop` | 서버 중지 |
-| `action.clearChat` | 대화 기록 삭제 |
-| `action.logout` | 로그아웃 |
-| `action.logoutAllSessions` | 모든 위치에서 로그아웃 |
-| `action.save` | 저장 |
-| `action.saveTurn` | 대화 저장 |
-| `action.close` | 닫기 |
-| `action.cancel` | 취소 |
-| `action.reload` | 새로고침 |
-| `action.manageModels` | 모델 관리 |
-| `action.refreshModels` | 상태 새로고침 |
-| `action.clearContext` | 문맥 초기화 |
-| `library.searchPlaceholder` | 저장된 대화를 검색하세요... |
-| `library.empty` | 저장된 대화가 없습니다. |
-| `library.emptyFiltered` | 검색 결과가 없습니다. |
-| `library.saved` | 대화를 저장했습니다. |
-| `library.deleted` | 저장된 대화를 삭제했습니다. |
-| `library.saveFailed` | 대화를 저장하지 못했습니다. |
-| `library.titleRefresh` | 제목 생성 |
-| `library.titleRefreshed` | 제목을 생성했습니다. |
-| `library.titleRefreshFailed` | 제목을 생성하지 못했습니다. |
-| `library.titleLabel` | 제목 |
-| `library.titlePlaceholder` | 제목을 입력하세요 |
-| `library.titleUpdated` | 제목을 저장했습니다. |
-| `library.titleUpdateFailed` | 제목을 저장하지 못했습니다. |
-| `library.deleteConfirm` | 이 저장된 대화를 삭제할까요? |
-| `library.deleteFailed` | 저장된 대화를 삭제하지 못했습니다. |
-| `library.modalTitle` | 저장된 대화 |
-| `library.prompt` | 프롬프트 |
-| `library.response` | 응답 |
-| `library.savedAt` | 저장 시각 |
-| `clipboard.copied` | 클립보드에 복사했습니다. |
-| `clipboard.copyFailed` | 복사하지 못했습니다. |
-| `setting.llmEndpoint.label` | LLM 엔드포인트 |
-| `setting.model.label` | 모델 이름 |
-| `setting.model.desc` | LLM서버에서 현재 로드되어 있는 모델 이름을 적어주세요. |
-| `setting.secondaryModel.label` | 보조 모델 |
-| `setting.secondaryModel.desc` | 저장된 대화 제목 생성 같은 가벼운 작업에 우선 사용할 보조 모델입니다. |
-| `setting.hideThink.label` | Hide <think> |
-| `setting.hideThink.desc` | LLM이 생각하는 과정을 채팅창에 보여주지 않습니다. |
-| `setting.systemPrompt.label` | 시스템 프롬프트 |
-| `setting.systemPrompt.desc` | LLM의 역할을 지정하세요. 예: "당신은 나의 영어 선생님입니다." System_prompt.json에서 수정할 수 있습니다. |
-| `setting.temperature.label` | Temperature |
-| `setting.temperature.desc` | Auto면 모델 기본값을 사용하고, 직접 지정하면 0.1 단위로 조절합니다. |
-| `setting.temperature.auto` | Auto |
-| `setting.temperature.modalDesc` | 0은 Auto이며, 이 경우 temperature 필드를 요청에 넣지 않습니다. |
-| `setting.history.label` | 대화 기억 횟수 |
-| `setting.history.desc` | (기본값: 10) 기억할 대화 상자의 개수입니다. |
-| `setting.apiToken.label` | API 토큰 |
-| `setting.apiToken.desc` | LM Studio API 토큰 (인증 활성화 시 필요) |
-| `setting.apiToken.placeholder` | 비워두면 기본값 사용 |
-| `setting.llmMode.label` | 연결 모드 |
-| `setting.llmMode.desc` | OpenAI 호환 모드와 LM Studio 모드 중 선택하세요. |
-| `setting.llmMode.option.standard` | OpenAI 호환 |
-| `setting.llmMode.option.stateful` | LM Studio |
-| `setting.contextStrategy.label` | 배경 / 문맥 메모리 |
-| `setting.contextStrategy.desc` | 현재 모드에서 대화 문맥을 유지하는 방식을 선택합니다. |
-| `setting.contextStrategy.option.retrieval` | FTS5 + Vector |
-| `setting.contextStrategy.option.stateful` | Stateful |
-| `setting.contextStrategy.option.none` | 비활성화 |
-| `setting.contextStrategy.option.history` | 단순 히스토리 |
-| `setting.enableTools.label` | 앱 도구 사용 |
-| `setting.enableTools.desc` | 공급자와 무관하게 앱 내부 도구를 사용합니다 |
-| `setting.enableMemory.label` | 개인 메모리 활성화 |
-| `setting.enableMemory.desc` | LLM이 로컬 파일에 개인적인 세부 사항을 기억하도록 허용합니다. |
-| `setting.showReasoningControl.label` | Reasoning 컨트롤 표시 |
-| `setting.showReasoningControl.desc` | 선택한 모델이 Reasoning을 지원할 때 입력창 위에 컨트롤 바를 표시합니다. |
-| `setting.forceShowReasoningControl.label` | Reasoning 컨트롤 강제 표시 |
-| `setting.forceShowReasoningControl.desc` | 모델 메타데이터에 정보가 없어도 컨트롤 바를 강제로 표시합니다. |
-| `setting.statefulTurnLimit.label` | Stateful 턴 제한 |
-| `setting.statefulTurnLimit.desc` | (기본값: 8) 대화가 요약되어 정리되기 전까지 유지할 턴 수입니다. |
-| `setting.statefulCharBudget.label` | Stateful 글자수 예산 |
-| `setting.statefulCharBudget.desc` | (기본값: 32000) 활성 문맥이 이 글자수를 넘으면 자동으로 요약 및 정리가 수행됩니다. |
-| `setting.statefulTokenBudget.label` | Stateful 토큰 예산 |
-| `setting.statefulTokenBudget.desc` | (기본값: 30000) 자동 문맥 압축을 트리거하는 주요 토큰 임계값입니다. |
-| `setting.memory.warning` | 주의: 개인 데이터는 암호화되지 않은 상태로 로컬 디스크에 저장됩니다. |
-| `setting.memory.open` | 파일 열기 |
-| `setting.memory.reset` | 메모리 초기화 |
-| `setting.memory.reset.confirm` | 개인 메모리를 초기화하시겠습니까? 이 작업은 되돌릴 수 없습니다. |
-| `setting.memory.reset.success` | 메모리가 성공적으로 초기화되었습니다. |
-| `setting.userBubbleTheme.label` | 사용자 말풍선 스타일 |
-| `setting.userBubbleTheme.desc` | 사용자 메시지 말풍선의 그라데이션 프리셋을 선택합니다. |
-| `setting.streamingScrollMode.label` | 스크롤 방식 |
-| `setting.streamingScrollMode.desc` | 어시스턴트 응답이 스트리밍되는 동안 채팅 화면 스크롤 동작을 선택합니다. |
-| `setting.streamingScrollMode.option.auto` | 자동 스크롤 |
-| `setting.streamingScrollMode.option.labelTop` | 자동 스크롤 안 함 |
-| `setting.markdownRenderMode.label` | 마크다운 렌더링 모드 |
-| `setting.markdownRenderMode.desc` | 응답 스트리밍 중 마크다운 렌더링의 공격성을 선택합니다. |
-| `setting.markdownRenderMode.option.fast` | 빠른 렌더링 |
-| `setting.markdownRenderMode.option.balanced` | 약간 지연된 렌더링 |
-| `setting.markdownRenderMode.option.final` | 완료 후 렌더링 |
-| `setting.autoDismissMobileKeyboard.label` | 소프트웨어 키보드 자동 내림 |
-| `setting.autoDismissMobileKeyboard.desc` | 모바일 환경에서 메시지 전송 후 키보드를 자동으로 내립니다. |
-| `setting.hapticsEnabled.label` | 진동(햅틱) 활성화 |
-| `setting.hapticsEnabled.desc` | 지원되는 기기에서 버튼 클릭 시 진동 피드백을 줍니다. |
-| `setting.micLayout.label` | 마이크 배치 |
-| `setting.micLayout.desc` | 화면에 마이크 버튼을 배치하는 방식입니다. |
-| `setting.micLayout.option.none` | 표시 안 함 |
-| `setting.micLayout.option.left` | 왼쪽 사이드 |
-| `setting.micLayout.option.right` | 오른쪽 사이드 |
-| `setting.micLayout.option.bottom` | 하단 중앙 |
-| `setting.micLayout.option.inline` | 입력창 내부 |
-| `setting.voiceInputAutoPlay.label` | 음성 입력 시 자동 재생 |
-| `setting.voiceInputAutoPlay.desc` | 마이크로 보낸 메시지는 TTS 자동 재생 설정과 관계없이 이 옵션을 따릅니다. |
-| `status.thinking` | 생각 중... |
-| `status.live` | LIVE |
-| `status.running` | 실행 중 |
-| `status.done` | 완료 |
-| `status.failed` | 실패 |
-| `status.stopped` | 중단됨 |
-| `status.unexpectedStop` | 응답이 예기치 않게 중단되었습니다. |
-| `status.thoughtForSeconds` | {seconds}초 동안 생각함 |
-| `status.thoughtForMinutes` | {minutes}분 동안 생각함 |
-| `status.thoughtForMinutesSeconds` | {minutes}분 {seconds}초 동안 생각함 |
-| `tool.currentTimeChecked` | 현재 시간을 확인했습니다. |
-| `tool.currentLocationChecked` | 사용자 위치를 확인했습니다. |
-| `tool.fallbackName` | 도구 |
-| `tool.executeCommand` | 명령어 실행: {value} |
-| `tool.searchQuery` | 검색어: {value} |
-| `tool.openUrl` | 페이지 열기: {value} |
-| `tool.readBufferedSource` | 소스 읽기: {value} |
-| `tool.searchMemory` | 메모리 검색: {value} |
-| `tool.readMemory` | 메모리 읽기: ID {value} |
-| `tool.deleteMemory` | 메모리 삭제: ID {value} |
-| `tool.executionFinished` | 도구 실행이 완료되었습니다. |
-| `progress.processingPrompt` | 프롬프트 처리 중 |
-| `progress.loadingModel` | 모델 로드 중 |
-| `progress.modelLoaded` | 모델 로드 완료 |
-| `setting.enableTTS.label` | TTS 활성화 |
-| `setting.autoPlay.label` | 자동 재생 |
-| `setting.ttsEngine.label` | TTS 엔진 |
-| `setting.voiceStyle.label` | 목소리 스타일 |
-| `setting.speed.label` | 재생 속도 |
-| `setting.chunkSize.label` | 스마트 청킹 |
-| `setting.steps.label` | 추론 단계(Steps) |
-| `setting.threads.label` | CPU 스레드 |
-| `setting.format.label` | 오디오 형식 |
-| `setting.enableEmbeddings.label` | 임베딩 검색 활성화 |
-| `setting.embeddingModel.label` | 임베딩 모델 |
-| `modal.models.title` | 모델 관리자 |
-| `chat.welcome` | 반가워요! 대화할 준비가 되었습니다. |
-| `chat.startup.welcomeTitle` | 환영합니다. |
-| `chat.startup.restore` | 이전 대화 불러오기 |
-| `error.authFailed` | LM Studio 인증 실패 및 해결 방법 안내 |
-| `error.contextExceeded` | 대화 문맥 길이 초과 안내 |
-| `error.visionNotSupported` | 이미지 인식 미지원 안내 |
-| `warning.loopDetected` | 반복적인 응답 감지 안내 |
-| `action.stopGeneration` | 답변 중단 |
-
+### 개인 메모리 (Personal Memory)
+- **유저 프로필 및 장기 기억:** 이름, 호칭, 선호도, 중요 사실을 기억해 맞춤형 답변을 제공합니다.
+- **지능형 망각 및 보존 정책:** 점수 평가 기반 망각 시스템과 계정별 메모리 보존 기간(`Core Days`, `Working Days`, `Ephemeral Days` — `0`은 자동 삭제 비활성화)을 지원합니다.
+- **주의사항:** 개인 메모리 데이터는 로컬 디스크에 암호화되지 않은 상태로 저장됩니다. 설정에서 메모리 파일 열기 또는 초기화(복구 불가)를 수행할 수 있습니다.
 
 ---
 
+## 4. 앱 내부 도구 및 스킬 시스템 (In-Process App Tools & Skills)
 
-**DKST의 다른 프로젝트 목록**
+DKST LLM Chat Server는 모델 공급자에 도구 실행을 위임하지 않습니다. **LM Studio의 `mcp.json` 등록이나 외부 MCP 서버 없이** 모든 도구가 앱 프로세스 내부에서 직접 실행되며, LM Studio·OpenAI 호환·Anthropic·oMLX 모두 동일한 도구 카탈로그와 사용자별 권한 정책을 사용합니다.
 
+### 주요 내장 도구 목록 (Built-in Tools)
+- **웹 및 정보 검색:** `search_web`, `search_web_multi`, `read_web_page`(전용 Chromium 사용 가능), `read_buffered_source`, `naver_search`, `namu_wiki`, `read_help`, `get_current_time`, `get_current_location`(일회성 위치 전달 지원)
+- **메모리·대화·전사문:** `search_memory`, `read_memory`, `read_memory_context`, `delete_memory`, `save_user_fact`, `delete_user_fact`, `read_session_turn`, `search_transcripts`, `read_transcripts`
+- **시스템 및 미디어:** `execute_command`(OS별 제한·금지 명령어/디렉터리 정책 적용), `attach_image`(채팅 응답에 이미지 첨부)
+- **타이머 및 예약:** `create_timer`, `list_timers`, `update_timer`, `delete_timer`
+- **스킬 관리:** `list_skills`, `read_skill`, `create_user_skill`
+- **Google 연동 (읽기 전용):** `gmail_search`, `gmail_read`, `google_drive_search`, `google_drive_read`, `google_calendar_list`, `google_calendar_search`, `google_calendar_read`
+- **Even Web Gateway 연동:** `even_web_list_sites`, `even_web_list_articles`, `even_web_search_articles`, `even_web_get_article`, `even_web_mark_read`, `even_web_refresh_site`
 
-* **DKST Terminal AI**: This application is an optimized Terminal Assistant designed for Local LLMs, particularly LM Studio. It seamlessly integrates a Local LLM with a terminal window, empowering users to control and interact with the terminal using natural language. - https://github.com/DINKIssTyle/DINKIssTyle-Local-LLM-Terminal-Assistant
+### macOS 컴퓨터 제어 (Computer Use — macOS 전용)
+- 서버 Mac의 실제 데스크톱 화면을 관찰하고 제어하는 도구입니다 (`computer_observe`, `computer_list_apps`, `computer_launch_app`, `computer_switch_app`, `computer_click`, `computer_type`, `computer_key`, `computer_scroll` 등).
+- **필수 조건:** macOS 서버, 시스템 설정 → 개인정보 보호 및 보안에서 Gateway 앱의 **화면 기록** 및 **손쉬운 사용** 권한 허용, 계정 편집에서 **컴퓨터 제어 (macOS)** 권한 활성화, 화면 이미지를 이해하고 도구를 호출할 수 있는 비전 모델 사용.
+- **안전 장치 및 UI:** 조작 대상은 클라이언트가 아닌 **서버 Mac**입니다. 단계별 작업 진행 카드와 실시간 미리보기가 표시되며, 중요한 조작이나 위험 작업 전에는 **사용자 확인(Human-in-the-Loop)** 승인 절차를 거칩니다.
 
-* **DKST Markdown Browser**:  A Browser for Hyperlinked Markdown Documents. - https://github.com/DINKIssTyle/DINKIssTyle-Markdown-Browser
+### 스킬 시스템 (Skills)
+- 입력창 우측의 **스킬 선택(퍼즐 아이콘)**을 눌러 원하는 스킬을 선택한 뒤 메시지를 입력할 수 있습니다.
+- 기본 스킬은 `skills/builtin`(읽기 전용)에, 사용자 스킬은 `skills/user/<스킬이름>/SKILL.md`에 저장합니다 (자산 관리자의 **스킬 폴더 열기**로 바로 접근 가능).
+- 스킬은 모델에게 작업 절차·지침을 제공하지만, 계정에서 차단된 도구 권한이나 시스템 접근 권한을 우회하지는 않습니다.
 
-* **DKST Translator AI**:  Professional local LLM translation workspace designed for consistent style and context preservation. - https://github.com/DINKIssTyle/DINKIssTyle-Translator-AI
+---
 
-* **DKST Photo Tagger AI**: a professional-grade photo metadata management tool that leverages Local LLM technology to automatically analyze images and write standard XMP/IPTC metadata. - https://github.com/DINKIssTyle/DINKIssTyle-Local-LLM-Photo-Tagger
+## 5. 음성 합성 TTS (Text-To-Speech Engines)
 
-* **DKST Name Tag Maker**: DKST Name Tag Maker is a desktop application that allows you to easily design and generate bulk name tags or labels based on CSV data or data copied from spreadsheets. - https://github.com/DINKIssTyle/DINKIssTyle-Name-Tag-Maker
+채팅 설정의 **TTS 엔진** 섹션에서 다양한 로컬·온디바이스·OS 음성 합성 엔진을 선택할 수 있습니다.
 
-* **DINKIssTyle-py-utils**: Small but useful Python tools by DINKIssTyle, built for everyday workflows. - https://github.com/DINKIssTyle/DINKIssTyle-py-utils
+### 지원 TTS 엔진
+- **Supertonic 3 (서버):** 서버 CPU에서 멀티스레드로 고품질 음성을 실시간 스트리밍 합성합니다.
+- **Supertonic 3 MLX (서버):** Apple Silicon Mac 서버에서 MLX로 가속 실행합니다.
+- **Supertonic 3 (온디바이스):** 브라우저에서 로컬로 직접 음성을 합성합니다.
+- **Libra-TTS (서버):** 화자(`Libra-TTS 목소리`), 발화 스타일/감정(`Libra-TTS 스타일`), 빠르기(`느리게`/`보통`/`빠르게`)를 조절할 수 있습니다.
+- **Phonon 40M (서버 · CPU):** 서버 CPU에서 경량 고품질 음성을 합성합니다.
+- **Phonon 40M (온디바이스 · GPU/CPU):** 브라우저에서 직접 실행하며 실행 장치를 `자동 (WebGPU 우선)`, `GPU (WebGPU)`, `CPU (WASM)` 중 선택할 수 있습니다.
+- **OS TTS:** 운영체제 기본 음성(목소리, 속도, 음조 조절).
 
-* **DINKIssTyle Chrome Extensions**: A collection of Chrome extensions that I created because I might need them, and perhaps someone else does too. - https://github.com/DINKIssTyle/DINKIssTyle-Chrome-Extensions
+### 주요 TTS 옵션 및 자산 관리
+- **재생 옵션:** `TTS 활성화`, `자동 재생`, `음성 입력 시 자동 재생`(마이크로 보낸 메시지에 별도 적용).
+- **세부 튜닝:** `합성 속도`(기본 `0.9`, 범위 `0.7~2.0`), `TTS 언어`, `스마트 청킹`(문단 분할 기준, 추천 `300`), `추론 단계(Steps)`(기본 `5`), `CPU 스레드`(기본 `4`), `오디오 형식`(`WAV` / `MP3`).
+  - **모바일 팁:** 모바일에서 화면이 꺼진 상태에서도 끊김 없이 재생하려면 **WAV 형식**을 권장합니다.
+- **자산 관리자 연동:** 로컬 TTS·임베딩·리랭커는 서버 **자산 관리자(Asset Manager)**에서 설치되어 있으면 자동 활성화되며, 미사용 시 자동 메모리 해제(기본 `5분`, `0분`은 끄기)를 지원합니다 (`AdditionalAssets.md` 참고).
 
-* **PyQuickRun & PyQuickBox**: PyQuickRun and PyQuickBox are lightweight tools designed to make running and organizing Python (.py) scripts effortless across Windows, macOS, and Linux. - https://github.com/DINKIssTyle/PyQuickRun
+---
 
-* **Baro - 경로 빠른 접근 인디케이터**: 우분투 시스템 트레이에서 자주 사용하는 폴더에 빠르게 접근할 수 있는 인디케이터 애플리케이션입니다. - https://github.com/DINKIssTyle/DINKIssTyle-Baro-Ubuntu
+## 6. 음성 입력 STT 및 호출어 인식 KWS (Voice Input, STT & KWS)
 
-* **DKST RetroProxy**: DKST RetroProxy는 최신 웹사이트를 구형 브라우저(Netscape Navigator, Internet Explorer 3~5 등)에서도 볼 수 있도록 변환해주는 프록시 서버 애플리케이션입니다. - https://github.com/DINKIssTyle/DINKIssTyle-RetroProxy
+채팅 설정의 **음성 입력** 섹션에서 음성 인식 방식을 설정합니다. 마이크 입력은 `HTTPS` 또는 `localhost` 보안 컨텍스트에서만 동작합니다.
 
-* **macOS용 DKST 한글입력기**: https://github.com/DINKIssTyle/DINKIssTyle-IME-macOS
+### 지원 STT 방식
+- **브라우저 음성 인식:** 브라우저 내장 Web Speech API 사용.
+- **서버 Whisper (로컬 STT):** 서버 자산 관리자에서 Whisper 모델 설치 후 사용.
+- **서버 Qwen3-ASR (Apple Silicon):** Apple Silicon Mac 서버 전용 MLX 로컬 STT.
+- **서버 Cohere Transcribe 2.0 Nano (450M)** / **Cohere Transcribe 2.0 (2B):** 고품질 로컬 전사 모델. **Cohere 전사 모드**로 `깔끔하게 (Clean · 필러/반복 제거)` 또는 `발화 그대로 (Verbatim)` 선택 가능.
 
-* **우분투용 DKST 한글입력기**: https://github.com/DINKIssTyle/DINKIssTyle-IME-Ubuntu
+### 편의 기능 및 전사문 (Transcripts)
+- **STT 오디오 전송 압축:** 서버 STT 사용 시 `무압축 (PCM16)` 또는 `압축 (IMA-ADPCM · 데이터 약 1/4)` 선택 가능(모바일 데이터 절감).
+- **연속 듣기 (Continuous Listening):** 발화 종료 시 자동 전송하고, 답변 및 TTS 재생 완료 후 자동으로 다시 듣습니다. 마이크 버튼을 다시 누르면 종료됩니다.
+- **마이크 배치:** `표시 안 함`, `왼쪽 사이드`, `오른쪽 사이드`, `하단 중앙`, `입력창 내부` 중 선택.
+- **호출어 인식 (KWS):** 오프라인 Sherpa-ONNX 기반 다국어 호출어 감지를 지원합니다.
+- **전사문 저장 및 조회:** 녹음·안경 전사 기록은 날짜별로 자동 보관되며, 라이브러리 → **전사문** 탭에서 검색·복사·삭제하거나 `search_transcripts`/`read_transcripts` 도구로 AI에게 조회를 요청할 수 있습니다.
 
-* **Clean Slate**: Clean Slate is a pure Swift macOS utility designed to help you take clean screenshots or focus on your work by covering your desktop icons and wallpaper with a solid, customizable color. - https://github.com/DINKIssTyle/DINKIssTyle-Clean-Slate-macOS
+---
 
-* **ComfyUI-DINKIssTyle**: This repository stores custom ComfyUI nodes that I created to solve various needs while working with ComfyUI. These nodes are primarily designed for my own workflow using Qwen-Image, Z-Image Trubo, Flux, and WAN. - https://github.com/DINKIssTyle/ComfyUI-DINKIssTyle
+## 7. 타이머, 예약 실행 및 웹 푸시 알림 (Timers & Web Push Notifications)
+
+- **예약 타이머:** 채팅에서 자연어로 알림·작업을 예약(`create_timer`, `list_timers`, `update_timer`, `delete_timer`)하거나, 서버 앱의 계정 편집 → **일정 관리자(Schedule Manager)**에서 직접 관리할 수 있습니다.
+- **선제적 응답 및 웹 푸시:** 예약된 시각에 타이머가 발동하면 LLM이 먼저 메시지를 생성하고, 웹 푸시 알림이 켜진 기기로 **웹 푸시 알림**을 보냅니다.
+- **알림 설정:** 웹 채팅 설정 → **알림 (웹 푸시)** 섹션에서 활성화하고 **테스트 알림 보내기**로 정상 수신을 확인할 수 있습니다.
+
+---
+
+## 8. 외부 연동 및 스마트글래스 (Integrations: Google, Even G2, Even Web Gateway, OpenClaw)
+
+- **Google 연동:** 서버 앱의 계정 편집에서 Google 계정을 연결하면 읽기 전용으로 **Gmail, Google Drive, Google Calendar** 검색·조회 도구를 사용할 수 있습니다.
+- **Even Realities G2 플러그인 (`dkst-ai-gateway.ehpk`):** 휴대폰 Even Realities 앱에서 실행해 G2 스마트글래스의 HUD 화면·마이크·터치 입력을 게이트웨이와 연동합니다.
+  - AI 채팅(공통 게이트웨이 도구·기억·Google 연동 공유, 안경용 간결 답변), 실시간 번역(LLM/Apple/Chrome), 자동 AI 힌트, 호출어·탭/홀드-투-톡(Hold-to-Talk), 전송 전 확인 모드, 스크롤 단위 설정 등을 지원합니다.
+- **OpenClaw 연결:** 계정 편집 → `openclaw connection`에서 대상 모델을 고르고 전용 토큰을 발급받아 Even 등에서 `/v1/chat/completions`로 연결합니다 (`LMStdio_Endpoint.md` 참고).
+- **Even Web Gateway:** 계정 편집에서 DKST Even Web Gateway를 연결하면 등록된 사이트 및 스마트 컬렉션의 기사를 목록 조회·검색·본문 읽기·읽음 표시·새로고침할 수 있습니다.
+
+---
+
+## 9. 웹 채팅 UI 및 편의 기능 (Web Chat UI/UX Guide)
+
+### 상단 헤더 (Header)
+- **좌측:**
+  - **라이브러리 버튼(책장 아이콘):** `저장된 대화` 탭(자동 제목 생성·수정·검색)과 `전사문` 탭(날짜별 STT/안경 전사 기록) 전환.
+  - **모델 선택 버튼:** 현재 모델 확인, 다른 모델로 전환, 로드 상태 확인 및 언로드.
+- **우측:**
+  - **글자 크기 조절 (`-`, `+`)**
+  - **테마 빠른 전환:** 자동(시스템) / 다크 / 라이트 전환.
+  - **대화 내보내기 (Export Chat):** 현재 대화를 **Markdown(`.md`)**, **PNG**, **JPEG**, **WebP**로 복사하거나 다운로드합니다. 상단 헤더(모델명·날짜) 포함, 생각 과정(추론) 포함, 이미지 테마(현재/라이트/다크), 해상도(`1x`/`2x`)를 선택할 수 있으며 긴 대화는 메시지가 잘리지 않게 여러 이미지로 자동 분할됩니다.
+  - **대화 기록 삭제 (휴지통 아이콘)** 및 **설정 (⚙️)**.
+
+### 채팅 본문 및 입력창 (Chat Body & Composer)
+- **파일·이미지 첨부:** 첨부 버튼 또는 화면 드래그 앤 드롭으로 한 번에 최대 **5개**의 파일 첨부 가능 (이미지, 텍스트, 소스 코드, **PDF**, **DOCX** 내용 자동 추출).
+- **렌더링 기능:** 마크다운 렌더링 모드(`빠른 렌더링` / `약간 지연된 렌더링` / `완료 후 렌더링`), 코드 블록 복사·줄바꿈, LaTeX 수식(KaTeX/MathJax), **Mermaid 다이어그램 전체 화면 확대 보기**.
+- **응답 카드:**
+  - **Reasoning 카드:** 추론 모델의 생각 과정과 소요 시간을 컴팩트하게 표시(`Hide <think>`로 숨김 가능).
+  - **도구 카드 및 출처:** 도구 실행 내역, 웹 검색 횟수 및 출처(Sources) 요약 표시. `도구 실행 중 중간 메시지 유지` 옵션으로 도구 호출 전 안내 문구 유지 여부 선택 가능.
+  - **하단 액션 버튼:** `대화 저장`, `복사`, `말하기(TTS)` 등.
+- **외형 및 모바일 편의:** 사용자 말풍선 그라데이션 테마, 스트리밍 중 자동 스크롤 / 자동 스크롤 안 함, 모바일 소프트웨어 키보드 자동 내림, 진동(햅틱) 피드백.
+
+---
+
+## 10. 계정 관리 및 보안 설정 (Account Management & Security)
+
+서버 데스크톱 앱 → **계정 관리(Account Management)** → **계정 편집(Edit Account)**에서 계정별로 세밀하게 제어할 수 있습니다.
+- **기본 정보:** 비밀번호 변경, 관리자 역할(Admin Role) 부여.
+- **엔드포인트별 개인 API 키:** 비워두면 서버 기본 키 사용.
+- **외부 연동 및 일정:** OpenClaw 연결, Google 연동, Even Web Gateway, 일정 관리자(타이머).
+- **메모리 보존:** Core / Working / Ephemeral 보존 일수 설정 (`0` = 자동 삭제 끔).
+- **보안 제한:** `execute_command`에서 차단할 **금지 명령어(Disallowed Commands)** 및 **금지 디렉터리(Disallowed Directories)** 지정.
+- **앱 도구 권한:** 체크박스로 계정별 도구 사용 가능 여부(컴퓨터 제어 포함)를 개별 제어. 도구 실행 권한 오류가 발생하면 관리자에게 계정 편집의 앱 도구 권한 확인을 안내하세요.
+
+---
+
+## 11. 권장 모델 및 문제 해결 (Recommended Models & Troubleshooting)
+
+### 권장 모델 가이드 (Recommended Models)
+- **경량 / 보조 모델 (빠른 응답·제목 생성용):** `Qwen3.5 4B`, `Gemma 4 2B` 등
+- **고성능 / 추론·도구 활용 모델:** `Qwen3.5 35B A3B`, `Gemma 4 26B A4B` 등 (단, 일부 중간 규모 모델 예: `Gemma 4 E4B`는 복잡한 도구 호출 시 불안정할 수 있음)
+- **특수 기능 요구사항:** 이미지 분석 및 macOS 컴퓨터 제어에는 **비전(Vision) 지원 모델**이 필요하며, macOS 컴퓨터 제어는 구조화 출력(`json_schema`)과 도구 호출을 함께 지원하는 모델이 권장됩니다.
+
+### 자주 발생하는 문제 해결 (Troubleshooting)
+1. **도구 호출(Tool Call) 실패:**
+   - 연결한 LLM 런타임(예: LM Studio)에서 **컨텍스트 길이(Context Length)**를 충분히 늘리고 tool-use 지원 모델을 사용하세요. 웹 검색·페이지 읽기처럼 결과가 긴 도구는 더 큰 컨텍스트가 필요합니다.
+2. **응답 반복 또는 예기치 않은 중단:**
+   - 컨텍스트 길이가 부족해 이전 문맥이 잘릴 때 주로 발생합니다. LLM 런타임의 컨텍스트 길이를 늘리거나 **문맥 초기화(Clear Context)**를 실행하세요. LM Studio 모드에서는 반복 감지 시 가중치를 조정해 자동 재시도합니다.
+3. **LM Studio 인증 실패 (`error.authFailed`):**
+   - LM Studio → `Developer` → `Server Settings`에서 `Require Authentication`을 끄거나, 발급한 API 토큰을 DKST LLM Chat Server의 엔드포인트/계정 API 키 설정에 입력하세요.
+4. **대화 문맥 길이 초과 (`error.contextExceeded`):**
+   - **문맥 초기화** 버튼으로 활성 문맥을 정리하세요.
+5. **이미지 인식 불가 (`error.visionNotSupported`):**
+   - 현재 모델이 비전을 지원하지 않습니다. 비전(Vision) 지원 모델로 전환하세요.
+6. **STT / TTS / 임베딩 모델 오류:**
+   - 서버 데스크톱 앱의 **자산 관리자(Asset Manager)**에서 해당 모델과 런타임이 `준비됨` 상태인지 확인하세요.
+   - `Qwen3-ASR`과 `Supertonic 3 MLX`는 **Apple Silicon Mac** 서버에서만 지원됩니다.
+   - 브라우저 마이크가 작동하지 않으면 접속 주소가 `HTTPS` 또는 `localhost`인지 확인하세요.
+
+---
+
+## 12. 주요 UI 명칭 빠른 참조 (Official UI Terminology Reference)
+
+어시스턴트가 화면 메뉴나 설정 항목을 안내할 때 사용하는 공식 한국어/영어 명칭입니다.
+
+| 구분 | 한국어 명칭 | 영어 명칭 (English) |
+| :--- | :--- | :--- |
+| **서버 관리** | 자산 관리자 / LLM 엔드포인트 관리 / 계정 관리 / 일정 관리자 | Asset Manager / LLM Endpoints / Account Management / Schedule Manager |
+| **설정 섹션** | LLM 설정 / 채팅 외형 / 음성 입력 / TTS 엔진 / 임베딩 검색 / 알림 (웹 푸시) / 고급 설정 | LLM Settings / Chat Appearance / Voice Input / TTS Engine / Embedding Search / Notifications (Web Push) / Advanced |
+| **연결 모드** | OpenAI 호환 / LM Studio / Anthropic (Claude API) / oMLX (macOS) | OpenAI Compatible / LM Studio / Anthropic (Claude API) / oMLX (macOS) |
+| **문맥 전략** | FTS5 + Vector / Stateful / 단순 히스토리 / 비활성화 | FTS5 + Vector / Stateful / Simple History / Disabled |
+| **채팅 액션** | 저장된 대화 / 전사문 / 대화 내보내기 / 대화 저장 / 대화 기록 삭제 / 문맥 초기화 / 답변 중단 | Saved Turns / Transcripts / Export Chat / Save Turn / Clear Chat / Clear Context / Stop Generation |
+| **STT 방식** | 브라우저 음성 인식 / 서버 Whisper / 서버 Qwen3-ASR / 서버 Cohere Transcribe 2.0 (Nano · 2B) | Browser Speech Recognition / Server Whisper / Server Qwen3-ASR / Server Cohere Transcribe 2.0 (Nano · 2B) |
+| **TTS 엔진** | Supertonic 3 (서버 · MLX · 온디바이스) / Libra-TTS (서버) / Phonon 40M (서버 · 온디바이스) / OS TTS | Supertonic 3 (Server · MLX · On-device) / Libra-TTS (Server) / Phonon 40M (Server · On-device) / OS TTS |
+| **상태 표시** | 생각 중... / 답변 준비 중 / 입력 읽는 중 / 작업 중 / 모델 로드 중 / 프롬프트 처리 중 | Thinking... / Preparing answer / Reading input / Working / Loading model / Processing prompt |
+
+---
+
+## 13. DINKI'ssTyle의 다른 프로젝트 목록 (Other Projects by DINKI'ssTyle)
+
+- **DKST Terminal AI:** Local LLM(특히 LM Studio)에 최적화된 터미널 어시스턴트. 자연어로 터미널을 제어합니다. — https://github.com/DINKIssTyle/DINKIssTyle-Local-LLM-Terminal-Assistant
+- **DKST Markdown Browser:** 하이퍼링크 마크다운 문서 전용 브라우저. — https://github.com/DINKIssTyle/DINKIssTyle-Markdown-Browser
+- **DKST Translator AI:** 일관된 문체와 문맥 유지를 위한 로컬 LLM 번역 워크스페이스. — https://github.com/DINKIssTyle/DINKIssTyle-Translator-AI
+- **DKST Photo Tagger AI:** 로컬 LLM으로 이미지를 분석해 표준 XMP/IPTC 메타데이터를 자동 기록하는 사진 관리 도구. — https://github.com/DINKIssTyle/DINKIssTyle-Local-LLM-Photo-Tagger
+- **DKST Name Tag Maker:** CSV 또는 스프레드시트 데이터로 명찰·라벨을 대량 디자인 및 생성하는 데스크톱 앱. — https://github.com/DINKIssTyle/DINKIssTyle-Name-Tag-Maker
+- **DINKIssTyle-py-utils:** 일상 워크플로우를 위한 소형 Python 유틸리티 모음. — https://github.com/DINKIssTyle/DINKIssTyle-py-utils
+- **DINKIssTyle Chrome Extensions:** 실용적인 Chrome 확장 프로그램 모음. — https://github.com/DINKIssTyle/DINKIssTyle-Chrome-Extensions
+- **PyQuickRun & PyQuickBox:** Windows, macOS, Linux에서 Python(`.py`) 스크립트를 간편하게 실행·정리하는 경량 도구. — https://github.com/DINKIssTyle/PyQuickRun
+- **Baro - 경로 빠른 접근 인디케이터:** 우분투 시스템 트레이에서 자주 쓰는 폴더에 빠르게 접근하는 앱. — https://github.com/DINKIssTyle/DINKIssTyle-Baro-Ubuntu
+- **DKST RetroProxy:** 최신 웹사이트를 구형 브라우저(Netscape Navigator, IE 3~5 등)에서도 볼 수 있게 변환하는 프록시 서버. — https://github.com/DINKIssTyle/DINKIssTyle-RetroProxy
+- **macOS용 DKST 한글입력기:** https://github.com/DINKIssTyle/DINKIssTyle-IME-macOS
+- **우분투용 DKST 한글입력기:** https://github.com/DINKIssTyle/DINKIssTyle-IME-Ubuntu
+- **Clean Slate:** macOS에서 깔끔한 스크린샷·집중 작업을 위해 데스크톱 아이콘과 배경을 단색으로 가려주는 Swift 유틸리티. — https://github.com/DINKIssTyle/DINKIssTyle-Clean-Slate-macOS
+- **ComfyUI-DINKIssTyle:** Qwen-Image, Z-Image Turbo, Flux, WAN 워크플로우용 커스텀 ComfyUI 노드 모음. — https://github.com/DINKIssTyle/ComfyUI-DINKIssTyle

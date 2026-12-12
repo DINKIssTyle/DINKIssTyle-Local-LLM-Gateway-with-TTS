@@ -116,6 +116,46 @@ func TestPrepareRequestUsesPromptToolsForLMStudioStatefulMode(t *testing.T) {
 	}
 }
 
+func TestGemmaNativeToolsAreVisibleInSystemPrompt(t *testing.T) {
+	for _, model := range []string{"gemma-4-e2b-it-mlx", "lmstudio-community/gemma-4-E2B-it-MLX-4bit", "qwen-test"} {
+		t.Run(model, func(t *testing.T) {
+			body, _ := json.Marshal(map[string]any{
+				"model":    model,
+				"messages": []any{map[string]any{"role": "user", "content": "어떤 도구를 사용할 수 있어?"}},
+			})
+			prepared, err := PrepareRequest(RequestInput{
+				Body: body, LLMMode: "standard", EnableTools: true,
+				Gemma4Chat: promptkit.IsGemma4ChatModel(model), Tools: testToolDefinitions(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			messages := prepared.ReqMap["messages"].([]any)
+			system := messages[0].(map[string]any)["content"].(string)
+			visible := strings.Contains(system, "AVAILABLE APP TOOLS (native functions):")
+			if visible != promptkit.IsGemma4ChatModel(model) {
+				t.Fatalf("unexpected capability inventory for %s: %s", model, system)
+			}
+			if visible && !strings.Contains(system, "- get_current_time: Get current time") {
+				t.Fatalf("tool capability missing from system prompt: %s", system)
+			}
+			if strings.Contains(system, "CAPABILITY AUTHORITY:") != visible {
+				t.Fatal("historical capability correction must be scoped to Gemma native tools")
+			}
+			if tools, _ := prepared.ReqMap["tools"].([]any); len(tools) != 1 {
+				t.Fatalf("native tool schema missing: %#v", prepared.ReqMap["tools"])
+			}
+			if visible {
+				promptkit.StripToolGuidelines(prepared.ReqMap)
+				system = messages[0].(map[string]any)["content"].(string)
+				if strings.Contains(system, "AVAILABLE APP TOOLS") {
+					t.Fatal("tool inventory survived tool-free final synthesis")
+				}
+			}
+		})
+	}
+}
+
 func TestEveryAppToolIsAdvertisedInBothProviderModes(t *testing.T) {
 	definitions := allAppToolDefinitions()
 	if len(definitions) == 0 {
