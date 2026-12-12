@@ -160,6 +160,14 @@
             cleaned = cleaned.replace(/https?:\/\/\S+/gi, ' ');
             // Remove emojis, variation selectors, ZWJ, keycap combining marks, flags, and skin tone modifiers
             cleaned = cleaned.replace(/(?:\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:\uFE0F|\uFE0E|\u200D\p{Extended_Pictographic}|[\u{1F3FB}-\u{1F3FF}]|\u20E3)*|[\u2600-\u27BF]\uFE0F?|\u200D|\uFE0F|\uFE0E|\u20E3|[\u{E0020}-\u{E007F}])/gu, ' ');
+            // Chat reactions are visual expressions, not speech.
+            cleaned = cleaned.replace(/[ㅋㅎㅠㅜ]{2,}/gu, ' ');
+            // Omit whole high-precision decimal values (not rounded values).
+            // Match dotted numbers as a whole so IPs/versions are never partly removed.
+            cleaned = cleaned.replace(/(?<![A-Za-z0-9_.])[+−-]?\d+(?:,\d{3})*(?:\.\d+)+(?:%|[℃℉]|°(?:[CFNSEW])?)?(?![0-9]|\.[0-9])/gu, (number) => {
+                const numericPart = number.replace(/(?:%|[℃℉]|°[CFNSEW]?)$/, '');
+                return /^[+−-]?\d+(?:,\d{3})*\.\d{2,}$/.test(numericPart) ? ' ' : number;
+            });
             // Remove horizontal rules
             cleaned = cleaned.replace(/^\s*([-*_]){3,}\s*$/gm, '\n');
             // Preserve pauses at headings, bullet/numbered list items, and standalone lines
@@ -169,7 +177,7 @@
                 return /[.!?。！？,;:…]$/.test(trimmed) ? `${trimmed}\n` : `${trimmed}.\n`;
             });
             // Remove any leftover leading markdown markers
-            cleaned = cleaned.replace(/^[#>\s*+-]+/gm, ' ');
+            cleaned = cleaned.replace(/^[#>\s*]+/gm, ' ');
             cleaned = cleaned.replace(/[*_~]{1,3}([^*_~]+)[*_~]{1,3}/g, '$1');
             // Remove HTML tags
             cleaned = cleaned.replace(/<[^>]*>/g, ' ');
@@ -177,7 +185,7 @@
             cleaned = cleaned
                 .split(/\r?\n+/)
                 .map((line) => line.trim())
-                .filter(Boolean)
+                .filter((line) => /[\p{L}\p{N}]/u.test(line))
                 .map((line) => (/[.!?。！？,;:…]$/.test(line) ? line : `${line}.`))
                 .join('\n');
             // Use Supertonic speech cleaner
@@ -774,6 +782,9 @@
 
             while ((match = sentenceBoundaryRegex.exec(uncommitted)) !== null) {
                 const rawSentence = match[1];
+                // A trailing digit + period may be a decimal still arriving.
+                // Wait for more text (or finalization) before committing it to speech.
+                if (/\d\.$/.test(rawSentence) && sentenceBoundaryRegex.lastIndex === uncommitted.length) break;
                 const clean = cleanTextForTTS(rawSentence);
                 if (clean) {
                     pushStreamingChunk(clean);

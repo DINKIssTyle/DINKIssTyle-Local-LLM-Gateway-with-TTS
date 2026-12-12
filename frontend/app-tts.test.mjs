@@ -161,6 +161,39 @@ test('cleanTextForTTS strips trailing Korean/English sources blocks and bare URL
     }
 });
 
+test('common speech cleanup omits chat reactions and whole high-precision decimals', () => {
+    const harness = createServerTTSTestHarness();
+    try {
+        const clean = harness.controller.cleanTextForTTS;
+        assert.equal(clean('ㅋㅋㅋ ㅎㅎㅎ ㅠㅠ ㅜㅜ'), '');
+        assert.equal(clean('안녕하세요ㅋㅋㅋ 반갑습니다ㅎㅎㅎ'), '안녕하세요 반갑습니다.');
+        assert.equal(clean('37.123456, -127.123456.'), '');
+        assert.equal(clean('좌표는 +37.12°, −127.1234°입니다.'), '좌표는, 입니다.');
+        assert.equal(clean('정확한 수치는 12.34%입니다.'), '정확한 수치는 입니다.');
+        assert.equal(clean('-3.5°C'), '-3.5°C.');
+        assert.equal(clean('12.3%와 정수 12500은 유지합니다.'), '12.3%와 정수 12500은 유지합니다.');
+        assert.equal(clean('버전 v0.8.5, IP 192.168.1.4입니다.'), '버전 v0.8.5, IP 192.168.1.4입니다.');
+    } finally {
+        harness.cleanup();
+    }
+});
+
+test('streaming speech never commits a coordinate prefix before its decimal arrives', async () => {
+    const harness = createServerTTSTestHarness();
+    try {
+        harness.controller.initStreamingTTS();
+        harness.controller.feedStreamingTTS('좌표는 37.');
+        assert.equal(harness.requests.length, 0);
+        harness.controller.feedStreamingTTS('좌표는 37.123456, 127.123456입니다. ');
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        assert.ok(harness.requests.length > 0);
+        assert.ok(harness.requests.every((req) => !/37|127|123456/.test(req.body.text)));
+        harness.controller.stopAllAudio();
+    } finally {
+        harness.cleanup();
+    }
+});
+
 test('streaming server TTS pipelines next sentence fetch while previous sentence is still playing', async () => {
     const resolvers = [];
     const harness = createServerTTSTestHarness({
