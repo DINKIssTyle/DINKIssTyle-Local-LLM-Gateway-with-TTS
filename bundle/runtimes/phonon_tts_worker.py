@@ -105,16 +105,23 @@ def synthesize_request(get_engine, request):
     voice = str(request.get('voice') or 'default').strip() or 'default'
     delta = speed_to_duration_delta(request.get('speed', 1.0))
 
-    kwargs = {'voice': voice}
-    if delta != 0.0:
-        kwargs['conditions'] = {'duration_delta': delta}
+    def run_synth(engine, voice_arg):
+        kwargs = {'voice': voice_arg}
+        if delta != 0.0:
+            kwargs['conditions'] = {'duration_delta': delta}
+        try:
+            return engine.synth(text, **kwargs)
+        except TypeError:
+            # Fallback if a checkpoint does not accept conditions on synth().
+            kwargs.pop('conditions', None)
+            return engine.synth(text, **kwargs)
 
     try:
-        audio = tts.synth(text, **kwargs)
-    except TypeError:
-        # Fallback if a checkpoint does not accept conditions on synth().
-        kwargs.pop('conditions', None)
-        audio = tts.synth(text, **kwargs)
+        audio = run_synth(tts, voice)
+    except Exception:
+        # Voices catalog may have been updated on disk after worker startup; reload engine once.
+        tts = get_engine(lang, model_dir, force_reload=True)
+        audio = run_synth(tts, voice)
 
     sample_rate = int(getattr(tts, 'sample_rate', 24000) or 24000)
     pcm_b64, sample_count = encode_pcm_float32(audio)
@@ -144,11 +151,12 @@ def main():
 
     engines = {}
 
-    def get_engine(lang, model_dir):
+    def get_engine(lang, model_dir, force_reload=False):
         key = (lang, model_dir)
-        engine = engines.get(key)
-        if engine is not None:
-            return engine
+        if not force_reload:
+            engine = engines.get(key)
+            if engine is not None:
+                return engine
         kwargs = {'lang': lang}
         if args.voices_dir and os.path.isdir(args.voices_dir):
             kwargs['voice_catalog'] = args.voices_dir

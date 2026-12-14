@@ -22,6 +22,9 @@ import (
 type desktopTaskModel struct {
 	endpoint, token, model, mode, procedure string
 	explicitSkill                           bool
+	timerGraph                              *bool
+	readGraph                               *bool
+	observe                                 func(WorkflowModelCall)
 }
 
 var desktopSkillToolName = regexp.MustCompile(`\bcomputer_[a-z_]+\b`)
@@ -237,8 +240,8 @@ type desktopIntent struct {
 func (m desktopTaskModel) routeIntent(ctx context.Context, question, history string) desktopIntent {
 	var route desktopIntent
 	schema := taskObject(map[string]any{"mode": taskEnum("chat", "desktop"), "request_evidence": taskString(), "text_input_evidence": taskString(), "target_application": taskString()})
-	prompt := `현재 요청이 실행 중인 컴퓨터 화면이나 앱을 직접 확인/조작하라는 요청이면 desktop, 그 외는 chat으로 분류한다. 앱 이름을 언급하거나 사용법을 질문하는 것만으로 desktop이 되지 않는다. 단순히 "화면", "모니터", "창" 같은 단어가 들어가거나 시야·눈 증상, 기기·안경·폰·TV 표시 문제, 원인·해결법·일반 설명을 묻는 요청은 chat이다. 날씨·검색·계산·번역·일반 설명은 chat이다. 이전 대화가 desktop이어도 현재 주제가 바뀌면 chat이다. 같은 앱을 다시 확인하라는 현재 요청은 이전에 완료했더라도 desktop이다. "계속해" 같은 생략된 요청만 이전 작업을 참고한다. desktop이면 request_evidence에 현재 요청의 원문을 그대로 복사하고, chat이면 빈 문자열을 넣는다. 작업 계획은 만들지 않는다.
-Examples: "내일 아침 날씨" -> chat; "컴퓨터 유즈 설명해줘" -> chat; "사파리 사용법 알려줘" -> chat; "화면이 좌우 2개로 보이는데 이런 증상은 뭐야?" -> chat; "모니터 화면이 깜빡이는 이유 알려줘" -> chat; "사파리 열어줘" -> desktop; "LM Studio에서 다운로드 중인 작업이 얼마나 진행됐는지 확인해봐" -> desktop; "현재 화면 내용이 뭐야" -> desktop.` + "\nCurrent request:\n" + question + "\nRecent conversation (reference only):\n" + history
+	prompt := `현재 요청이 실행 중인 컴퓨터 화면이나 앱을 직접 확인/조작하라는 요청이면 desktop, 그 외는 chat으로 분류한다. 앱 이름을 언급하거나 사용법을 질문하는 것만으로 desktop이 되지 않는다. 단순히 "화면", "모니터", "창" 같은 단어가 들어가거나 시야·눈 증상, 기기·안경·폰·TV 표시 문제, 원인·해결법·일반 설명을 묻는 요청은 chat이다. 또한 바탕화면이나 폴더의 파일(이미지·사진·텍스트·문서 등)을 "보여줘", "띄워줘", "열어줘"라고 요청하는 경우, 호스트 컴퓨터의 특정 앱으로 실행해 달라고 명시하지 않았다면 채팅창에 표시할 요청이므로 chat이다. 날씨·검색·계산·번역·일반 설명은 chat이다. 이전 대화가 desktop이어도 현재 주제가 바뀌면 chat이다. 같은 앱을 다시 확인하라는 현재 요청은 이전에 완료했더라도 desktop이다. "계속해" 같은 생략된 요청만 이전 작업을 참고한다. desktop이면 request_evidence에 현재 요청의 원문을 그대로 복사하고, chat이면 빈 문자열을 넣는다. 작업 계획은 만들지 않는다.
+Examples: "내일 아침 날씨" -> chat; "컴퓨터 유즈 설명해줘" -> chat; "사파리 사용법 알려줘" -> chat; "바탕화면의 image.jpg 보여줘" -> chat; "바탕화면에 있는 메모.txt 열어줘" -> chat; "화면이 좌우 2개로 보이는데 이런 증상은 뭐야?" -> chat; "모니터 화면이 깜빡이는 이유 알려줘" -> chat; "사파리 열어줘" -> desktop; "LM Studio에서 다운로드 중인 작업이 얼마나 진행됐는지 확인해봐" -> desktop; "현재 화면 내용이 뭐야" -> desktop.` + "\nCurrent request:\n" + question + "\nRecent conversation (reference only):\n" + history
 	prompt += "\nFor desktop, target_application is the canonical running app name explicitly requested (e.g. Google Chrome), or empty for the current screen. text_input_evidence is empty for any status/content inspection. Only when the user explicitly asks to enter, fill, search within, or write text in a desktop field, quote the exact current instruction authorizing that input; do not infer typing permission from plans, navigation, viewing tabs or checking progress. Never type narration, thoughts or instructions to yourself."
 	if m.explicitSkill {
 		prompt += "\nThe user explicitly selected a desktop skill. Interpret short requests in the scope of that skill. A question about the skill itself is chat; perform no desktop operations for it.\nSelected procedures:\n" + m.procedure

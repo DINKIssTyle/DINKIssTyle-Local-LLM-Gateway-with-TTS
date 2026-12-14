@@ -1238,17 +1238,19 @@ async function handleStreamEvent(json, ctx) {
             updateActivityShell(elementId, { phase: 'working', summary: toolSummary, elapsedMs: procMs });
             setToolCardState(elementId, 'running', '', json.arguments, activeTool, json.recovered === true);
         } else if (eventType === 'tool_call.success') {
-            if ((json.tool || ctx.lastToolCallHtml) === 'create_user_skill') {
+            const completedTool = json.tool || ctx.lastToolCallHtml || '';
+            if (completedTool === 'create_user_skill') {
                 loadSkillCatalog().catch(() => {});
             }
             appendToolEvidenceHistory(elementId, json.evidence);
             setToolCardState(elementId, 'success', getWebEvidenceSummary(elementId) || t('tool.executionFinished'));
-            const postSummary = window.DKSTActivityLabel?.describePostToolActivity?.(config.language) || '';
+            const postSummary = window.DKSTActivityLabel?.describePostToolActivity?.(config.language, completedTool) || '';
             updateActivityShell(elementId, { phase: 'working', summary: postSummary, elapsedMs: procMs });
             syncActivityShellExpandability(elementId);
         } else if (eventType === 'tool_call.failure') {
+            const failedTool = json.tool || ctx.lastToolCallHtml || '';
             setToolCardState(elementId, 'failure', json.reason || t('tool.unknownError'));
-            const postSummary = window.DKSTActivityLabel?.describePostToolActivity?.(config.language) || '';
+            const postSummary = window.DKSTActivityLabel?.describePostToolActivity?.(config.language, failedTool) || '';
             updateActivityShell(elementId, { phase: 'working', summary: postSummary, elapsedMs: procMs });
             syncActivityShellExpandability(elementId);
         }
@@ -5107,7 +5109,7 @@ function applyCurrentChatSessionEvent(entry) {
             if (targetId) {
                 appendToolEvidenceHistory(targetId, payload.evidence);
                 setToolCardState(targetId, 'success', getWebEvidenceSummary(targetId) || t('tool.executionFinished'), null, payload.tool || '');
-                const postSummary = window.DKSTActivityLabel?.describePostToolActivity?.(config.language) || '';
+                const postSummary = window.DKSTActivityLabel?.describePostToolActivity?.(config.language, payload.tool || '') || '';
                 updateActivityShell(targetId, { phase: 'working', summary: postSummary });
             }
             break;
@@ -5116,7 +5118,7 @@ function applyCurrentChatSessionEvent(entry) {
             const targetId = isLocalActiveTurn ? AppState.chat.activeLocalAssistantId : AppState.session.replay.currentAssistantId;
             if (targetId) {
                 setToolCardState(targetId, 'failure', payload.reason || t('tool.unknownError'), null, payload.tool || '');
-                const postSummary = window.DKSTActivityLabel?.describePostToolActivity?.(config.language) || '';
+                const postSummary = window.DKSTActivityLabel?.describePostToolActivity?.(config.language, payload.tool || '') || '';
                 updateActivityShell(targetId, { phase: 'working', summary: postSummary });
             }
             break;
@@ -9039,7 +9041,8 @@ function formatToolDisplayName(toolName = '') {
         list_skills: 'List Skills',
         read_skill: 'Read Skill',
         create_user_skill: 'Create User Skill',
-        attach_image: 'Attach Image'
+        attach_image: 'Attach Image',
+        show_file_in_chat: 'Show File in Chat'
     };
     if (knownLabels[normalized]) {
         return knownLabels[normalized];
@@ -10013,7 +10016,7 @@ function sanitizeAssistantRenderText(text) {
 function stripHiddenAssistantProtocolText(text) {
     let cleanText = String(text || '');
 
-    const appToolNames = 'search_web|search_web_multi|read_web_page|read_buffered_source|read_help|get_current_time|search_memory|read_memory|read_memory_context|delete_memory|save_user_fact|delete_user_fact|naver_search|namu_wiki|get_current_location|execute_command|list_skills|read_skill|create_user_skill|attach_image';
+    const appToolNames = 'search_web|search_web_multi|read_web_page|read_buffered_source|read_help|get_current_time|search_memory|read_memory|read_memory_context|delete_memory|save_user_fact|delete_user_fact|naver_search|namu_wiki|get_current_location|execute_command|list_skills|read_skill|create_user_skill|attach_image|show_file_in_chat';
     const appToolTagPattern = new RegExp(`<\\/?(?:${appToolNames})\\b[^>]*>`, 'gi');
     const containsAppToolTag = new RegExp(`<\\/?(?:${appToolNames})\\b`, 'i').test(cleanText);
 

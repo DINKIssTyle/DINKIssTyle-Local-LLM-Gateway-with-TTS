@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -533,23 +534,220 @@ func runPhononTTSInference(ctx context.Context, text, lang, voice string, speed 
 	return samples, sampleRate, nil
 }
 
-// handlePhononTTSStatus reports installed Phonon 40M language packs and preset voices for browser WebGPU/WASM playback.
+type phononVoiceCatalogEntry struct {
+	Filename string `json:"filename"`
+	Name     string `json:"name"`
+	VoiceID  string `json:"voice_id"`
+	Language string `json:"language"`
+	Locale   string `json:"locale"`
+	Gender   string `json:"gender"`
+}
+
+func normalizePhononVoiceRelPath(raw string) string {
+	cleaned := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "/")
+	if cleaned == "" || strings.Contains(cleaned, "..") {
+		return ""
+	}
+	return cleaned
+}
+
+func resolvePhononVoiceFilePath(voicesDir, rel string) (string, bool) {
+	cleaned := normalizePhononVoiceRelPath(rel)
+	if cleaned == "" {
+		return "", false
+	}
+	absRoot, err := filepath.Abs(voicesDir)
+	if err != nil {
+		return "", false
+	}
+	tryPaths := []string{filepath.Join(absRoot, filepath.FromSlash(cleaned))}
+	if strings.HasPrefix(cleaned, "voices/") {
+		tryPaths = append(tryPaths, filepath.Join(absRoot, filepath.FromSlash(strings.TrimPrefix(cleaned, "voices/"))))
+	} else {
+		tryPaths = append(tryPaths, filepath.Join(absRoot, "voices", filepath.FromSlash(cleaned)))
+	}
+	for _, candidate := range tryPaths {
+		absCandidate, err := filepath.Abs(filepath.Clean(candidate))
+		if err != nil {
+			continue
+		}
+		if !strings.HasPrefix(absCandidate, absRoot+string(filepath.Separator)) {
+			continue
+		}
+		if fileExists(absCandidate) {
+			return absCandidate, true
+		}
+	}
+	return "", false
+}
+
+func discoverPhononVoices(voicesDir, lang string, fallback []phononVoicePreset) []phononVoicePreset {
+	normLang := normalizePhononLang(lang)
+	voicesDir = strings.TrimSpace(voicesDir)
+	if voicesDir == "" {
+		return append([]phononVoicePreset(nil), fallback...)
+	}
+
+	catalogByFile := map[string]phononVoiceCatalogEntry{}
+	var catalogEntries []phononVoiceCatalogEntry
+
+	if f, err := os.Open(filepath.Join(voicesDir, "voices.jsonl")); err == nil {
+		scanner := bufio.NewScanner(f)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var entry phononVoiceCatalogEntry
+			if json.Unmarshal([]byte(line), &entry) != nil {
+				continue
+			}
+			rel := normalizePhononVoiceRelPath(entry.Filename)
+			name := strings.TrimSpace(entry.Name)
+			if rel == "" || name == "" {
+				continue
+			}
+			entry.Filename = rel
+			entry.Name = name
+			catalogEntries = append(catalogEntries, entry)
+			catalogByFile[strings.ToLower(rel)] = entry
+			catalogByFile[strings.ToLower(filepath.Base(rel))] = entry
+		}
+		_ = f.Close()
+	}
+
+	var result []phononVoicePreset
+	seenNames := map[string]bool{}
+	seenFiles := map[string]bool{}
+	addVoice := func(v phononVoicePreset) {
+		name := strings.TrimSpace(v.Name)
+		rel := normalizePhononVoiceRelPath(v.Filename)
+		if name == "" || rel == "" {
+			return
+		}
+		nameKey := strings.ToLower(name)
+		fileKey := strings.ToLower(filepath.Base(rel))
+		if seenNames[nameKey] || seenFiles[fileKey] {
+			return
+		}
+		seenNames[nameKey] = true
+		seenFiles[fileKey] = true
+		result = append(result, phononVoicePreset{
+			Name:     name,
+			Gender:   strings.TrimSpace(v.Gender),
+			Filename: rel,
+		})
+	}
+
+	// 1. Built-in presets that exist on disk (keeps familiar ordering).
+	for _, preset := range fallback {
+		if _, ok := resolvePhononVoiceFilePath(voicesDir, preset.Filename); ok {
+			addVoice(preset)
+		}
+	}
+
+	// 2. Additional voices listed in voices.jsonl for this language whose file exists on disk.
+	var catalogExtras []phononVoicePreset
+	for _, entry := range catalogEntries {
+		entryLang := strings.TrimSpace(entry.Language)
+		if entryLang == "" {
+			entryLang = strings.TrimSpace(entry.Locale)
+		}
+		if entryLang != "" && normalizePhononLang(entryLang) != normLang {
+			continue
+		}
+		if _, ok := resolvePhononVoiceFilePath(voicesDir, entry.Filename); !ok {
+			continue
+		}
+		catalogExtras = append(catalogExtras, phononVoicePreset{
+			Name:     entry.Name,
+			Gender:   entry.Gender,
+			Filename: entry.Filename,
+		})
+	}
+	sort.Slice(catalogExtras, func(i, j int) bool {
+		return strings.ToLower(catalogExtras[i].Name) < strings.ToLower(catalogExtras[j].Name)
+	})
+	for _, v := range catalogExtras {
+		addVoice(v)
+	}
+
+	// 3. Uncatalogued .safetensors files placed directly in phonon-voices/voices/ or phonon-voices/.
+	var customExtras []phononVoicePreset
+	for _, scan := range []struct {
+		dir    string
+		prefix string
+	}{
+		{dir: filepath.Join(voicesDir, "voices"), prefix: "voices/"},
+		{dir: voicesDir, prefix: ""},
+	} {
+		entries, err := os.ReadDir(scan.dir)
+		if err != nil {
+			continue
+		}
+		for _, de := range entries {
+			if de.IsDir() {
+				continue
+			}
+			fname := de.Name()
+			if !strings.HasSuffix(strings.ToLower(fname), ".safetensors") {
+				continue
+			}
+			if strings.EqualFold(fname, "default-voice.safetensors") {
+				continue
+			}
+			if _, cataloged := catalogByFile[strings.ToLower(fname)]; cataloged {
+				continue
+			}
+			rel := scan.prefix + fname
+			if _, cataloged := catalogByFile[strings.ToLower(rel)]; cataloged {
+				continue
+			}
+			stem := strings.TrimSuffix(fname, filepath.Ext(fname))
+			if stem == "" {
+				continue
+			}
+			customExtras = append(customExtras, phononVoicePreset{
+				Name:     stem,
+				Gender:   "",
+				Filename: rel,
+			})
+		}
+	}
+	sort.Slice(customExtras, func(i, j int) bool {
+		return strings.ToLower(customExtras[i].Name) < strings.ToLower(customExtras[j].Name)
+	})
+	for _, v := range customExtras {
+		addVoice(v)
+	}
+
+	// If no voice files exist on disk yet (e.g. before model download), return the built-in presets.
+	if len(result) == 0 {
+		return append([]phononVoicePreset(nil), fallback...)
+	}
+	return result
+}
+
+// handlePhononTTSStatus reports installed Phonon 40M language packs and available voices for browser WebGPU/WASM and settings UI.
 func handlePhononTTSStatus() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		voicesDir := getWritablePhononVoicesDir()
 		langs := map[string]any{}
 		for _, key := range []string{phononModelKeyKo, phononModelKeyEn, phononModelKeyJa} {
 			meta := phononModelCatalog[key]
 			langs[meta.Lang] = map[string]any{
 				"installed": hasRequiredPhononModelFiles(meta.Lang),
 				"modelBase": fmt.Sprintf("/__tts-model/phonon/%s/", meta.Lang),
-				"voices":    meta.Voices,
+				"voices":    discoverPhononVoices(voicesDir, meta.Lang, meta.Voices),
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
 		json.NewEncoder(w).Encode(map[string]any{
 			"languages":  langs,
 			"voicesBase": "/__tts-model/phonon/voices/",
@@ -600,8 +798,17 @@ func handlePhononTTSAsset() http.HandlerFunc {
 			return
 		}
 		if !fileExists(absTarget) {
-			http.NotFound(w, r)
-			return
+			if strings.HasPrefix(rel, "voices/") {
+				if fallbackTarget, ok := resolvePhononVoiceFilePath(rootDir, rel); ok {
+					absTarget = fallbackTarget
+				} else {
+					http.NotFound(w, r)
+					return
+				}
+			} else {
+				http.NotFound(w, r)
+				return
+			}
 		}
 
 		w.Header().Set("Cache-Control", "public, max-age=3600")

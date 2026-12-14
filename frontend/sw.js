@@ -3,7 +3,8 @@
  * Copyright (C) 2026 DINKI'ssTyle. All rights reserved.
  */
 
-const CACHE_NAME = 'dkst-chat-v86';
+const CACHE_NAME = 'dkst-chat-v91';
+const PRESERVED_CACHES = new Set([CACHE_NAME, 'dkst-phonon-voices-v1']);
 const ASSETS = [
     '/',
     '/index.html',
@@ -12,7 +13,7 @@ const ASSETS = [
     '/web.html?v=52',
     '/fonts.css?v=2',
     '/styles/tokens.css?v=2',
-    '/style.css?v=28',
+    '/style.css?v=30',
     '/styles/cards.css?v=6',
     '/icons.css?v=5',
     '/app-utils.js?v=4',
@@ -21,7 +22,8 @@ const ASSETS = [
     '/app-saved-library.js?v=2',
     '/app-models.js?v=2',
     '/supertonic3.js?v=3',
-    '/app-tts.js?v=17',
+    '/phonon-tts.js?v=3',
+    '/app-tts.js?v=20',
     '/vendor/supertonic3-worker.js',
     '/app-session.js?v=3',
     '/app-cards.js?v=1',
@@ -29,10 +31,11 @@ const ASSETS = [
     '/app-chat-streaming.js?v=3',
     '/app-chat-ui.js?v=3',
     '/app-progress-ui.js?v=1',
-    '/app-activity-label.js?v=2',
+    '/app-activity-label.js?v=3',
     '/app-mic.js?v=6',
+    '/app-image-viewer.js?v=1',
     '/haptics.js',
-    '/app.js?v=60',
+    '/app.js?v=62',
     '/icons.css',
     '/public/icon-512.png',
     '/site.webmanifest',
@@ -87,7 +90,7 @@ self.addEventListener('activate', event => {
     event.waitUntil(
         caches.keys().then(keys => {
             return Promise.all(
-                keys.filter(key => key !== CACHE_NAME)
+                keys.filter(key => !PRESERVED_CACHES.has(key))
                     .map(key => caches.delete(key))
             );
         })

@@ -26,6 +26,7 @@ var coreAlwaysOnTools = map[string]bool{
 	"list_skills":          true,
 	"read_help":            true,
 	"attach_image":         true,
+	"show_file_in_chat":    true,
 }
 
 var knownManagedDomainTools = map[string]string{

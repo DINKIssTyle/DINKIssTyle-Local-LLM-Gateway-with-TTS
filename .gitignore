@@ -9,6 +9,10 @@ dinkisstyle-chat-test-context
 note/
 all_funcs.txt
 *_test.go
+!internal/chatharness/timer_graph_test.go
+!internal/core/workflow_timers_test.go
+!internal/core/workflow_reads_test.go
+!internal/scheduler/operations_test.go
 !internal/core/tts_chunk_test.go
 !internal/chatharness/response_id_test.go
 !internal/chatharness/provider_tools_test.go

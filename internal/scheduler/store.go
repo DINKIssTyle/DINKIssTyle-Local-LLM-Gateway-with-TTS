@@ -112,8 +112,22 @@ type PushSubscription struct {
 	LastSuccessAt string `json:"last_success_at,omitempty"`
 }
 
+type sqlRunner interface {
+	Exec(string, ...any) (sql.Result, error)
+	Query(string, ...any) (*sql.Rows, error)
+	QueryRow(string, ...any) *sql.Row
+}
+
 type store struct {
 	db *sql.DB
+	tx *sql.Tx
+}
+
+func (s *store) conn() sqlRunner {
+	if s.tx != nil {
+		return s.tx
+	}
+	return s.db
 }
 
 func openStore(dbPath string) (*store, error) {
@@ -172,6 +186,16 @@ CREATE TABLE IF NOT EXISTS timers (
 
 CREATE INDEX IF NOT EXISTS idx_timers_user_next ON timers(user_id, next_run_at);
 CREATE INDEX IF NOT EXISTS idx_timers_enabled_next ON timers(enabled, next_run_at);
+
+CREATE TABLE IF NOT EXISTS timer_operations (
+ user_id TEXT NOT NULL,
+ operation_id TEXT NOT NULL,
+ tool TEXT NOT NULL,
+ arguments TEXT NOT NULL,
+ result TEXT NOT NULL,
+ created_at TEXT NOT NULL,
+ PRIMARY KEY (user_id, operation_id)
+);
 
 CREATE TABLE IF NOT EXISTS push_subscriptions (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -279,7 +303,7 @@ func scanTimer(scanner interface {
 const timerSelectCols = `id, user_id, title, prompt, mode, model_id, enabled, timezone, run_at, next_run_at, repeat_type, repeat_interval, repeat_weekdays, start_date, end_date, last_run_at, last_status, last_error, created_by, created_at, updated_at`
 
 func (s *store) insertTimer(t Timer) error {
-	_, err := s.db.Exec(
+	_, err := s.conn().Exec(
 		`INSERT INTO timers (`+timerSelectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.UserID, t.Title, t.Prompt, t.Mode, t.ModelID, boolToInt(t.Enabled),
 		t.Timezone, t.RunAt, t.NextRunAt, t.RepeatType, t.RepeatInterval,
@@ -290,7 +314,7 @@ func (s *store) insertTimer(t Timer) error {
 }
 
 func (s *store) updateTimer(t Timer) error {
-	res, err := s.db.Exec(
+	res, err := s.conn().Exec(
 		`UPDATE timers SET title=?, prompt=?, mode=?, model_id=?, enabled=?, timezone=?, run_at=?, next_run_at=?, repeat_type=?, repeat_interval=?, repeat_weekdays=?, start_date=?, end_date=?, last_run_at=?, last_status=?, last_error=?, updated_at=? WHERE id=? AND user_id=?`,
 		t.Title, t.Prompt, t.Mode, t.ModelID, boolToInt(t.Enabled),
 		t.Timezone, t.RunAt, t.NextRunAt, t.RepeatType, t.RepeatInterval,
@@ -313,9 +337,9 @@ func (s *store) deleteTimer(userID, id string) error {
 		err error
 	)
 	if strings.TrimSpace(userID) == "" {
-		res, err = s.db.Exec(`DELETE FROM timers WHERE id=?`, id)
+		res, err = s.conn().Exec(`DELETE FROM timers WHERE id=?`, id)
 	} else {
-		res, err = s.db.Exec(`DELETE FROM timers WHERE id=? AND user_id=?`, id, userID)
+		res, err = s.conn().Exec(`DELETE FROM timers WHERE id=? AND user_id=?`, id, userID)
 	}
 	if err != nil {
 		return err
@@ -330,9 +354,9 @@ func (s *store) deleteTimer(userID, id string) error {
 func (s *store) getTimer(userID, id string) (Timer, error) {
 	var row *sql.Row
 	if strings.TrimSpace(userID) == "" {
-		row = s.db.QueryRow(`SELECT `+timerSelectCols+` FROM timers WHERE id=?`, id)
+		row = s.conn().QueryRow(`SELECT `+timerSelectCols+` FROM timers WHERE id=?`, id)
 	} else {
-		row = s.db.QueryRow(`SELECT `+timerSelectCols+` FROM timers WHERE id=? AND user_id=?`, id, userID)
+		row = s.conn().QueryRow(`SELECT `+timerSelectCols+` FROM timers WHERE id=? AND user_id=?`, id, userID)
 	}
 	t, err := scanTimer(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -347,7 +371,7 @@ func (s *store) listTimersByUser(userID string, includeDisabled bool) ([]Timer, 
 		query += ` AND enabled=1`
 	}
 	query += ` ORDER BY next_run_at ASC, created_at ASC`
-	rows, err := s.db.Query(query, userID)
+	rows, err := s.conn().Query(query, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -364,7 +388,7 @@ func (s *store) listTimersByUser(userID string, includeDisabled bool) ([]Timer, 
 }
 
 func (s *store) listEnabledTimers() ([]Timer, error) {
-	rows, err := s.db.Query(`SELECT ` + timerSelectCols + ` FROM timers WHERE enabled=1 ORDER BY next_run_at ASC`)
+	rows, err := s.conn().Query(`SELECT ` + timerSelectCols + ` FROM timers WHERE enabled=1 ORDER BY next_run_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +406,7 @@ func (s *store) listEnabledTimers() ([]Timer, error) {
 
 func (s *store) upsertPushSubscription(sub PushSubscription) error {
 	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := s.db.Exec(
+	_, err := s.conn().Exec(
 		`INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent, created_at, updated_at, last_success_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, '')
 		 ON CONFLICT(endpoint) DO UPDATE SET
@@ -398,21 +422,21 @@ func (s *store) upsertPushSubscription(sub PushSubscription) error {
 
 func (s *store) deletePushSubscription(userID, endpoint string) error {
 	if strings.TrimSpace(userID) == "" {
-		_, err := s.db.Exec(`DELETE FROM push_subscriptions WHERE endpoint=?`, endpoint)
+		_, err := s.conn().Exec(`DELETE FROM push_subscriptions WHERE endpoint=?`, endpoint)
 		return err
 	}
-	_, err := s.db.Exec(`DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?`, userID, endpoint)
+	_, err := s.conn().Exec(`DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?`, userID, endpoint)
 	return err
 }
 
 func (s *store) markPushSubscriptionSuccess(endpoint string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := s.db.Exec(`UPDATE push_subscriptions SET last_success_at=?, updated_at=? WHERE endpoint=?`, now, now, endpoint)
+	_, err := s.conn().Exec(`UPDATE push_subscriptions SET last_success_at=?, updated_at=? WHERE endpoint=?`, now, now, endpoint)
 	return err
 }
 
 func (s *store) listPushSubscriptions(userID string) ([]PushSubscription, error) {
-	rows, err := s.db.Query(
+	rows, err := s.conn().Query(
 		`SELECT id, user_id, endpoint, p256dh, auth, user_agent, created_at, updated_at, last_success_at
 		 FROM push_subscriptions WHERE user_id=? ORDER BY updated_at DESC`,
 		userID,

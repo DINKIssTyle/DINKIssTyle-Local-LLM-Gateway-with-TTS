@@ -71,7 +71,7 @@ DKST LLM Chat Server는 모델 공급자에 도구 실행을 위임하지 않습
 ### 주요 내장 도구 목록 (Built-in Tools)
 - **웹 및 정보 검색:** `search_web`, `search_web_multi`, `read_web_page`(전용 Chromium 사용 가능), `read_buffered_source`, `naver_search`, `namu_wiki`, `read_help`, `get_current_time`, `get_current_location`(일회성 위치 전달 지원)
 - **메모리·대화·전사문:** `search_memory`, `read_memory`, `read_memory_context`, `delete_memory`, `save_user_fact`, `delete_user_fact`, `read_session_turn`, `search_transcripts`, `read_transcripts`
-- **시스템 및 미디어:** `execute_command`(OS별 제한·금지 명령어/디렉터리 정책 적용), `attach_image`(채팅 응답에 이미지 첨부)
+- **시스템 및 미디어:** `execute_command`(OS별 제한·금지 명령어/디렉터리 정책 적용), `attach_image`(채팅 응답에 이미지 첨부), `show_file_in_chat`(로컬 이미지·마크다운·텍스트·코드 파일을 호스트 앱 대신 채팅창에 직접 표시)
 - **타이머 및 예약:** `create_timer`, `list_timers`, `update_timer`, `delete_timer`
 - **스킬 관리:** `list_skills`, `read_skill`, `create_user_skill`
 - **Google 연동 (읽기 전용):** `gmail_search`, `gmail_read`, `google_drive_search`, `google_drive_read`, `google_calendar_list`, `google_calendar_search`, `google_calendar_read`

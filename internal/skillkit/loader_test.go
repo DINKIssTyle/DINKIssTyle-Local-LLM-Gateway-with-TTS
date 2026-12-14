@@ -40,6 +40,26 @@ func TestComputerSkillFitsBundledBudgetAndCompactDiscovery(t *testing.T) {
 	}
 }
 
+func TestChatFileDisplaySkillLoadsAndTriggers(t *testing.T) {
+	builtin := filepath.Join("..", "..", "bundle", "skills", "builtin")
+	for _, query := range []string{"바탕화면의 image.jpg 보여줘", "메모 파일 채팅창에 띄워줘", "Show ~/Desktop/photo.png"} {
+		result := LoadAndCompile(Config{BuiltinDir: builtin, CompactDiscovery: true}, query)
+		if len(result.Diagnostics) > 0 {
+			t.Fatalf("invalid bundled skill diagnostics: %#v", result.Diagnostics)
+		}
+		found := false
+		for _, skill := range result.Available {
+			if skill.Name == "chat-file-display" {
+				found = true
+				break
+			}
+		}
+		if !found || !strings.Contains(result.Prompt, "show_file_in_chat") {
+			t.Fatalf("chat-file-display skill missing for %q", query)
+		}
+	}
+}
+
 func TestLoadAndCompileSelectsRelevantKoreanWeatherSkill(t *testing.T) {
 	builtin := t.TempDir()
 	writeTestSkill(t, builtin, "msn-weather-current",

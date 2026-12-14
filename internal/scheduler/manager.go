@@ -46,13 +46,18 @@ type Manager struct {
 
 // NewManager opens (or creates) the scheduler SQLite database at dbPath.
 func NewManager(dbPath string) (*Manager, error) {
+	return NewManagerWithClock(dbPath, time.Now)
+}
+
+// NewManagerWithClock allows isolated deterministic workflow evaluation.
+func NewManagerWithClock(dbPath string, clock func() time.Time) (*Manager, error) {
 	st, err := openStore(dbPath)
 	if err != nil {
 		return nil, err
 	}
 	return &Manager{
 		store:             st,
-		nowFunc:           time.Now,
+		nowFunc:           clock,
 		missedGraceWindow: defaultMissedGraceWindow,
 		notifyCh:          make(chan struct{}, 1),
 		inFlight:          make(map[string]bool),
@@ -289,9 +294,10 @@ func (m *Manager) Update(userID, id string, req UpdateRequest) (Timer, error) {
 		return Timer{}, fmt.Errorf("%w: user_id and id are required", ErrInvalid)
 	}
 
+	now := m.now()
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	existing, err := m.store.getTimer(userID, id)
-	m.mu.Unlock()
 	if err != nil {
 		return Timer{}, err
 	}
@@ -361,7 +367,7 @@ func (m *Manager) Update(userID, id string, req UpdateRequest) (Timer, error) {
 	}
 
 	loc := ResolveLocation(existing.Timezone)
-	now := m.now().In(loc)
+	now = now.In(loc)
 
 	if req.DelaySeconds != nil && *req.DelaySeconds > 0 {
 		existing.RunAt = now.Add(time.Duration(*req.DelaySeconds) * time.Second).Format(time.RFC3339)
@@ -382,9 +388,7 @@ func (m *Manager) Update(userID, id string, req UpdateRequest) (Timer, error) {
 	existing.NextRunAt = nextRun.UTC().Format(time.RFC3339)
 	existing.UpdatedAt = now.UTC().Format(time.RFC3339)
 
-	m.mu.Lock()
 	err = m.store.updateTimer(existing)
-	m.mu.Unlock()
 	if err != nil {
 		return Timer{}, err
 	}
@@ -401,6 +405,21 @@ func (m *Manager) Delete(userID, id string) error {
 		m.wake()
 	}
 	return err
+}
+
+// deleteUnchanged prevents a due/expired snapshot from deleting a timer that
+// the user rescheduled while the scheduler was processing that snapshot.
+func (m *Manager) deleteUnchanged(snapshot Timer) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	current, err := m.store.getTimer(snapshot.UserID, snapshot.ID)
+	if err != nil {
+		return err
+	}
+	if TimerVersion(current) != TimerVersion(snapshot) {
+		return ErrOperationConflict
+	}
+	return m.store.deleteTimer(snapshot.UserID, snapshot.ID)
 }
 
 // Get returns a single timer.
@@ -448,7 +467,12 @@ func (m *Manager) TriggerNow(ctx context.Context, userID, id string) (ExecutionR
 		}
 	}
 	m.mu.Lock()
-	_ = m.store.updateTimer(t)
+	// Preserve configuration changed while the executor or notifier was running.
+	if latest, err := m.store.getTimer(t.UserID, t.ID); err == nil {
+		latest.LastRunAt, latest.UpdatedAt = t.LastRunAt, t.UpdatedAt
+		latest.LastStatus, latest.LastError = t.LastStatus, t.LastError
+		_ = m.store.updateTimer(latest)
+	}
 	m.mu.Unlock()
 	return res, runErr
 }
@@ -530,7 +554,7 @@ func (m *Manager) processDue(ctx context.Context) time.Duration {
 		if err != nil {
 			// Invalid next_run_at: try recomputing or remove if one-shot.
 			if t.RepeatType == RepeatNone {
-				_ = m.Delete(t.UserID, t.ID)
+				_ = m.deleteUnchanged(t)
 			}
 			continue
 		}
@@ -549,19 +573,23 @@ func (m *Manager) processDue(ctx context.Context) time.Duration {
 			// Missed beyond grace window.
 			if t.RepeatType == RepeatNone {
 				log.Printf("[Scheduler] Auto-removing expired one-shot timer %s (%s), missed by %s", t.ID, t.Title, overdue.Round(time.Second))
-				_ = m.Delete(t.UserID, t.ID)
+				_ = m.deleteUnchanged(t)
 				continue
 			}
 			nextRun, ok := ComputeNextRun(t, now)
 			if !ok {
 				log.Printf("[Scheduler] Auto-removing completed recurring timer %s (%s) past end_date", t.ID, t.Title)
-				_ = m.Delete(t.UserID, t.ID)
+				_ = m.deleteUnchanged(t)
 				continue
 			}
+			snapshot := t
 			t.NextRunAt = nextRun.UTC().Format(time.RFC3339)
 			t.UpdatedAt = now.UTC().Format(time.RFC3339)
 			m.mu.Lock()
-			_ = m.store.updateTimer(t)
+			current, readErr := m.store.getTimer(t.UserID, t.ID)
+			if readErr == nil && TimerVersion(current) == TimerVersion(snapshot) {
+				_ = m.store.updateTimer(t)
+			}
 			m.mu.Unlock()
 			if d := nextRun.Sub(now); d > 0 && d < nextWait {
 				nextWait = d
@@ -571,6 +599,11 @@ func (m *Manager) processDue(ctx context.Context) time.Duration {
 
 		// Dispatch in a goroutine with in-flight deduplication.
 		m.mu.Lock()
+		current, readErr := m.store.getTimer(t.UserID, t.ID)
+		if readErr != nil || TimerVersion(current) != TimerVersion(t) {
+			m.mu.Unlock()
+			continue
+		}
 		if m.inFlight[t.ID] {
 			m.mu.Unlock()
 			continue
@@ -618,9 +651,7 @@ func (m *Manager) runDueTimer(ctx context.Context, t Timer) {
 	now := m.now()
 	if t.RepeatType == "" || t.RepeatType == RepeatNone {
 		// One-shot timer: remove automatically after execution.
-		m.mu.Lock()
-		_ = m.store.deleteTimer(t.UserID, t.ID)
-		m.mu.Unlock()
+		_ = m.deleteUnchanged(t)
 		return
 	}
 
@@ -628,9 +659,7 @@ func (m *Manager) runDueTimer(ctx context.Context, t Timer) {
 	nextRun, ok := ComputeNextRun(t, now)
 	if !ok {
 		log.Printf("[Scheduler] Recurring timer %s (%s) reached end_date; removing", t.ID, t.Title)
-		m.mu.Lock()
-		_ = m.store.deleteTimer(t.UserID, t.ID)
-		m.mu.Unlock()
+		_ = m.deleteUnchanged(t)
 		return
 	}
 

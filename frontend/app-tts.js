@@ -973,16 +973,109 @@
             }
         }
 
+        let phononVoiceRefreshSeq = 0;
+        let phononSyncButtonBound = false;
+
+        function setPhononSyncStatus(message, isError = false) {
+            const statusEl = global.document?.getElementById?.('phonon-voice-sync-status');
+            if (!statusEl) return;
+            if (!message) {
+                statusEl.textContent = '';
+                statusEl.style.display = 'none';
+                statusEl.classList.remove('is-error');
+                return;
+            }
+            statusEl.textContent = message;
+            statusEl.style.display = 'block';
+            statusEl.classList.toggle('is-error', !!isError);
+        }
+
+        async function syncPhononVoicesNow() {
+            const btn = global.document?.getElementById?.('btn-sync-phonon-voices');
+            const select = global.document?.getElementById?.('cfg-phonon-voice');
+            if (!global.DKSTPhononTTS?.syncVoices) return;
+
+            if (btn) {
+                btn.disabled = true;
+                btn.classList.add('is-syncing');
+            }
+            setPhononSyncStatus(t('setting.phononVoice.syncing', '서버에서 목소리 목록과 파일을 동기화하는 중...'), false);
+            try {
+                const normLang = global.DKSTPhononTTS.normalizePhononLang?.(config.ttsLang || 'ko') || 'ko';
+                const result = await global.DKSTPhononTTS.syncVoices({
+                    lang: normLang,
+                    cacheAssets: true,
+                });
+                if (select && result?.voicesByLang?.[normLang]) {
+                    renderPhononVoiceSelect(select, result.voicesByLang[normLang], true);
+                }
+                const count = result?.totalOptions ?? 1;
+                const cached = result?.cachedCount ?? 0;
+                const doneMsg = cached > 0
+                    ? t('setting.phononVoice.syncDoneCached', `목소리 ${count}개 동기화 완료 (오프라인 캐시 ${cached}개)`).replace('{count}', String(count)).replace('{cached}', String(cached))
+                    : t('setting.phononVoice.syncDone', `목소리 ${count}개 동기화 완료`).replace('{count}', String(count));
+                setPhononSyncStatus(doneMsg, false);
+            } catch (err) {
+                setPhononSyncStatus(t('setting.phononVoice.syncFailed', '목소리 동기화에 실패했습니다. 서버 연결을 확인해 주세요.'), true);
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.classList.remove('is-syncing');
+                }
+            }
+        }
+
+        function bindPhononVoiceSyncButton() {
+            if (phononSyncButtonBound) return;
+            const btn = global.document?.getElementById?.('btn-sync-phonon-voices');
+            if (!btn) return;
+            phononSyncButtonBound = true;
+            btn.addEventListener('click', () => {
+                syncPhononVoicesNow();
+            });
+        }
+
+        function renderPhononVoiceSelect(select, presets, allowFallbackReset) {
+            const current = config.phononVoice || 'default';
+            const list = Array.isArray(presets) && presets.length > 0
+                ? presets.slice()
+                : [{ id: 'default', label: 'Default' }];
+            const hasCurrent = list.some((v) => v.id === current);
+            if (!hasCurrent && !allowFallbackReset && current !== 'default') {
+                list.push({ id: current, label: current });
+            }
+            const escapeHtml = global.DKSTAppUtils?.escapeHtml || ((s) => String(s ?? ''));
+            const escapeAttr = global.DKSTAppUtils?.escapeAttr || ((s) => String(s ?? ''));
+            select.innerHTML = list
+                .map((v) => `<option value="${escapeAttr(v.id)}">${escapeHtml(v.label)}</option>`)
+                .join('');
+            select.value = (hasCurrent || !allowFallbackReset) ? current : 'default';
+            if (allowFallbackReset) {
+                config.phononVoice = select.value;
+            }
+        }
+
         function populatePhononVoiceOptions() {
+            bindPhononVoiceSyncButton();
             const select = global.document?.getElementById?.('cfg-phonon-voice');
             if (!select) return;
             const normLang = global.DKSTPhononTTS?.normalizePhononLang?.(config.ttsLang || 'ko') || 'ko';
-            const presets = global.DKSTPhononTTS?.PHONON_VOICES_BY_LANG?.[normLang] || [{ id: 'default', label: 'Default' }];
-            const current = config.phononVoice || 'default';
-            select.innerHTML = presets.map((v) => `<option value="${v.id}">${v.label}</option>`).join('');
-            const hasCurrent = presets.some((v) => v.id === current);
-            select.value = hasCurrent ? current : 'default';
-            config.phononVoice = select.value;
+            const initialPresets = global.DKSTPhononTTS?.getCachedVoicesForLang?.(normLang)
+                || global.DKSTPhononTTS?.PHONON_VOICES_BY_LANG?.[normLang]
+                || [{ id: 'default', label: 'Default' }];
+            const hasAsyncFetcher = typeof global.DKSTPhononTTS?.fetchVoicesByLang === 'function';
+            renderPhononVoiceSelect(select, initialPresets, !hasAsyncFetcher);
+
+            if (!hasAsyncFetcher) return;
+            const seq = ++phononVoiceRefreshSeq;
+            global.DKSTPhononTTS.fetchVoicesByLang(true).then((voicesByLang) => {
+                if (seq !== phononVoiceRefreshSeq) return;
+                const currentSelect = global.document?.getElementById?.('cfg-phonon-voice');
+                if (!currentSelect) return;
+                const latestLang = global.DKSTPhononTTS?.normalizePhononLang?.(config.ttsLang || 'ko') || 'ko';
+                const livePresets = voicesByLang?.[latestLang] || initialPresets;
+                renderPhononVoiceSelect(currentSelect, livePresets, true);
+            }).catch(() => {});
         }
 
         function updateTTSSettingsVisibility() {

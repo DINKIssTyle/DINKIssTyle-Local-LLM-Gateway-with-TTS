@@ -23,10 +23,38 @@ type TimerAccess interface {
 	Delete(userID, id string) error
 }
 
+type TimerOperationContext struct {
+	ID              string
+	ExpectedVersion string
+}
+
+// DurableTimerAccess is optional for legacy tool clients; guarded workflows
+// require it so both fast and slow paths share the same mutation receipts.
+type DurableTimerAccess interface {
+	TimerAccess
+	ApplyOperation(context.Context, string, scheduler.TimerOperation) (scheduler.OperationResult, error)
+	GetOperation(string, string) (scheduler.OperationResult, error)
+	Get(string, string) (scheduler.Timer, error)
+}
+
+func applyTimerOperation(ctx context.Context, exec ExecutionContext, tool string, args json.RawMessage) (Result, error) {
+	access, ok := exec.Timer.(DurableTimerAccess)
+	if !ok {
+		return Result{IsError: true}, fmt.Errorf("durable timer operations unavailable; no change executed")
+	}
+	op, err := access.ApplyOperation(ctx, exec.UserID, scheduler.TimerOperation{ID: exec.TimerOperation.ID, Tool: tool, Arguments: args, ExpectedVersion: exec.TimerOperation.ExpectedVersion})
+	if err != nil {
+		return Result{IsError: true}, err
+	}
+	b, err := json.Marshal(op)
+	return Result{Content: string(b), Meta: map[string]any{"timer_operation": op}}, err
+}
+
 // TimerToolNames lists all gateway timer tool names for permission grouping.
 var TimerToolNames = []string{
 	"create_timer",
 	"list_timers",
+	"get_timer_operation",
 	"update_timer",
 	"delete_timer",
 }
@@ -68,6 +96,31 @@ func registerTimerTools(r *Registry) {
 	}
 
 	specs := []spec{
+		{
+			name:        "get_timer_operation",
+			description: "Read the durable result of a timer operation using the operation_id from a workflow receipt/error. This reports whether that exact mutation committed, even if a one-shot timer has since fired. It does not repeat the mutation or prove the timer still exists.",
+			required:    []string{"operation_id"},
+			properties:  map[string]any{"operation_id": str("Operation ID from an actual timer execution receipt or error.")},
+			meta:        Metadata{Category: "timer", ReadOnly: true, ParallelSafe: true},
+			handler: func(ctx context.Context, exec ExecutionContext, args json.RawMessage) (Result, error) {
+				access, ok := exec.Timer.(DurableTimerAccess)
+				if !ok {
+					return Result{IsError: true}, fmt.Errorf("durable timer operations unavailable")
+				}
+				var input struct {
+					ID string `json:"operation_id"`
+				}
+				if err := json.Unmarshal(args, &input); err != nil {
+					return Result{IsError: true}, err
+				}
+				receipt, err := access.GetOperation(exec.UserID, input.ID)
+				if err != nil {
+					return Result{IsError: true}, err
+				}
+				b, err := json.Marshal(receipt)
+				return Result{Content: string(b)}, err
+			},
+		},
 		{
 			name:        "create_timer",
 			description: "Schedule a gateway timer so the assistant wakes up at a future time (or on a recurring schedule) to execute a prompt or send a proactive reminder via PWA/Web Push. Use delay_minutes/delay_seconds for relative requests like 'in 30 minutes', or run_at ('YYYY-MM-DD HH:MM' in local time or RFC3339) for specific dates/times. One-shot timers are automatically removed after firing.",
@@ -160,7 +213,10 @@ func formatLocalTime(rfc3339 string) string {
 	return t.In(time.Local).Format("2006-01-02 15:04:05 MST")
 }
 
-func handleCreateTimer(_ context.Context, execCtx ExecutionContext, arguments json.RawMessage) (Result, error) {
+func handleCreateTimer(ctx context.Context, execCtx ExecutionContext, arguments json.RawMessage) (Result, error) {
+	if execCtx.TimerOperation != nil {
+		return applyTimerOperation(ctx, execCtx, "create_timer", arguments)
+	}
 	if execCtx.Timer == nil {
 		return Result{IsError: true, Content: "Timer service is not available."}, fmt.Errorf("timer service unavailable")
 	}
@@ -219,7 +275,10 @@ func handleListTimers(_ context.Context, execCtx ExecutionContext, arguments jso
 	return Result{Content: string(b)}, nil
 }
 
-func handleUpdateTimer(_ context.Context, execCtx ExecutionContext, arguments json.RawMessage) (Result, error) {
+func handleUpdateTimer(ctx context.Context, execCtx ExecutionContext, arguments json.RawMessage) (Result, error) {
+	if execCtx.TimerOperation != nil {
+		return applyTimerOperation(ctx, execCtx, "update_timer", arguments)
+	}
 	if execCtx.Timer == nil {
 		return Result{IsError: true, Content: "Timer service is not available."}, fmt.Errorf("timer service unavailable")
 	}
@@ -243,7 +302,10 @@ func handleUpdateTimer(_ context.Context, execCtx ExecutionContext, arguments js
 	return Result{Content: string(b)}, nil
 }
 
-func handleDeleteTimer(_ context.Context, execCtx ExecutionContext, arguments json.RawMessage) (Result, error) {
+func handleDeleteTimer(ctx context.Context, execCtx ExecutionContext, arguments json.RawMessage) (Result, error) {
+	if execCtx.TimerOperation != nil {
+		return applyTimerOperation(ctx, execCtx, "delete_timer", arguments)
+	}
 	if execCtx.Timer == nil {
 		return Result{IsError: true, Content: "Timer service is not available."}, fmt.Errorf("timer service unavailable")
 	}

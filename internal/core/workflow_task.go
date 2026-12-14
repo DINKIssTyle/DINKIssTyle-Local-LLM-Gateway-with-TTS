@@ -28,6 +28,8 @@ func workflowTrace(stage, message string, details map[string]any) {
 
 func workflowToolDomain(name string) string {
 	switch strings.TrimSpace(name) {
+	case "create_timer", "list_timers", "get_timer_operation", "update_timer", "delete_timer":
+		return "timer"
 	case "gmail_search", "gmail_read":
 		return "gmail"
 	case "google_calendar_list", "google_calendar_search", "google_calendar_read":
@@ -38,7 +40,15 @@ func workflowToolDomain(name string) string {
 		return "web"
 	case "search_memory", "read_memory", "read_memory_context", "read_user_document":
 		return "memory"
-	case "execute_command", "attach_image":
+	case "read_help", "even_web_list_sites", "even_web_list_articles", "even_web_search_articles", "even_web_get_article":
+		return "web"
+	case "get_current_time", "get_current_location":
+		return "context"
+	case "list_skills", "read_skill":
+		return "skills"
+	case "read_session_turn":
+		return "memory"
+	case "execute_command", "attach_image", "show_file_in_chat":
 		return "system"
 	default:
 		if strings.Contains(name, "transcript") {
@@ -62,6 +72,7 @@ func workflowActiveDomains(tools []promptkit.ToolDefinition) map[string]bool {
 }
 
 var workflowDomainCues = map[string][]string{
+	"timer":      {"타이머", "알림", "리마인더", "timer", "reminder"},
 	"gmail":      {"이메일", "메일", "지메일", "gmail", "inbox", "받은편지", "받은 편지", "email"},
 	"calendar":   {"캘린더", "달력", "일정", "스케줄", "빈 시간", "비어 있는 시간", "calendar", "schedule", "free time"},
 	"drive":      {"드라이브", "구글 문서", "스프레드시트", "google drive", "gdrive", "google docs", "spreadsheet"},
@@ -223,6 +234,19 @@ func workflowInputCandidate(question string, tools []promptkit.ToolDefinition) b
 		return false
 	}
 	lower := strings.ToLower(trimmed)
+	if activeDomains["timer"] {
+		hasTimer := false
+		for _, cue := range workflowDomainCues["timer"] {
+			hasTimer = hasTimer || strings.Contains(lower, cue)
+		}
+		if hasTimer {
+			for _, cue := range []string{"수정", "변경", "삭제", "취소", "update", "change", "delete", "cancel", "각각", "두 개", "2개", "두개", "여러", "each", "both"} {
+				if strings.Contains(lower, cue) {
+					return true
+				}
+			}
+		}
+	}
 	if hasMultiEntityBatchStructure(trimmed, lower) {
 		return true
 	}
@@ -565,7 +589,14 @@ func (m desktopTaskModel) synthesizeWorkflowFallback(ctx context.Context, questi
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-DKST-Task-Phase", "workflow_fallback")
 	applyLLMAuthHeaders(req, m.mode, m.token, false)
+	started := time.Now()
+	var metricRaw []byte
 	resp, err := (&http.Client{Timeout: 120 * time.Second}).Do(req)
+	status := 0
+	if resp != nil {
+		status = resp.StatusCode
+	}
+	defer func() { m.observeResponse("workflow_fallback", metricRaw, time.Since(started), status, err) }()
 	if err != nil {
 		workflowTrace("workflow.fallback_error", "Plain-text fallback synthesis failed", map[string]any{"error": err.Error()})
 		return ""
@@ -575,6 +606,7 @@ func (m desktopTaskModel) synthesizeWorkflowFallback(ctx context.Context, questi
 		return ""
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	metricRaw = raw
 	if err != nil {
 		return ""
 	}
@@ -651,6 +683,9 @@ If a single tool call or ordinary conversation can answer the request directly, 
 Otherwise set workflow_required=true and create 2 to 6 concise, concrete tool-backed steps (e.g. one step per entity/source when looking up multiple items individually) with observable done_when criteria in the user's language.
 Do not include "summarize" or "report to user" as a separate tool step unless it needs a tool; the final step should be the last information-gathering or verification step needed to answer the user.
 Never plan desktop/screen control actions.` + "\nAvailable tools:\n" + string(catalogSummaryJSON) + "\n" + goalContext
+	if _, ok := execCtx.Timer.(toolruntime.DurableTimerAccess); ok && slices.Contains(intent.ExpectedDomains, "timer") {
+		planPrompt += "\nFor timer changes, use one planned step per requested mutation. A lookup may be its own step. Never group several mutations in one step: each committed timer step cannot mutate again. If more than six steps would be needed, set workflow_required=false and steps=[] instead of collapsing distinct changes."
+	}
 
 	var plan struct {
 		WorkflowRequired bool   `json:"workflow_required"`
@@ -686,6 +721,11 @@ Never plan desktop/screen control actions.` + "\nAvailable tools:\n" + string(ca
 		return false, ""
 	}
 
+	reuseState := newWorkflowReuse(execCtx)
+	execCtx.RequestID = reuseState.requestID
+	reuseState.reusableTools = reusableWorkflowTools(m, execCtx, catalog, slices.Contains(intent.ExpectedDomains, "timer"))
+	reuseState.question = question
+	reuseTools := len(reuseState.reusableTools) > 0
 	progress := func() { emit("task.progress", map[string]any{"task": task}) }
 	progress()
 
@@ -703,7 +743,14 @@ Never plan desktop/screen control actions.` + "\nAvailable tools:\n" + string(ca
 			progress()
 			return true, task.Reason
 		}
-		state, _ := json.Marshal(map[string]any{"task": task, "receipts": receipts})
+		stateObject := map[string]any{"task": task, "receipts": receipts}
+		if slices.Contains(intent.ExpectedDomains, "timer") {
+			stateObject["committed_timer_steps"], stateObject["timer_mutations_locked"] = reuseState.completedSteps, reuseState.uncertain
+		}
+		if reuseState.guardFeedback != "" {
+			stateObject["reuse_guard_feedback"] = reuseState.guardFeedback
+		}
+		state, _ := json.Marshal(stateObject)
 		prompt := `Inside decision, choose action_type FIRST, then the matching fields.
 Review every planned step against ACTUAL tool execution receipts.
 The steps object MUST have one key for EVERY step ID (e.g. "1", "2"), each with status and evidence_ids.
@@ -727,10 +774,34 @@ Rules:
 			legal[tool.Name] = true
 		}
 		var envelope struct {
-			Decision chatharness.DesktopDecision `json:"decision"`
+			Decision        chatharness.DesktopDecision  `json:"decision"`
+			ResolvedActions []chatharness.ResolvedAction `json:"resolved_actions"`
 		}
-		err := m.structured(ctx, "workflow_review", prompt, workflowReviewSchema(legalTools, task, receipts), nil, &envelope)
-		decision := envelope.Decision
+		schema := workflowReviewSchema(legalTools, task, receipts)
+		if reuseTools {
+			schema = reusableReviewSchema(legalTools, task, receipts, reuseState.reusableTools)
+			reusableNames := []string{}
+			for _, tool := range legalTools {
+				if reuseState.reusableTools[tool.Name] {
+					reusableNames = append(reusableNames, tool.Name)
+				}
+			}
+			slices.Sort(reusableNames)
+			prompt += readReuseInstruction + "\nReusable tools: " + strings.Join(reusableNames, ", ")
+		}
+		decision, reused := reuseState.next(task, legal)
+		var err error
+		if !reused {
+			err = m.structured(ctx, "workflow_review", prompt, schema, nil, &envelope)
+			decision = envelope.Decision
+			if err == nil && reuseTools && len(envelope.ResolvedActions) > 0 {
+				err = reuseState.prepareGraph(decision, envelope.ResolvedActions, task, legal, catalog)
+			} else {
+				reuseState.lastNode = ""
+			}
+		} else {
+			emit("workflow.decision_reused", map[string]any{"node": reuseState.lastNode, "step": decision.NextStep, "tool": decision.NextTool})
+		}
 		if err == nil && decision.Outcome == "continue" {
 			sig := workflowToolSignature(decision.NextTool, decision.Arguments)
 			if seenSigs[sig] > 0 {
@@ -739,6 +810,9 @@ Rules:
 		}
 		if err == nil && decision.Outcome == "completed" && containsUnfilledPlaceholder(decision.Answer, decision.Findings) {
 			err = fmt.Errorf("answer or findings contain unfilled placeholders; report concrete values observed in receipts")
+		}
+		if err == nil && decision.Outcome == "completed" && reuseState.uncertain && !reuseState.reconciled {
+			err = fmt.Errorf("a timer mutation remains unverified; report blocked with the operation receipt and confirmed partial results instead of declaring the whole request completed")
 		}
 		if err == nil && decision.Outcome == "completed" {
 			decision.Answer = mergeFindingsIntoAnswer(decision.Answer, decision.Findings)
@@ -754,6 +828,7 @@ Rules:
 			}
 		}
 		if err != nil {
+			reuseState.queue = nil
 			workflowTrace("workflow.review_rejected", "Rejected a workflow state proposal", map[string]any{"error": err.Error(), "proposal": decision})
 			rejections++
 			if rejections >= 4 {
@@ -795,7 +870,7 @@ Rules:
 		_ = json.Unmarshal(args, &argObject)
 		emit("tool_call.arguments", map[string]any{"tool": decision.NextTool, "arguments": argObject})
 
-		result, callErr := toolruntime.Default.Call(ctx, execCtx, decision.NextTool, args)
+		result, callErr := reuseState.execute(ctx, execCtx, decision)
 		success := callErr == nil && !result.IsError
 		text := result.Content
 		if callErr != nil {
@@ -818,7 +893,11 @@ Rules:
 			Result:    workflowReceiptText(text),
 			Success:   success,
 		})
+		if success && (chatharness.IsTimerMutation(decision.NextTool) || (reuseState.lastNode != "" && reuseState.verified[reuseState.lastNode])) {
+			reuseState.lastStep, reuseState.lastReceipt = decision.NextStep, action
+		}
 		if !success {
+			reuseState.queue = nil
 			workflowTrace("workflow.tool_failed", "Workflow tool failed", map[string]any{"tool": decision.NextTool, "error": compactText(text, 800)})
 			failures[decision.NextStep]++
 			if failures[decision.NextStep] >= 2 {

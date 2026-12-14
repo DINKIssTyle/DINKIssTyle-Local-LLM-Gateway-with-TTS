@@ -301,8 +301,11 @@ func buildToolUsage(envInfo string, modelID string, useNativeTools bool, tools [
 		lines = append(lines, "HOST METRICS: For available RAM, CPU usage or free disk space on the gateway host, use read-only OS diagnostics through execute_command and report the measured values. On macOS, use vm_stat with its reported page size; distinguish free pages from available memory estimates and memory pressure.")
 		lines = append(lines, "PING: Use execute_command for an actual ping request. Resolve the target from recent turns; Google means google.com unless a different host was specified. Run a bounded ping (macOS/Linux: ping -c 3, Windows: ping -n 3) once the target is clear.")
 	}
+	if has("show_file_in_chat") {
+		lines = append(lines, "CHAT FILE DISPLAY: When the user asks to show, view, preview, or open a local file (images/photos/SVG, markdown, text, code, JSON, YAML, CSV, HTML, logs), display it directly in the chat window using show_file_in_chat (and include the returned markdown image link or file content in your reply). Never launch a desktop viewer app on the gateway host (do not run open, xdg-open, start, or computer_launch_app for a file) unless the user explicitly asks to open it in an app on the host computer.")
+	}
 	if has("attach_image") {
-		lines = append(lines, "IMAGE ATTACHMENT: To show a generated/drawn local image file (e.g. a chart, plot, or diagram saved via execute_command) or an image found on the web in the chat window, call attach_image with path or url (and optional caption), then include the returned markdown image link in your reply. Never output unverified external image URLs directly without calling attach_image.")
+		lines = append(lines, "IMAGE ATTACHMENT: To show a local image file (an existing photo/image or a generated chart, plot, or diagram) or an image found on the web in the chat window, call attach_image with path or url (and optional caption) or show_file_in_chat for local files, then include the returned markdown image link in your reply. Never open image files in a host viewer app instead of showing them in chat, and never output unverified external image URLs directly without calling attach_image.")
 	}
 	if useNativeTools {
 		lines = append(lines, nativeToolGuidelines(tools)...)

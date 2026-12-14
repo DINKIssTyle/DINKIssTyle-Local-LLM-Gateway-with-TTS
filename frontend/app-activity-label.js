@@ -33,7 +33,8 @@
         list_skills: 'List Skills',
         read_skill: 'Read Skill',
         create_user_skill: 'Create Skill',
-        attach_image: 'Attach Image'
+        attach_image: 'Attach Image',
+        show_file_in_chat: 'Show File in Chat'
     };
 
     function compactInline(text, maxChars = 48) {
@@ -112,6 +113,7 @@
         const namespace = compactInline(pickArgValue(args, ['namespace']), 32);
         const skillId = compactInline(pickArgValue(args, ['skill_id']), 32);
         const appName = compactInline(pickArgValue(args, ['app', 'app_name', 'name']), 28);
+        const filePath = compactInline(pickArgValue(args, ['path', 'file_path', 'image_path']), 36);
 
         let detail = '';
         if (normalized === 'read_web_page' || normalized === 'open_url') {
@@ -120,6 +122,8 @@
             detail = query || sourceId;
         } else if (normalized === 'execute_command') {
             detail = command;
+        } else if (normalized === 'show_file_in_chat' || normalized === 'attach_image') {
+            detail = filePath || url;
         } else if (normalized === 'read_skill') {
             detail = namespace;
         } else if (normalized === 'create_user_skill') {
@@ -127,7 +131,7 @@
         } else if (normalized === 'computer_launch_app' || normalized === 'computer_switch_app') {
             detail = appName;
         } else {
-            detail = query || url || command || namespace || appName;
+            detail = query || url || command || filePath || namespace || appName;
         }
 
         return detail ? `${title}: ${detail}...` : `${title}...`;
@@ -146,8 +150,12 @@
         return ko ? '작업 진행 중...' : 'Working...';
     }
 
-    function describePostToolActivity(language = 'ko') {
+    function describePostToolActivity(language = 'ko', toolName = '') {
         const ko = String(language || 'ko').toLowerCase().startsWith('ko');
+        const title = formatToolTitle(toolName);
+        if (title) {
+            return ko ? `${title} 결과 처리 중...` : `Analyzing ${title}...`;
+        }
         return ko ? '답변 정리 중...' : 'Preparing response...';
     }
 

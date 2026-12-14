@@ -34,6 +34,213 @@
         ],
     };
 
+    function formatPhononVoiceLabel(voice) {
+        const name = String(voice?.name || voice?.id || '').trim();
+        if (!name) return '';
+        const genderRaw = String(voice?.gender || '').trim().toLowerCase();
+        if (genderRaw === 'female' || genderRaw === 'f') return `${name} (Female)`;
+        if (genderRaw === 'male' || genderRaw === 'm') return `${name} (Male)`;
+        if (genderRaw) {
+            return `${name} (${genderRaw.charAt(0).toUpperCase()}${genderRaw.slice(1)})`;
+        }
+        return name;
+    }
+
+    function buildPhononVoiceOptions(lang, serverVoices) {
+        const normLang = normalizePhononLang(lang);
+        if (!Array.isArray(serverVoices) || serverVoices.length === 0) {
+            return (PHONON_VOICES_BY_LANG[normLang] || [{ id: 'default', label: 'Default' }]).slice();
+        }
+        const options = [{ id: 'default', label: 'Default' }];
+        const seen = new Set(['default']);
+        for (const item of serverVoices) {
+            const id = String(item?.name || item?.id || '').trim();
+            if (!id) continue;
+            const key = id.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            options.push({
+                id,
+                label: formatPhononVoiceLabel(item),
+            });
+        }
+        return options;
+    }
+
+    const PHONON_VOICES_STORAGE_KEY = 'dkst.phonon.voices.v1';
+    const PHONON_VOICES_CACHE_NAME = 'dkst-phonon-voices-v1';
+
+    function loadPersistedVoicesByLang() {
+        try {
+            const raw = global.localStorage?.getItem?.(PHONON_VOICES_STORAGE_KEY);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object') return null;
+            const result = {};
+            for (const lang of ['ko', 'en', 'ja']) {
+                if (Array.isArray(parsed[lang]) && parsed[lang].length > 0) {
+                    result[lang] = parsed[lang];
+                } else {
+                    result[lang] = PHONON_VOICES_BY_LANG[lang].slice();
+                }
+            }
+            return result;
+        } catch {
+            return null;
+        }
+    }
+
+    function persistVoicesByLang(voicesByLang) {
+        try {
+            if (!voicesByLang || !global.localStorage?.setItem) return;
+            global.localStorage.setItem(PHONON_VOICES_STORAGE_KEY, JSON.stringify(voicesByLang));
+        } catch {
+            // Ignore storage quota / privacy mode errors
+        }
+    }
+
+    let cachedVoicesByLang = loadPersistedVoicesByLang();
+    let voicesFetchPromise = null;
+
+    function buildSessionFetchOpts(extra = {}) {
+        if (global.DKSTAppUtils?.buildSessionFetchOptions) {
+            return global.DKSTAppUtils.buildSessionFetchOptions({ cache: 'no-store', ...extra });
+        }
+        return { credentials: 'include', cache: 'no-store', ...extra };
+    }
+
+    async function fetchPhononStatusData() {
+        if (typeof global.fetch !== 'function') return null;
+        const res = await global.fetch('/api/tts/phonon/status', buildSessionFetchOpts());
+        if (!res.ok) {
+            throw new Error(`Failed to query Phonon status (${res.status})`);
+        }
+        return res.json();
+    }
+
+    function extractVoicesByLangFromStatus(data) {
+        if (!data?.languages) return null;
+        const next = {};
+        for (const lang of ['ko', 'en', 'ja']) {
+            next[lang] = buildPhononVoiceOptions(lang, data.languages?.[lang]?.voices);
+        }
+        return next;
+    }
+
+    async function fetchVoicesByLang(forceRefresh = false) {
+        if (!forceRefresh && cachedVoicesByLang) {
+            return cachedVoicesByLang;
+        }
+        if (voicesFetchPromise && !forceRefresh) {
+            return voicesFetchPromise;
+        }
+        if (typeof global.fetch !== 'function') {
+            return cachedVoicesByLang || PHONON_VOICES_BY_LANG;
+        }
+        const req = fetchPhononStatusData()
+            .then((data) => {
+                const next = extractVoicesByLangFromStatus(data);
+                if (!next) {
+                    return cachedVoicesByLang || PHONON_VOICES_BY_LANG;
+                }
+                cachedVoicesByLang = next;
+                persistVoicesByLang(next);
+                return cachedVoicesByLang;
+            })
+            .catch(() => cachedVoicesByLang || PHONON_VOICES_BY_LANG)
+            .finally(() => {
+                if (voicesFetchPromise === req) {
+                    voicesFetchPromise = null;
+                }
+            });
+        voicesFetchPromise = req;
+        return req;
+    }
+
+    async function syncVoices(options = {}) {
+        const data = await fetchPhononStatusData();
+        const voicesByLang = extractVoicesByLangFromStatus(data);
+        if (!voicesByLang) {
+            throw new Error('Invalid Phonon status payload');
+        }
+        cachedVoicesByLang = voicesByLang;
+        persistVoicesByLang(voicesByLang);
+
+        const targetLang = options.lang ? normalizePhononLang(options.lang) : null;
+        const langsToCache = targetLang ? [targetLang] : ['ko', 'en', 'ja'];
+        const baseVoices = data.voicesBase || '/__tts-model/phonon/voices/';
+        const urlsToCache = new Set();
+
+        for (const lang of langsToCache) {
+            const langInfo = data.languages?.[lang];
+            if (!langInfo) continue;
+            if (langInfo.installed && langInfo.modelBase) {
+                urlsToCache.add(`${langInfo.modelBase}default-voice.safetensors`);
+            }
+            for (const preset of (langInfo.voices || [])) {
+                if (preset?.filename) {
+                    const rel = String(preset.filename).replace(/^voices\//, '');
+                    urlsToCache.add(`${baseVoices}${rel}`);
+                }
+            }
+        }
+
+        let cachedCount = 0;
+        let failedCount = 0;
+        const shouldCache = options.cacheAssets !== false && typeof global.caches?.open === 'function';
+        if (shouldCache) {
+            try {
+                const cache = await global.caches.open(PHONON_VOICES_CACHE_NAME);
+                for (const url of urlsToCache) {
+                    try {
+                        const res = await global.fetch(url, buildSessionFetchOpts());
+                        if (res.ok) {
+                            await cache.put(url, res.clone());
+                            cachedCount += 1;
+                        } else {
+                            failedCount += 1;
+                        }
+                    } catch {
+                        failedCount += 1;
+                    }
+                }
+                if (!targetLang) {
+                    const existingKeys = await cache.keys();
+                    const origin = global.location?.origin || '';
+                    for (const req of existingKeys) {
+                        const relUrl = origin && req.url.startsWith(origin) ? req.url.slice(origin.length) : req.url;
+                        if (!urlsToCache.has(relUrl) && !urlsToCache.has(req.url)) {
+                            await cache.delete(req);
+                        }
+                    }
+                }
+            } catch {
+                // Ignore Cache Storage errors in restricted contexts
+            }
+        }
+
+        // Invalidate loaded voice set so any newly added voice is picked up on next on-device playback.
+        defaultRuntime.loadedVoiceNames = new Set();
+
+        const langForCount = targetLang || 'ko';
+        const voiceOptions = voicesByLang[langForCount] || [];
+        return {
+            voicesByLang,
+            lang: langForCount,
+            syncedCount: Math.max(0, voiceOptions.length - 1),
+            totalOptions: voiceOptions.length,
+            cachedCount,
+            totalFiles: urlsToCache.size,
+            failedCount,
+        };
+    }
+
+    function getCachedVoicesForLang(lang) {
+        const normLang = normalizePhononLang(lang);
+        const source = cachedVoicesByLang || PHONON_VOICES_BY_LANG;
+        return (source[normLang] || [{ id: 'default', label: 'Default' }]).slice();
+    }
+
     function normalizePhononLang(lang) {
         const base = String(lang || 'en').toLowerCase().trim().split(/[-_]/)[0];
         return ['ko', 'en', 'ja'].includes(base) ? base : 'en';
@@ -58,6 +265,7 @@
             this.modulePromise = null;
             this.instance = null;
             this.loadedKey = null;
+            this.loadedVoiceNames = new Set();
             this.activeSpeech = null;
             this.activeAbort = null;
             this.activeDevice = 'cpu';
@@ -118,16 +326,17 @@
             this.loadedKey = null;
         }
 
-        async ensureLoaded(lang, device, speed, onProgress) {
+        async ensureLoaded(lang, device, speed, onProgress, requestedVoice = 'default') {
             const normLang = normalizePhononLang(lang);
             const normDevice = normalizePhononDevice(device);
             const delta = speedToDurationDelta(speed);
             const key = `${normLang}|${normDevice}|${delta}`;
-            if (this.instance && this.loadedKey === key) {
+            const voiceNeeded = String(requestedVoice || 'default').trim() || 'default';
+            if (this.instance && this.loadedKey === key && (voiceNeeded === 'default' || this.loadedVoiceNames.has(voiceNeeded))) {
                 return this.instance;
             }
 
-            const statusRes = await fetch('/api/tts/phonon/status', { credentials: 'include' });
+            const statusRes = await fetch('/api/tts/phonon/status', { credentials: 'include', cache: 'no-store' });
             if (!statusRes.ok) {
                 throw new Error(`Failed to query Phonon model status (${statusRes.status})`);
             }
@@ -200,6 +409,7 @@
             }
             this.instance = tts;
             this.loadedKey = key;
+            this.loadedVoiceNames = new Set(Object.keys(voices));
             this.activeDevice = tts.device || normDevice;
             return tts;
         }
@@ -220,7 +430,8 @@
                 options.language || 'ko',
                 options.device || 'auto',
                 options.speed || 1.0,
-                options.onPreparationProgress
+                options.onPreparationProgress,
+                options.voice || 'default'
             );
             if (run !== this.run) return;
             options.onPreparationProgress?.(null);
@@ -274,6 +485,12 @@
 
     global.DKSTPhononTTS = {
         PHONON_VOICES_BY_LANG,
+        PHONON_VOICES_CACHE_NAME,
+        formatPhononVoiceLabel,
+        buildPhononVoiceOptions,
+        getCachedVoicesForLang,
+        fetchVoicesByLang,
+        syncVoices,
         normalizePhononLang,
         normalizePhononDevice,
         isSupported: () => defaultRuntime.supported(),

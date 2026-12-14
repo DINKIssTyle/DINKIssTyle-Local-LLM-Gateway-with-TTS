@@ -35,9 +35,11 @@ type GoogleAccess interface {
 }
 
 type ExecutionContext struct {
-	Google                GoogleAccess
-	EvenWebGateway        EvenWebGatewayAccess
-	Timer                 TimerAccess
+	Google         GoogleAccess
+	EvenWebGateway EvenWebGatewayAccess
+	Timer          TimerAccess
+	// TimerOperation is authored by the workflow executor, never by the model.
+	TimerOperation        *TimerOperationContext
 	Media                 MediaAttacher
 	RequestID             string
 	UserID                string

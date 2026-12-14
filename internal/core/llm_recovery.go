@@ -153,7 +153,9 @@ func executeStructuredWithRecovery(
 	}
 	schemaBytes, _ := json.Marshal(schema)
 
-	doCall := func(userPrompt string, useStrictSchema bool, callMaxTokens int, recoveryHeader string) (int, string, string, string, time.Duration, error) {
+	doCall := func(userPrompt string, useStrictSchema bool, callMaxTokens int, recoveryHeader string) (status int, rawText, contentText, reasoningText string, elapsed time.Duration, callErr error) {
+		attemptStarted := time.Now()
+		defer func() { m.observeResponse(phase, []byte(rawText), time.Since(attemptStarted), status, callErr) }()
 		actualPrompt := userPrompt
 		if !useStrictSchema {
 			actualPrompt += "\n\nReturn ONLY one valid JSON object matching this schema (no markdown or explanation):\n" + string(schemaBytes)
@@ -209,7 +211,7 @@ func executeStructuredWithRecovery(
 		applyLLMAuthHeaders(req, m.mode, m.token, false)
 		started := time.Now()
 		resp, err := (&http.Client{Timeout: timeout}).Do(req)
-		elapsed := time.Since(started)
+		elapsed = time.Since(started)
 		if err != nil {
 			return 0, "", "", "", elapsed, err
 		}

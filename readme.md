@@ -43,6 +43,8 @@ DKST LLM Chat Server는 강력한 지능형 기능을 결합한 차세대 로컬
 
 ## 설치 및 빌드 (Installation & Build)
 
+웹·메일·문서·일정 등 다단계 조회에는 [확정된 후속 판단 재사용](manual/WORKFLOW_REUSE.md)이 기본 적용됩니다. `DKST_HARNESSMM_READS=0`으로 끌 수 있습니다. 타이머 변경은 [타이머 실행 및 평가 안내](manual/HARNESSMM_TIMERS.md)에 따라 `DKST_HARNESSMM_TIMERS=1`로 별도 활성화합니다.
+
 ### 전제 조건
 *   [Go](https://go.dev/) 1.18 이상
 *   [Node.js](https://nodejs.org/) (npm)

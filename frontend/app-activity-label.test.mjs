@@ -147,3 +147,22 @@ test('describeDesktopTaskActivity picks active in-progress step', () => {
         '검색창 클릭...'
     );
 });
+
+test('describePostToolActivity keeps completed tool context instead of falling back to generic preparing label', () => {
+    assert.equal(
+        api.describePostToolActivity('en', 'execute_command'),
+        'Analyzing Execute Command...'
+    );
+    assert.equal(
+        api.describePostToolActivity('ko', 'execute_command'),
+        'Execute Command 결과 처리 중...'
+    );
+    assert.equal(
+        api.describePostToolActivity('en'),
+        'Preparing response...'
+    );
+    assert.equal(
+        api.describeToolActivity('show_file_in_chat', { path: '~/Desktop/image.jpg' }, 'ko'),
+        'Show File in Chat: ~/Desktop/image.jpg...'
+    );
+});
