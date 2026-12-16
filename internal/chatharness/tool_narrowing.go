@@ -72,7 +72,7 @@ var domainCues = map[string][]string{
 		"search", "news", "price", "stock", "weather", "wiki", "naver", "lookup",
 	},
 	"location": {
-		"날씨", "기온", "비", "눈", "미세먼지", "예보", "주변", "근처", "위치", "현재 위치",
+		"날씨", "기온", "비 와", "비가", "눈 와", "눈이", "미세먼지", "예보", "주변", "근처", "위치", "현재 위치",
 		"weather", "forecast", "rain", "location", "nearby",
 	},
 	"memory_mgmt": {
@@ -130,8 +130,8 @@ func SelectPromptTools(input ToolSelectionInput) []promptkit.ToolDefinition {
 	if recent := strings.ToLower(strings.TrimSpace(input.RecentContext)); recent != "" {
 		// Only inspect the tail of recent context to preserve follow-up continuity
 		// without pulling stale domains from far-away turns.
-		if len(recent) > 600 {
-			recent = recent[len(recent)-600:]
+		if r := []rune(recent); len(r) > 600 {
+			recent = string(r[len(r)-600:])
 		}
 		haystack = haystack + "\n" + recent
 	}
@@ -166,8 +166,5 @@ func SelectPromptTools(input ToolSelectionInput) []promptkit.ToolDefinition {
 		}
 	}
 
-	if len(selected) == 0 {
-		return input.Tools
-	}
 	return selected
 }

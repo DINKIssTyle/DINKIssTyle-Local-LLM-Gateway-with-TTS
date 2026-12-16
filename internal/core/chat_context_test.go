@@ -87,3 +87,18 @@ func TestAdaptiveOlderTurnBudgetsAndQueryFocusedExcerpt(t *testing.T) {
 		t.Fatalf("expected query-matched battery row preserved in active context, got:\n%s", active)
 	}
 }
+
+func TestCompareEarlierTurnsFindsTermsAfterLongIntroductions(t *testing.T) {
+	long := strings.Repeat("과거 기록 ", 420)
+	turns := []chatharness.SessionTurnSnapshot{
+		{TurnID: "alpha", UserContent: "첫 번째", AssistantContent: long + " ALPHA77 18시간"},
+		{TurnID: "beta", UserContent: "두 번째", AssistantContent: long + "\nBETA77 20시간"},
+		{TurnID: "failed", Status: "partial", UserContent: "미완료", AssistantContent: "ALPHA77 BETA77"},
+		{TurnID: "recent1", UserContent: "인사", AssistantContent: "반갑습니다"},
+		{TurnID: "recent2", UserContent: "인사2", AssistantContent: "감사합니다"},
+	}
+	_, active, _ := assembleChatContext("test", "ALPHA77 BETA77 비교", "cur", nil, chatharness.SessionUISnapshot{Turns: turns}, false, true)
+	if !strings.Contains(active, "18시간") || !strings.Contains(active, "20시간") || strings.Contains(active, "failed") {
+		t.Fatalf("lost comparison evidence %s", active)
+	}
+}

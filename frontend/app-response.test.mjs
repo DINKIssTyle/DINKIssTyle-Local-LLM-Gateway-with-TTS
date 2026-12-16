@@ -289,7 +289,8 @@ test('keepToolPreamble tool_call.start aligns speechBuffer and avoids repeating 
 
         assert.equal(stopped.length, 0);
         assert.equal(spoken.length, 0);
-        assert.deepEqual(spokenUtterances, ['검색해볼게요', '오늘 서울의 날씨는 맑습니다.']);
+        // The speech cleaner adds a pause at the paragraph boundary.
+        assert.deepEqual(spokenUtterances, ['검색해볼게요.', '오늘 서울의 날씨는 맑습니다.']);
     } finally {
         tts.stopAllAudio();
         globalThis.SpeechSynthesisUtterance = origUtterance;
@@ -368,4 +369,26 @@ test('desktop task cards render live preview, stop button, and escaped HITL conf
     assert.ok(confirmHtml.includes('data-confirm-decision="abort"'));
     assert.ok(confirmHtml.includes('/api/computer/screenshots/target-99.png'));
     assert.ok(!confirmHtml.includes('<img onerror=x>'));
+});
+
+test('partial completion overrides earlier activity and clears stale native continuity', () => {
+    const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+    const start = source.indexOf('function applyServerCompletion(');
+    const end = source.indexOf('function finalizeStream(', start);
+    const stateful = { lastResponseId: 'resp_old' };
+    let outcome;
+    const context = {
+        AppState: { chat: { stateful }, session: { replay: { messageBuffers: new Map() } } },
+        parseFiniteMs: () => 0,
+        finalizeActivityShell: (_, options) => { outcome = options; },
+        getAssistantMessageParts: () => ({}),
+        finalizeMessageContent() {}, upsertChatMessageState() {}, setAssistantActionBarReady() {}
+    };
+    runInNewContext(source.slice(start, end), context);
+    const ctx = { elementId: 'a', processingFinalized: true };
+    context.applyServerCompletion({ mode: 'stateful', partial: true, response_id: '', final_assistant_content: 'unfinished' }, ctx);
+    assert.equal(outcome.outcome, 'stopped');
+    assert.equal(outcome.force, true);
+    assert.equal(stateful.lastResponseId, null);
+    assert.equal(ctx.fullText, 'unfinished');
 });

@@ -505,3 +505,24 @@ func TestContextStickinessPrevention(t *testing.T) {
 		t.Fatalf("expected genuine follow-up to match candidate 0, got %d", got)
 	}
 }
+
+func TestSemanticMemoryNeedsIndependentConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		selected          string
+		confidence, score float64
+		want              int
+	}{
+		{"1", .9, .88, 1}, {"none", .9, .88, 0}, {"1", .35, .88, 0}, {"1", .95, .48, 0}, {"error", 0, .9, 0},
+	} {
+		candidates := []memoryCandidate{{MemoryID: 1, Snippet: "카페인에 민감해", VectorScore: tc.score}, {MemoryID: 2, Snippet: "친구는 커피를 좋아해", VectorScore: .91}}
+		got := rankAutomaticMemories("밤에 마실 음료 추천해줘", []string{"음료"}, candidates, func(_ string, _ map[string]string) (string, map[string]float64, error) {
+			if tc.selected == "error" {
+				return "", nil, errors.New("offline")
+			}
+			return tc.selected, map[string]float64{tc.selected: tc.confidence, "2": .25}, nil
+		})
+		if len(got) != tc.want || (len(got) > 0 && got[0].MemoryID != 1) {
+			t.Errorf("case %+v: %v", tc, got)
+		}
+	}
+}

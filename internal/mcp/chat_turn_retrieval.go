@@ -71,6 +71,12 @@ func MatchChatTurn(scope, question string, candidates []string, useVectors bool)
 	vectors := make([]queryEmbeddingValue, len(candidates))
 	var missing []pendingChatTurn
 	for i, candidate := range candidates {
+		if len(candidate) > 1200 {
+			runes := []rune(candidate)
+			if len(runes) > 1200 {
+				candidate = string(runes[:800]) + "\n…\n" + string(runes[len(runes)-400:])
+			}
+		}
 		key := sha256.Sum256([]byte(scope + "\x00" + candidate))
 		vectors[i] = chatTurnVectors.entries[key]
 		if len(vectors[i].vector) == 0 && len(missing) < 4 {

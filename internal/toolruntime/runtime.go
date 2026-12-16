@@ -39,16 +39,18 @@ type ExecutionContext struct {
 	EvenWebGateway EvenWebGatewayAccess
 	Timer          TimerAccess
 	// TimerOperation is authored by the workflow executor, never by the model.
-	TimerOperation        *TimerOperationContext
-	Media                 MediaAttacher
-	RequestID             string
-	UserID                string
-	SessionID             int64
-	EnableMemory          bool
-	LocationInfo          string
-	BuiltinSkillsDir      string
-	UserSkillsDir         string
-	DisabledTools         []string
+	TimerOperation   *TimerOperationContext
+	Media            MediaAttacher
+	RequestID        string
+	UserID           string
+	SessionID        int64
+	EnableMemory     bool
+	LocationInfo     string
+	BuiltinSkillsDir string
+	UserSkillsDir    string
+	DisabledTools    []string
+	// AllowedTools is the intersection of the request and current phase catalogs. A non-nil empty set denies every call.
+	AllowedTools          map[string]bool
 	DisallowedCommands    []string
 	DisallowedDirectories []string
 }
@@ -119,7 +121,7 @@ func (r *Registry) List(execCtx ExecutionContext) []Definition {
 	definitions := make([]Definition, 0, len(r.order))
 	for _, name := range r.order {
 		tool := r.tools[name]
-		if !googleToolAllowed(execCtx, name) || !evenWebGatewayToolAllowed(execCtx, name) || !timerToolAllowed(execCtx, name) || disabled[name] || (tool.definition.Metadata.RequiresMemory && !execCtx.EnableMemory) {
+		if (execCtx.AllowedTools != nil && !execCtx.AllowedTools[name]) || !googleToolAllowed(execCtx, name) || !evenWebGatewayToolAllowed(execCtx, name) || !timerToolAllowed(execCtx, name) || disabled[name] || (tool.definition.Metadata.RequiresMemory && !execCtx.EnableMemory) {
 			continue
 		}
 		definitions = append(definitions, tool.definition)
@@ -137,6 +139,9 @@ func (r *Registry) Call(ctx context.Context, execCtx ExecutionContext, name stri
 	name = strings.TrimSpace(name)
 	name, normalizedArguments := mcp.NormalizeToolCall(name, arguments)
 	arguments = json.RawMessage(normalizedArguments)
+	if execCtx.AllowedTools != nil && !execCtx.AllowedTools[name] {
+		return Result{IsError: true}, fmt.Errorf("tool %q is unavailable in this step; use only the tools provided for this request", name)
+	}
 	r.mu.RLock()
 	tool, ok := r.tools[name]
 	r.mu.RUnlock()
@@ -386,3 +391,16 @@ func validateRequiredArguments(schemaJSON, argumentsJSON json.RawMessage) error 
 }
 
 var Default = NewDefaultRegistry()
+
+// WithTools restricts a copy for a particular phase. A child cannot re-enable
+// an excluded capability, even through an alias or a dynamically loaded skill.
+func (e ExecutionContext) WithTools(names []string) ExecutionContext {
+	allowed := make(map[string]bool, len(names))
+	for _, name := range names {
+		if e.AllowedTools == nil || e.AllowedTools[name] {
+			allowed[name] = true
+		}
+	}
+	e.AllowedTools = allowed
+	return e
+}

@@ -31,6 +31,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"math"
 	"math/big"
 	"mime"
@@ -921,11 +922,12 @@ func chatCancelKey(userID, sessionKey string) string {
 	return strings.TrimSpace(userID) + ":" + sk
 }
 
-func registerChatCancel(userID, sessionKey string, cancel context.CancelFunc) {
+func registerChatCancel(userID, sessionKey string, cancel context.CancelFunc) bool {
 	if cancel == nil || strings.TrimSpace(userID) == "" {
-		return
+		return false
 	}
-	currentChatCancels.Store(chatCancelKey(userID, sessionKey), cancel)
+	_, busy := currentChatCancels.LoadOrStore(chatCancelKey(userID, sessionKey), cancel)
+	return !busy
 }
 
 func unregisterChatCancel(userID, sessionKey string) {
@@ -1561,8 +1563,8 @@ func summarizeChatSessionForReset(existingSummary string, snapshot chatSessionUI
 	}
 
 	summary := strings.TrimSpace(strings.Join(lines, "\n"))
-	if len(summary) > 1800 {
-		summary = summary[len(summary)-1800:]
+	if r := []rune(summary); len(r) > 1800 {
+		summary = string(r[len(r)-1800:])
 	}
 	return strings.TrimSpace(summary)
 }
@@ -1714,52 +1716,6 @@ func computeServerStatefulRisk(turnCount, estimatedChars, lastInputTokens int, n
 		level = "medium"
 	}
 	return score, level
-}
-
-func extractChatInputText(reqMap map[string]interface{}) string {
-	if reqMap == nil {
-		return ""
-	}
-	if input, ok := reqMap["input"].(string); ok {
-		return strings.TrimSpace(input)
-	}
-	if items, ok := reqMap["input"].([]interface{}); ok {
-		var parts []string
-		for _, item := range items {
-			obj, ok := item.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			itemType, _ := obj["type"].(string)
-			switch itemType {
-			case "text":
-				if content, ok := obj["content"].(string); ok && strings.TrimSpace(content) != "" {
-					parts = append(parts, strings.TrimSpace(content))
-				}
-			case "input_text":
-				if text, ok := obj["text"].(string); ok && strings.TrimSpace(text) != "" {
-					parts = append(parts, strings.TrimSpace(text))
-				}
-			}
-		}
-		return strings.TrimSpace(strings.Join(parts, "\n"))
-	}
-	if messages, ok := reqMap["messages"].([]interface{}); ok {
-		for i := len(messages) - 1; i >= 0; i-- {
-			msg, ok := messages[i].(map[string]interface{})
-			if !ok {
-				continue
-			}
-			role, _ := msg["role"].(string)
-			if role != "user" {
-				continue
-			}
-			if content, ok := msg["content"].(string); ok {
-				return strings.TrimSpace(content)
-			}
-		}
-	}
-	return ""
 }
 
 func compactToolSnapshotDetail(toolName string, args interface{}, summary string) string {
@@ -5520,8 +5476,16 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		activeSessionKey = resolvedChatSession.SessionKey
 	}
 	if !glassesRequest && strings.TrimSpace(userID) != "" {
-		registerChatCancel(userID, activeSessionKey, chatCancel)
+		if !registerChatCancel(userID, activeSessionKey, chatCancel) {
+			http.Error(w, "A response is already running in this session. Reconnect to its event stream.", http.StatusConflict)
+			return
+		}
 		defer unregisterChatCancel(userID, activeSessionKey)
+
+		// Re-read after acquiring the session: an identical request may just have finished.
+		if latest, e := mcp.GetCurrentChatSession(userID); e == nil && latest.SessionKey == activeSessionKey {
+			resolvedChatSession, hasResolvedChatSession = latest, true
+		}
 	}
 
 	clientStreaming := true
@@ -5591,6 +5555,13 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	var routedBody map[string]any
 	_ = json.Unmarshal(body, &routedBody)
 	selectedModel, _ := routedBody["model"].(string)
+	renderedUserInput := chatharness.TextContent(chatharness.CurrentInput(routedBody))
+	originalBody := routedBody
+	if routedBody == nil {
+		http.Error(w, "Invalid chat request", http.StatusBadRequest)
+		return
+	}
+
 	if !glassesRequest && !strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Timer-Execution")), "true") && strings.TrimSpace(userID) != "" && strings.TrimSpace(selectedModel) != "" {
 		rememberUserRoutedModel(userID, selectedModel)
 	}
@@ -5617,6 +5588,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		// Even sends Chat Completions messages, including on Native defaults.
 		llmMode = "standard"
 		contextStrategy = normalizeContextStrategyForMode(llmMode, contextStrategy)
+	}
+	if !glassesRequest && userID != "" && clientTurnID == "" {
+		clientTurnID = "chat-" + rand.Text()
 	}
 	connectionID, rawModel, routeErr := splitRoutedModel(selectedModel)
 	if routeErr != nil {
@@ -5683,6 +5657,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	}
 	gemmaHasRoleHistory := false
 	if connectionID != "" || aliasApplied || structuredGlassesRequest || gemma4Chat {
+		originalBody = maps.Clone(routedBody)
 		if err := normalizeConnectionPayload(routedBody, llmMode); err != nil {
 			http.Error(w, err.Error(), 400)
 			return
@@ -5763,6 +5738,103 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		DisallowedCommands:    disallowedCmds,
 		DisallowedDirectories: disallowedDirs,
 	}
+	parseIntHeader := func(value string) int {
+		parsed, _ := strconv.Atoi(strings.TrimSpace(value))
+		return parsed
+	}
+
+	statefulTurnCountValue := 0
+	statefulEstimatedCharsValue := 0
+	statefulSummaryCharsValue := 0
+	statefulResetCountValue := 0
+	statefulLastInputTokensValue := 0
+	statefulPeakInputTokensValue := 0
+	statefulTokenBudgetValue := serverStatefulTokenBudgetValue
+	statefulRiskScoreValue := 0.0
+	statefulRiskLevelValue := "low"
+	statefulLastOutputTokensValue := 0
+	statefulSummaryText := ""
+
+	if strings.TrimSpace(statefulResetReason) != "" {
+		statefulResetCountValue = parseIntHeader(statefulResetCount)
+	}
+
+	var (
+		chatSession           mcp.ChatSessionEntry
+		chatSessionOK         bool
+		sessionStatus         = "failed"
+		sessionLastResponseID string
+		sessionUIStateJSON    = "{}"
+		sessionUISnapshot     = chatharness.SessionUISnapshot{ToolCards: map[string]chatharness.SessionToolCardSnapshot{}, Messages: []chatharness.SessionMessageSnapshot{}}
+	)
+	inputDigest := chatInputDigest(originalBody)
+	if hasResolvedChatSession {
+		sessionUIStateJSON = resolvedChatSession.UIStateJSON
+		sessionUISnapshot = chatharness.ParseUISnapshot(sessionUIStateJSON)
+		statefulSummaryText = resolvedChatSession.SummaryText
+		if !aliasApplied && replayChatTurn(w, sessionUISnapshot, clientTurnID, renderedUserInput, inputDigest) {
+			return
+		}
+	}
+	reqMap := routedBody
+	initialUserInputText := strings.TrimSpace(glassesTurn.Question)
+	if initialUserInputText == "" {
+		initialUserInputText = renderedUserInput
+	}
+	historyStrategy := contextStrategy
+	if statefulResetReason == "manual_clear_chat" || statefulResetReason == "manual_context_reset" {
+		statefulSummaryText = ""
+		historyStrategy = "none"
+	}
+	previousDiagnosticUser := ""
+	if historyStrategy != "none" {
+		previousDiagnosticUser = previousDiagnosticUserText(originalBody)
+	}
+	currentTurn := resolveChatTurn(initialUserInputText, originalBody, sessionUISnapshot, historyStrategy)
+	if glassesRequest || glassesChat {
+		currentTurn.Direct = false
+	}
+	continuity := prepareChatContinuity(reqMap, resolvedChatSession, hasResolvedChatSession, sessionUISnapshot, chatContinuityInput{
+		Mode: llmMode, Strategy: contextStrategy, Model: selectedModel, Input: renderedUserInput, HUD: glassesRequest,
+		Reset: statefulResetReason, Summary: statefulSummaryText, TurnLimit: serverStatefulTurnLimitValue,
+		CharLimit: serverStatefulCharBudgetValue, TokenLimit: serverStatefulTokenBudgetValue,
+	})
+	chain := continuity.Chain
+	sessionLastResponseID, statefulSummaryText, statefulResetReason = continuity.ID, continuity.Summary, continuity.Reset
+	statefulTurnCountValue, statefulEstimatedCharsValue = continuity.Turns, continuity.Chars
+	statefulLastInputTokensValue, statefulLastOutputTokensValue = continuity.InputTokens, continuity.OutputTokens
+	statefulPeakInputTokensValue = continuity.PeakTokens
+	if continuity.Reset == "auto_summary_reset" && continuity.Compacted {
+		statefulResetCountValue++
+		AddDebugTrace("stateful", "reset", "Server-side automatic stateful compact triggered", map[string]any{"user": userID, "turn_count": resolvedChatSession.TurnCount, "token_budget": serverStatefulTokenBudgetValue})
+	}
+	hasPreviousResponseID := sessionLastResponseID != ""
+	statefulSummaryCharsValue = len([]rune(statefulSummaryText))
+	statefulTokenBudgetValue = serverStatefulTokenBudgetValue
+	statefulRiskScoreValue, statefulRiskLevelValue = computeServerStatefulRisk(
+		statefulTurnCountValue,
+		statefulEstimatedCharsValue,
+		statefulLastInputTokensValue,
+		renderedUserInput,
+		serverStatefulTurnLimitValue,
+		serverStatefulCharBudgetValue,
+		serverStatefulTokenBudgetValue,
+	)
+	statefulTurnCount = strconv.Itoa(statefulTurnCountValue)
+	statefulEstChars = strconv.Itoa(statefulEstimatedCharsValue)
+	statefulSummaryChars = strconv.Itoa(statefulSummaryCharsValue)
+	statefulResetCount = strconv.Itoa(statefulResetCountValue)
+	statefulInputTokens = strconv.Itoa(statefulLastInputTokensValue)
+	statefulPeakInputTokens = strconv.Itoa(statefulPeakInputTokensValue)
+	statefulTokenBudget = strconv.Itoa(statefulTokenBudgetValue)
+	statefulRiskScore = strconv.FormatFloat(statefulRiskScoreValue, 'f', -1, 64)
+	statefulRiskLevel = statefulRiskLevelValue
+	if newBody, marshalErr := json.Marshal(reqMap); marshalErr == nil {
+		body = newBody
+	}
+
+	toolExecCtx = currentTurn.restrictTools(toolExecCtx)
+
 	var promptTools []promptkit.ToolDefinition
 	gemmaReadTools := map[string]bool{}
 	if enableTools {
@@ -5808,33 +5880,6 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		})
 	}
 
-	var reqMap map[string]interface{}
-	// Always unmarshal body into reqMap to prevent nil panics later in the turn loop
-	json.Unmarshal(body, &reqMap)
-	previousDiagnosticUser := previousDiagnosticUserText(reqMap)
-	renderedUserInput := extractChatInputText(reqMap)
-	initialUserInputText := strings.TrimSpace(glassesTurn.Question)
-	if initialUserInputText == "" {
-		initialUserInputText = renderedUserInput
-	}
-	incomingPreviousResponseID := extractStringValue(reqMap, []string{"previous_response_id"})
-	if llmMode == "stateful" && incomingPreviousResponseID != "" && !chatharness.IsValidResponseID(incomingPreviousResponseID) {
-		delete(reqMap, "previous_response_id")
-		body, _ = json.Marshal(reqMap)
-		incomingPreviousResponseID = ""
-	} else if llmMode == "stateful" && chatharness.IsValidResponseID(incomingPreviousResponseID) {
-		incomingPreviousResponseID = strings.TrimSpace(incomingPreviousResponseID)
-		reqMap["previous_response_id"] = incomingPreviousResponseID
-		body, _ = json.Marshal(reqMap)
-	}
-	hasPreviousResponseID := llmMode == "stateful" && chatharness.IsValidResponseID(incomingPreviousResponseID)
-	if !glassesRequest && !hasPreviousResponseID && llmMode == "stateful" && strings.TrimSpace(userID) != "" {
-		if hasResolvedChatSession && chatharness.IsValidResponseID(resolvedChatSession.LastResponseID) {
-			hasPreviousResponseID = true
-		} else if existingSession, err := mcp.GetCurrentChatSession(userID); err == nil && chatharness.IsValidResponseID(existingSession.LastResponseID) {
-			hasPreviousResponseID = true
-		}
-	}
 	AddDebugTrace("chat", "request.received", "Incoming chat request", map[string]interface{}{
 		"user":       userID,
 		"body_bytes": len(body),
@@ -5857,9 +5902,17 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	memorySnapshotDebug := mcp.MemorySnapshotDebug{}
 	autoContextDebug := mcp.AutoSearchMemoryDebug{}
 	var turnGate jevTurnGateDecision
-	if !glassesRequest {
+	if currentTurn.Direct {
+		turnGate.DisableThinking = !hasExplicitReasoningControl(reqMap)
+		turnGate.SkipMemorySearch = true
+	} else if !glassesRequest {
 		hasExplicitSkill := strings.Contains(initialUserInputText, "$")
 		turnGate = decideChatTurnGates(initialUserInputText, reqMap, hasExplicitSkill)
+		if !glassesChat && currentTurn.simpleQuestion(turnGate) {
+			currentTurn.Direct = true
+			toolExecCtx = currentTurn.restrictTools(toolExecCtx)
+			promptTools = nil
+		}
 		if turnGate.Evaluated {
 			AddDebugTrace("chat", "jev.turn_gate", "Evaluated turn memory & thinking gate with local EmbeddingGemma 2", map[string]interface{}{
 				"selected":           turnGate.Selected,
@@ -5878,7 +5931,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		autoContextDebug = mcp.FastMemoryContextWithOptions(userID, initialUserInputText, useMemoryVectors)
 		autoContext = autoContextDebug.Context
 	}
-	if contextStrategy == "retrieval" {
+	if historyStrategy == "retrieval" && !currentTurn.Direct {
 		if profileAnswer == "" && enableMemory && strings.TrimSpace(userID) != "" && chatCtx.Err() == nil {
 			if !turnGate.SkipMemorySearch {
 				autoContextDebug = mcp.FastMemoryContextWithOptions(userID, initialUserInputText, useMemoryVectors)
@@ -5887,7 +5940,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		}
 		assembled := false
 		if llmMode != "stateful" && !glassesRequest && userID != "" && chatCtx.Err() == nil {
-			if turnGate.SkipMemorySearch && !isImmediateRecencyQuestion(initialUserInputText) {
+			if turnGate.SkipMemorySearch && !currentTurn.Followup && !isImmediateRecencyQuestion(initialUserInputText) {
 				// Independent/self-contained question: keep only the immediate prior turn
 				// already sent in messages, and do not inject older turns into system RECENT CONTEXT.
 				recentContextSource = "skipped_independent"
@@ -5932,7 +5985,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 
 	// Load structured user profile facts (always, not dependent on context strategy)
 	userProfileFacts := ""
-	if !glassesRequest && enableMemory && strings.TrimSpace(userID) != "" {
+	if !glassesRequest && !currentTurn.Direct && enableMemory && strings.TrimSpace(userID) != "" {
 		userProfileFacts = mcp.FormatUserProfileForPrompt(userID)
 		if strings.TrimSpace(userProfileFacts) != "" {
 			log.Printf("[handleChat] Loaded %d chars of user profile facts for %s", len(userProfileFacts), userID)
@@ -5992,33 +6045,22 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	weatherQuestion := weatherFollowupQuestion(initialUserInputText, reqMap)
 	var skillCompilation skillkit.Compilation
 	if !glassesRequest {
-		if gemma4Chat {
-			promptTools = chatharness.Gemma4Tools(initialUserInputText, promptTools)
-		}
 		skillQuery := initialUserInputText
 		if weatherQuestion != "" && weatherQuestion != initialUserInputText {
 			skillQuery += "\n" + weatherQuestion
 		}
-		skillCompilation = compileChatSkills(skillQuery, gemma4Chat, promptTools)
+		skillCompilation, promptTools = currentTurn.compile(skillQuery, autoContext, gemma4Chat, isBulkDiagnostic(initialUserInputText, previousDiagnosticUser), promptTools)
 		if len(skillCompilation.Selected) > 0 {
-			promptTools = narrowToolsForExplicitSkills(skillCompilation.Selected, promptTools)
-		} else if enableTools {
-			promptTools = chatharness.SelectPromptTools(chatharness.ToolSelectionInput{
-				Question:       skillQuery,
-				RecentContext:  recentContext,
-				ActiveContext:  autoContext,
-				Tools:          promptTools,
-				SelectedSkills: skillCompilation.Selected,
-				BulkDiagnostic: isBulkDiagnostic(initialUserInputText, previousDiagnosticUser),
-			})
+			workflowTools = promptTools
 		}
 	}
+	chatTools := toolExecCtx.WithTools(availableToolNames(promptTools))
 	weatherCoordinates := ""
 	if enableTools && !glassesRequest && isRegisteredPromptTool("get_current_location", promptTools) && weatherQuestion != "" {
 		// This reads the location already supplied by the client, without a network
 		// lookup. Supply it as a fallback for any phrasing; the model must preserve
 		// places explicitly requested in this turn or established in conversation.
-		location, locationErr := toolruntime.Default.Call(chatCtx, toolExecCtx, "get_current_location", json.RawMessage("{}"))
+		location, locationErr := toolruntime.Default.Call(chatCtx, chatTools, "get_current_location", json.RawMessage("{}"))
 		if locationErr == nil && !location.IsError {
 			weatherCoordinates = forecastCoordinates(location.Content)
 		}
@@ -6096,17 +6138,18 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		}
 	}
 
-	preparedRequest, err := chatharness.PrepareRequest(chatharness.RequestInput{
+	requestInput := chatharness.RequestInput{
+		RefreshCatalog: chain, ContextTokens: serverStatefulTokenBudgetValue,
 		Gemma4Chat:        gemma4Chat,
 		PromptProfile:     promptProfile,
 		HUDOutput:         glassesChat,
 		Body:              body,
-		CurrentUserText:   glassesTurn.Question,
+		CurrentUserText:   initialUserInputText,
 		EndpointRaw:       endpointRaw,
 		TokenRaw:          tokenRaw,
 		LLMMode:           llmMode,
 		ContextStrategy:   contextStrategy,
-		EnableTools:       enableTools,
+		EnableTools:       enableTools && len(promptTools) > 0,
 		EnableMemory:      enableMemory,
 		RecentContext:     recentContext,
 		MemorySnapshot:    memorySnapshot,
@@ -6115,14 +6158,15 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		UserProfileFacts:  userProfileFacts,
 		SkillInstructions: skillCompilation.Prompt,
 		Tools:             promptTools,
-	})
+	}
+	preparedRequest, err := chatharness.PrepareRequest(requestInput)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Failed to prepare chat request: %v", err), http.StatusInternalServerError)
 		return
 	}
 
 	if preparedRequest.IsStatefulFollowup {
-		log.Println("[handleChat] Detected follow-up stateful turn, skipping redundant system prompt (maintaining tools)")
+		log.Println("[handleChat] Detected follow-up stateful turn, applying current tool scope")
 	}
 	if preparedRequest.InjectedPrompt {
 		log.Println("[handleChat] Injected or deduplicated System Prompt instructions")
@@ -6150,7 +6194,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		}
 	}
 	providerTools, _ := reqMap["tools"].([]interface{})
-	initialUserInputText = preparedRequest.InitialUserInputText
+	planningHistory := currentTurn.planningHistory(userProfileFacts, autoContext)
 	endpoint := preparedRequest.Endpoint
 	token := preparedRequest.Token
 	llmURL = preparedRequest.UpstreamURL
@@ -6199,153 +6243,13 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		"risk_level":     statefulRiskLevel,
 	})
 
-	parseIntHeader := func(value string) int {
-		parsed, _ := strconv.Atoi(strings.TrimSpace(value))
-		return parsed
-	}
-
-	statefulTurnCountValue := 0
-	statefulEstimatedCharsValue := 0
-	statefulSummaryCharsValue := 0
-	statefulResetCountValue := 0
-	statefulLastInputTokensValue := 0
-	statefulPeakInputTokensValue := 0
-	statefulTokenBudgetValue := serverStatefulTokenBudgetValue
-	statefulRiskScoreValue := 0.0
-	statefulRiskLevelValue := "low"
-	statefulLastOutputTokensValue := 0
-	statefulSummaryText := ""
-
-	if strings.TrimSpace(statefulResetReason) != "" {
-		statefulResetCountValue = parseIntHeader(statefulResetCount)
-	}
-
-	var (
-		chatSession           mcp.ChatSessionEntry
-		chatSessionOK         bool
-		sessionStatus         = "failed"
-		sessionLastResponseID string
-		sessionUIStateJSON    = "{}"
-		sessionUISnapshot     = chatharness.SessionUISnapshot{ToolCards: map[string]chatharness.SessionToolCardSnapshot{}, Messages: []chatharness.SessionMessageSnapshot{}}
-	)
 	if !glassesRequest && strings.TrimSpace(userID) != "" {
-		existingSession := resolvedChatSession
-		existingErr := sql.ErrNoRows
-		if hasResolvedChatSession {
-			existingErr = nil
-		} else {
-			existingSession, existingErr = mcp.GetCurrentChatSession(userID)
-		}
-		if existingErr == nil {
-			sessionUIStateJSON = existingSession.UIStateJSON
-			sessionUISnapshot = chatharness.ParseUISnapshot(existingSession.UIStateJSON)
-			statefulSummaryText = existingSession.SummaryText
-			if llmMode == "stateful" && statefulResetReason == "" {
-				statefulTurnCountValue = existingSession.TurnCount
-				statefulEstimatedCharsValue = existingSession.EstimatedChars
-				statefulLastInputTokensValue = existingSession.LastInputTokens
-				statefulLastOutputTokensValue = existingSession.LastOutputTokens
-				statefulPeakInputTokensValue = existingSession.PeakInputTokens
-				statefulTokenBudgetValue = serverStatefulTokenBudgetValue
-				if chatharness.IsValidResponseID(existingSession.LastResponseID) {
-					sessionLastResponseID = strings.TrimSpace(existingSession.LastResponseID)
-					if reqMap != nil {
-						reqMap["previous_response_id"] = sessionLastResponseID
-					}
-				}
-			}
-		}
-		if llmMode == "stateful" && statefulResetReason != "" && reqMap != nil {
-			delete(reqMap, "previous_response_id")
-			sessionLastResponseID = ""
-		}
-		if llmMode == "stateful" && statefulResetReason == "" {
-			projectedChars := statefulEstimatedCharsValue + len([]rune(renderedUserInput))
-			projectedTokens := statefulLastInputTokensValue + estimateStatefulTokens(renderedUserInput)
-			shouldCompact := statefulTurnCountValue >= serverStatefulTurnLimitValue ||
-				projectedChars >= serverStatefulCharBudgetValue ||
-				projectedTokens >= serverStatefulTokenBudgetValue ||
-				statefulLastInputTokensValue >= serverStatefulTokenBudgetValue
-			if shouldCompact {
-				statefulSummaryText = summarizeChatSessionForReset(statefulSummaryText, chatSessionUISnapshot{
-					ToolCards:    map[string]chatSessionToolCardSnapshot{},
-					Messages:     nil,
-					LastEventSeq: sessionUISnapshot.LastEventSeq,
-				})
-				if len(sessionUISnapshot.Messages) > 0 {
-					converted := make([]chatSessionMessageSnapshot, 0, len(sessionUISnapshot.Messages))
-					for _, msg := range sessionUISnapshot.Messages {
-						converted = append(converted, chatSessionMessageSnapshot{
-							TurnID:                  msg.TurnID,
-							UserContent:             msg.UserContent,
-							AssistantContent:        msg.AssistantContent,
-							ReasoningContent:        msg.ReasoningContent,
-							ReasoningDurationMS:     msg.ReasoningDurationMS,
-							ReasoningAccumulatedMS:  msg.ReasoningAccumulatedMS,
-							ReasoningCurrentPhaseMS: msg.ReasoningCurrentPhaseMS,
-							ProcessingDurationMS:    msg.ProcessingDurationMS,
-						})
-					}
-					statefulSummaryText = summarizeChatSessionForReset(statefulSummaryText, chatSessionUISnapshot{
-						ToolCards:    map[string]chatSessionToolCardSnapshot{},
-						Messages:     converted,
-						LastEventSeq: sessionUISnapshot.LastEventSeq,
-					})
-				}
-				statefulResetReason = "auto_summary_reset"
-				statefulResetCountValue += 1
-				sessionLastResponseID = ""
-				statefulTurnCountValue = 0
-				statefulEstimatedCharsValue = len([]rune(statefulSummaryText))
-				statefulLastInputTokensValue = estimateStatefulTokens(statefulSummaryText)
-				statefulLastOutputTokensValue = 0
-				if statefulPeakInputTokensValue < statefulLastInputTokensValue {
-					statefulPeakInputTokensValue = statefulLastInputTokensValue
-				}
-				if reqMap != nil {
-					delete(reqMap, "previous_response_id")
-				}
-				AddDebugTrace("stateful", "reset", "Server-side automatic stateful compact triggered", map[string]interface{}{
-					"user":             userID,
-					"reason":           statefulResetReason,
-					"turn_count":       statefulTurnCountValue,
-					"projected_chars":  projectedChars,
-					"projected_tokens": projectedTokens,
-					"turn_limit":       serverStatefulTurnLimitValue,
-					"char_budget":      serverStatefulCharBudgetValue,
-					"token_budget":     serverStatefulTokenBudgetValue,
-				})
-			}
-		}
-		statefulSummaryCharsValue = len([]rune(statefulSummaryText))
-		statefulTokenBudgetValue = serverStatefulTokenBudgetValue
-		statefulRiskScoreValue, statefulRiskLevelValue = computeServerStatefulRisk(
-			statefulTurnCountValue,
-			statefulEstimatedCharsValue,
-			statefulLastInputTokensValue,
-			renderedUserInput,
-			serverStatefulTurnLimitValue,
-			serverStatefulCharBudgetValue,
-			serverStatefulTokenBudgetValue,
-		)
-		statefulTurnCount = strconv.Itoa(statefulTurnCountValue)
-		statefulEstChars = strconv.Itoa(statefulEstimatedCharsValue)
-		statefulSummaryChars = strconv.Itoa(statefulSummaryCharsValue)
-		statefulResetCount = strconv.Itoa(statefulResetCountValue)
-		statefulInputTokens = strconv.Itoa(statefulLastInputTokensValue)
-		statefulPeakInputTokens = strconv.Itoa(statefulPeakInputTokensValue)
-		statefulTokenBudget = strconv.Itoa(statefulTokenBudgetValue)
-		statefulRiskScore = strconv.FormatFloat(statefulRiskScoreValue, 'f', -1, 64)
-		statefulRiskLevel = statefulRiskLevelValue
-		if newBody, marshalErr := json.Marshal(reqMap); marshalErr == nil {
-			body = newBody
-		}
 		chatSession, err = mcp.UpsertChatSession(mcp.ChatSessionEntry{
 			UserID:           userID,
 			SessionKey:       activeSessionKey,
 			Status:           "running",
 			LLMMode:          llmMode,
-			ModelID:          modelID,
+			ModelID:          selectedModel,
 			LastResponseID:   sessionLastResponseID,
 			SummaryText:      statefulSummaryText,
 			TurnCount:        statefulTurnCountValue,
@@ -6372,7 +6276,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		return chatharness.SessionPersistState{
 			Status:           sessionStatus,
 			LLMMode:          llmMode,
-			ModelID:          modelID,
+			ModelID:          selectedModel,
 			LastResponseID:   sessionLastResponseID,
 			SummaryText:      statefulSummaryText,
 			TurnCount:        statefulTurnCountValue,
@@ -6395,6 +6299,11 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	})
 
 	appendChatEvent := func(role, eventType string, payload interface{}) {
+		if eventType == "message.created" && role == "user" {
+			if created, ok := payload.(map[string]any); ok {
+				created["input_digest"] = inputDigest
+			}
+		}
 		sessionTracker.AppendEvent(buildSessionState(), role, eventType, payload)
 		sessionUISnapshot = sessionTracker.Snapshot
 		sessionUIStateJSON = sessionTracker.UIStateJSON
@@ -6472,7 +6381,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				break
 			}
 		}
-	} else if strings.TrimSpace(renderedUserInput) != "" {
+	} else if strings.TrimSpace(renderedUserInput) != "" || currentTurn.HasImage {
 		appendChatEvent("user", "message.created", map[string]interface{}{"content": renderedUserInput})
 	} else if inputStr, ok := reqMap["input"].(string); ok && strings.TrimSpace(inputStr) != "" {
 		appendChatEvent("user", "message.created", map[string]interface{}{"content": inputStr})
@@ -6507,7 +6416,6 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			}
 		}
 	}
-	openClawDoneSent := false
 	emitStreamChunk = func(payload string) {
 		if !clientStreaming {
 			return
@@ -6516,12 +6424,6 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			filtered, ok := filterOpenClawStreamPayload(payload)
 			if !ok {
 				return
-			}
-			if filtered == "data: [DONE]" {
-				if openClawDoneSent {
-					return
-				}
-				openClawDoneSent = true
 			}
 			payload = filtered
 		}
@@ -6534,16 +6436,30 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 
 	// Shared turn-state variables
 	fullResponse := ""
-	var messagesForMemory []map[string]interface{}
-	finalAnswerReference := chatharness.FinalAnswerReference{Conversation: glassesTurn.Context}
+	storeTurn := enableMemory && !glassesRequest && strings.TrimSpace(initialUserInputText) != "" && !currentTurn.Direct
+	var native chatharness.NativeContext
+	native.System, _ = reqMap["system_prompt"].(string)
+	native.Input = reqMap["input"]
+	// Capture a self-contained fallback before mutating the request. This is
+	// used for missing response IDs as well as expired conversation chains.
+	if hasPreviousResponseID {
+		native.System = withChatSummary(native.System, sessionSummary(statefulSummaryText, sessionUISnapshot))
+	}
+	var nativeReplay chatharness.NativeContext
+	var lastNativeFollowup bool
+	finalOnly := false
+
+	finalAnswerReference := chatharness.FinalAnswerReference{Conversation: glassesTurn.Context, Native: &native}
 	needsCorrection := false
 	var badContentCapture string
+	var providerEnd string    // Defer provider metadata until no further recovery is possible.
 	var lastResponseID string // Captured from chat.end for stateful chaining
 	reasoningActive := false
 	reasoningStartedAt := time.Time{}
 	reasoningAccumulatedMs := int64(0)
 	reasoningResponse := ""
 	toolUsageCounts := make(map[string]int)
+	successfulTools := make(map[string]int)
 	toolSignatureCounts := make(map[string]int)
 	webSearchEvidenceAttempts := 0
 	webSearchFailuresWithoutEvidence := 0
@@ -6554,7 +6470,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	webEvidenceBudget := webEvidenceToolBudget
 	webSearchProviderLimit := webSearchProviderBudget
 	bufferedSourceReadLimit := bufferedSourceReadBudget
-	if previousDiagnosticUser == "" {
+	if historyStrategy != "none" && previousDiagnosticUser == "" {
 		for i := len(sessionUISnapshot.Turns) - 1; i >= 0; i-- {
 			prior := sessionUISnapshot.Turns[i]
 			if prior.TurnID != clientTurnID && strings.TrimSpace(prior.UserContent) != "" {
@@ -6669,7 +6585,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		desktopHandled = true
 	}
 	pingTarget := diagnosticPingTarget(initialUserInputText)
-	if !desktopHandled && !hintJudge && (bulkToolTestRequest || pingTarget != "") {
+	if !desktopHandled && !hintJudge && !currentTurn.Direct && (bulkToolTestRequest || pingTarget != "") {
 		emitDiagnosticEvent := func(kind, tool, callID string, payload map[string]interface{}) {
 			payload["type"], payload["tool"], payload["call_id"] = kind, tool, callID
 			appendChatEvent("assistant", kind, payload)
@@ -6702,24 +6618,8 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		emitCanonicalAssistantDelta("선택한 스킬을 실행하려면 이 대화에서 도구 사용과 데스크톱 작업 실행이 활성화되어 있어야 합니다.")
 		desktopHandled = true
 	}
-	if !desktopHandled && app.computerTaskPlanning && enableTools && !glassesRequest && (explicitDesktopSkill || desktopInputCandidate(initialUserInputText)) {
-		history := []string{}
-		if messages, ok := reqMap["messages"].([]interface{}); ok {
-			for _, raw := range messages[max(0, len(messages)-8):] {
-				message, _ := raw.(map[string]interface{})
-				role, _ := message["role"].(string)
-				text, _ := message["content"].(string)
-				if role == "user" || role == "assistant" {
-					history = append(history, role+": "+compactText(text, 1200))
-				}
-			}
-		}
+	if !desktopHandled && !currentTurn.Direct && !currentTurn.NoWeb && app.computerTaskPlanning && enableTools && !glassesRequest && (explicitDesktopSkill || desktopInputCandidate(initialUserInputText)) {
 		var taskAnswer string
-		if len(history) == 0 {
-			for _, prior := range sessionUISnapshot.Turns[max(0, len(sessionUISnapshot.Turns)-4):] {
-				history = append(history, "user: "+compactText(prior.UserContent, 1200)+"\nassistant: "+compactText(prior.AssistantContent, 1200))
-			}
-		}
 		procedure := ""
 		for _, skill := range compileChatSkills(initialUserInputText, true, desktopTools).Available {
 			if skill.Name == "computer-use" {
@@ -6731,7 +6631,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				procedure += "\n\nSelected skill " + skill.Namespace + ":\n" + skill.Instructions
 			}
 		}
-		desktopHandled, taskAnswer = runDesktopTask(chatCtx, desktopTaskModel{endpoint: endpoint, token: token, model: modelID, mode: llmMode, procedure: procedure, explicitSkill: explicitDesktopSkill}, initialUserInputText, strings.Join(history, "\n"), desktopTools, toolExecCtx, func(event string, payload map[string]interface{}) {
+		desktopHandled, taskAnswer = runDesktopTask(chatCtx, desktopTaskModel{endpoint: endpoint, token: token, model: modelID, mode: llmMode, procedure: procedure, explicitSkill: explicitDesktopSkill}, initialUserInputText, planningHistory, desktopTools, toolExecCtx.WithTools(availableToolNames(desktopTools)), func(event string, payload map[string]interface{}) {
 			payload["type"] = event
 			appendChatEvent("assistant", event, payload)
 			if raw, err := json.Marshal(payload); err == nil {
@@ -6744,7 +6644,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		if desktopHandled {
 			emitCanonicalAssistantDelta(taskAnswer)
 		}
-		if !desktopHandled && llmMode == "stateful" {
+		if !desktopHandled && llmMode == "stateful" && historyStrategy != "none" {
 			// The structured desktop runner uses stateless requests. Keep its
 			// latest outcome available to the next native-chain conversation.
 			for i := len(sessionUISnapshot.Turns) - 1; i >= 0; i-- {
@@ -6764,33 +6664,17 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			}
 		}
 	}
-	if !desktopHandled && app.multiStepTaskPlanning && enableTools && !glassesRequest && !bulkToolTestRequest && !(turnGate.Evaluated && turnGate.DisableThinking) && workflowInputCandidate(initialUserInputText, workflowTools) {
+	if !desktopHandled && !currentTurn.Direct && app.multiStepTaskPlanning && enableTools && !glassesRequest && !bulkToolTestRequest && !(turnGate.Evaluated && turnGate.DisableThinking) && workflowInputCandidate(initialUserInputText, workflowTools) {
 		workflowTrace("workflow.candidate_matched", "Request matched multi-step workflow candidate filter", map[string]any{
 			"tools": len(workflowTools),
 		})
-		history := []string{}
-		if messages, ok := reqMap["messages"].([]interface{}); ok {
-			for _, raw := range messages[max(0, len(messages)-8):] {
-				message, _ := raw.(map[string]interface{})
-				role, _ := message["role"].(string)
-				text, _ := message["content"].(string)
-				if role == "user" || role == "assistant" {
-					history = append(history, role+": "+compactText(text, 1200))
-				}
-			}
-		}
-		if len(history) == 0 {
-			for _, prior := range sessionUISnapshot.Turns[max(0, len(sessionUISnapshot.Turns)-4):] {
-				history = append(history, "user: "+compactText(prior.UserContent, 1200)+"\nassistant: "+compactText(prior.AssistantContent, 1200))
-			}
-		}
 		procedure := ""
 		for _, skill := range skillCompilation.Selected {
 			if !skillUsesDesktop(skill.Namespace, skill.Instructions) {
 				procedure += "\n\nSelected skill " + skill.Namespace + ":\n" + skill.Instructions
 			}
 		}
-		workflowHandled, workflowAnswer := runWorkflowTask(chatCtx, desktopTaskModel{endpoint: endpoint, token: token, model: modelID, mode: llmMode, procedure: strings.TrimSpace(procedure)}, initialUserInputText, strings.Join(history, "\n"), workflowTools, toolExecCtx, func(event string, payload map[string]interface{}) {
+		workflowHandled, workflowAnswer := runWorkflowTask(chatCtx, desktopTaskModel{endpoint: endpoint, token: token, model: modelID, mode: llmMode, procedure: strings.TrimSpace(procedure)}, initialUserInputText, planningHistory, workflowTools, toolExecCtx.WithTools(availableToolNames(workflowTools)), func(event string, payload map[string]interface{}) {
 			payload["type"] = event
 			appendChatEvent("assistant", event, payload)
 			if raw, err := json.Marshal(payload); err == nil {
@@ -6807,7 +6691,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	}
 	// A bare inbox check has a defined read-only default. Fetch it before asking
 	// the model to summarize so it cannot substitute a clarification for lookup.
-	if !desktopHandled && !glassesRequest && enableTools && isRecentInboxRequest(initialUserInputText) {
+	if !desktopHandled && !glassesRequest && !currentTurn.Direct && enableTools && isRecentInboxRequest(initialUserInputText) {
 		const name = "gmail_search"
 		if isRegisteredPromptTool(name, promptTools) {
 			emitInboxEvent := func(kind string, payload map[string]interface{}) {
@@ -6817,7 +6701,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				emitStreamChunk("data: " + string(raw))
 			}
 			emitInboxEvent("tool_call.start", map[string]interface{}{})
-			result, lookupErr := toolruntime.Default.Call(chatCtx, toolExecCtx, name, json.RawMessage("{}"))
+			result, lookupErr := toolruntime.Default.Call(chatCtx, chatTools, name, json.RawMessage("{}"))
 			if chatCtx.Err() != nil {
 				return
 			}
@@ -6831,15 +6715,21 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				desktopHandled = true
 			} else {
 				emitInboxEvent("tool_call.success", map[string]interface{}{})
+				toolUsageCounts[name]++
+				successfulTools[name]++
 				finalAnswerReference.ToolName, finalAnswerReference.ToolResult = name, result.Content
 				reqMap, body, _ = chatharness.PrepareToolFollowupRequest(chatharness.ToolFollowupInput{
-					LLMMode: llmMode, ModelID: modelID, ReqMap: reqMap,
+					LLMMode: llmMode, ModelID: modelID, ReqMap: reqMap, Native: &native,
 					LastResponseID: extractStringValue(reqMap, []string{"previous_response_id"}),
 					ToolName:       name, ToolResult: result.Content, ToolArguments: "{}",
 					ToolCallID: "call_recent_inbox", OriginalUserText: initialUserInputText,
 					FinalAnswerOnly: true,
 				})
 				promptTools = nil
+				chatTools = chatTools.WithTools(nil)
+				finalOnly = true
+				nativeReplay = native
+				lastNativeFollowup = true
 				providerTools = nil
 			}
 		} else {
@@ -6903,6 +6793,10 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				})
 				emitStreamChunk("data: " + string(endEvt))
 			}
+		}
+		if !glassesRequest && reqMap["messages"] != nil {
+			promptkit.FitHistory(reqMap, serverStatefulTokenBudgetValue)
+			body, _ = json.Marshal(reqMap)
 		}
 		wireBody := body
 		if llmMode == "anthropic" && reqMap != nil {
@@ -6990,12 +6884,22 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				appendChatEvent("system", "stateful.reset", map[string]interface{}{
 					"reason": "invalid_previous_response_id",
 				})
-				if reqMap != nil {
-					delete(reqMap, "previous_response_id")
-					if newBody, marshalErr := json.Marshal(reqMap); marshalErr == nil {
-						body = newBody
-					}
+				if hasPreviousResponseID {
+					statefulSummaryText = sessionSummary(resolvedChatSession.SummaryText, chatharness.ParseUISnapshot(resolvedChatSession.UIStateJSON))
 				}
+				statefulTurnCountValue = 0
+				statefulEstimatedCharsValue = len([]rune(statefulSummaryText))
+				statefulLastInputTokensValue = 0
+				statefulLastOutputTokensValue = 0
+				if lastNativeFollowup {
+					nativeReplay.System = native.System
+					nativeReplay.Restore(reqMap, finalOnly)
+				} else {
+					delete(reqMap, "previous_response_id")
+					reqMap["system_prompt"] = native.System
+				}
+				body, _ = json.Marshal(reqMap)
+				turn--
 				chatSession.LastResponseID = ""
 				AddDebugTrace("stateful", "reset", "Retrying request without invalid previous_response_id", map[string]interface{}{
 					"user": userID,
@@ -7077,36 +6981,13 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		var buffer string             // Declare buffer here
 		var bufferingThreshold = 8000 // Buffer size (increased for large JSON args)
 
-		// Extract messages for Memory Analysis (if enabled)
-		if enableMemory && strings.TrimSpace(glassesTurn.Question) != "" {
-			messagesForMemory = []map[string]interface{}{{"role": "user", "content": initialUserInputText}}
-		} else if enableMemory {
-			log.Printf("[handleChat-DEBUG] Request Body Snippet: %s", string(body)[:min(len(body), 500)])
-
-			var tmpBody struct {
-				Messages []map[string]interface{} `json:"messages"`
-				Input    interface{}              `json:"input"` // Flexible for any type
-			}
-			if err := json.Unmarshal(body, &tmpBody); err == nil {
-				if len(tmpBody.Messages) > 0 {
-					messagesForMemory = tmpBody.Messages
-					log.Printf("[handleChat-DEBUG] Extracted %d messages for memory", len(messagesForMemory))
-				} else if inputStr, ok := tmpBody.Input.(string); ok && inputStr != "" {
-					// Construct a single user message from Input
-					messagesForMemory = []map[string]interface{}{
-						{"role": "user", "content": inputStr},
-					}
-					log.Printf("[handleChat-DEBUG] Extracted 'input' string as user message for memory")
-				} else {
-					log.Printf("[handleChat-DEBUG] No valid 'messages' or 'input' string found in body")
-				}
-			} else {
-				log.Printf("[handleChat-DEBUG] Failed to extract messages for memory: %v", err)
-			}
-		}
-
 		reader := bufio.NewReader(resp.Body)
 		var upstreamReadErr error
+		lastResponseID = ""
+		providerEnd = ""
+		if chain {
+			sessionLastResponseID = ""
+		}
 		var anthropicTranslator *chatharness.AnthropicStreamTranslator
 		var pendingAnthropicChunks []string
 		var pendingAnthropicDone bool
@@ -7219,7 +7100,6 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 								badContentCapture = buffer
 							}
 							buffer = ""
-							emitStreamChunk(line)
 							continue
 						}
 						markAnswerOutputStarted()
@@ -7238,21 +7118,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 						buffer = ""
 					}
 
-					// Suppress premature [DONE] when lookup-recovery will run search_web on this turn.
-					if llmMode != "stateful" && enableTools && !glassesRequest && !toolExecutedThisTurn &&
-						!chatToolCalls.HasCalls() && !needsCorrection && len(toolUsageCounts) == 0 &&
-						isRegisteredPromptTool("search_web", promptTools) &&
-						(chatharness.IsUnfulfilledWeatherLookup(initialUserInputText, fullResponse) ||
-							chatharness.IsUnfulfilledLookupPromise(fullResponse) ||
-							chatharness.IsUnsearchedRefusal(initialUserInputText, fullResponse) ||
-							(gemma4Chat && chatharness.NeedsGemmaFreshnessWebLookup(initialUserInputText, fullResponse)) ||
-							(weatherCoordinates != "" && isBareForecastRequest(weatherQuestion) && strings.Contains(weatherQuestion, "내일") && strings.Contains(fullResponse, "지역"))) {
-						continue
-					}
-
-					// Just forward the DONE
-					emitStreamChunk(line)
-					continue
+					// Provider completion only closes this model step. The gateway
+					// owns the single terminal signal for the logical request.
+					break streamScanLoop
 				}
 
 				// 2. Parse JSON
@@ -7543,7 +7411,11 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 									if res, ok := endPayload["result"].(map[string]interface{}); ok {
 										if rid, ok := res["response_id"].(string); ok && chatharness.IsValidResponseID(rid) && !discardStatefulResponseIDForTurn {
 											lastResponseID = strings.TrimSpace(rid)
-											sessionLastResponseID = lastResponseID
+											if chain {
+												sessionLastResponseID = lastResponseID
+											} else {
+												lastResponseID = ""
+											}
 											log.Printf("[handleChat] Captured response_id for chaining: %s", lastResponseID)
 										}
 										if stats, ok := res["stats"].(map[string]interface{}); ok {
@@ -7601,28 +7473,12 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 								})
 								continue
 							}
-							lookupCandidate := fullResponse
-							if strings.TrimSpace(lookupCandidate) == "" {
-								lookupCandidate = endContent
+							if strings.TrimSpace(fullResponse) == "" && strings.TrimSpace(endContent) != "" {
+								emitCanonicalAssistantDelta(endContent)
 							}
-							if llmMode != "stateful" && enableTools && !glassesRequest && !toolExecutedThisTurn &&
-								!chatToolCalls.HasCalls() && !needsCorrection && len(toolUsageCounts) == 0 &&
-								isRegisteredPromptTool("search_web", promptTools) &&
-								(chatharness.IsUnfulfilledWeatherLookup(initialUserInputText, lookupCandidate) ||
-									chatharness.IsUnfulfilledLookupPromise(lookupCandidate) ||
-									chatharness.IsUnsearchedRefusal(initialUserInputText, lookupCandidate) ||
-									(gemma4Chat && chatharness.NeedsGemmaFreshnessWebLookup(initialUserInputText, lookupCandidate)) ||
-									(weatherCoordinates != "" && isBareForecastRequest(weatherQuestion) && strings.Contains(weatherQuestion, "내일") && strings.Contains(lookupCandidate, "지역"))) {
-								AddDebugTrace("chat", "lookup_recovery.end_suppressed", "Suppressed intermediate end payload before automatic web lookup recovery", map[string]interface{}{
-									"turn":    turn,
-									"snippet": compactText(lookupCandidate, 220),
-								})
-								continue
+							if strings.TrimSpace(fullResponse) != "" {
+								providerEnd = line
 							}
-
-							appendChatEvent("assistant", msgType, chunk)
-							// Forward
-							emitStreamChunk(line)
 							continue
 						} else if msgType == "error" {
 							appendChatEvent("system", msgType, chunk)
@@ -8255,7 +8111,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		// without searching first, or (for Gemma 4) answered a freshness-sensitive
 		// public question from internal memory without searching.
 		gemmaFreshnessGuard := gemma4Chat && chatharness.NeedsGemmaFreshnessWebLookup(initialUserInputText, fullResponse)
-		if llmMode != "stateful" && enableTools && !glassesRequest && !toolExecutedThisTurn &&
+		if !finalOnly && currentTurn.canRecoverWeb() && llmMode != "stateful" && enableTools && !glassesRequest && !toolExecutedThisTurn &&
 			!chatToolCalls.HasCalls() && !needsCorrection && len(toolUsageCounts) == 0 &&
 			isRegisteredPromptTool("search_web", promptTools) &&
 			(chatharness.IsUnfulfilledWeatherLookup(initialUserInputText, fullResponse) ||
@@ -8407,6 +8263,28 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 
 		// 🛡️ TOOL EXECUTION & LOOP LOGIC
 		if enableTools && toolExecutedThisTurn {
+			if finalOnly {
+				fullResponse = ""
+				break
+			}
+			normalized, normalizedArgs := mcp.NormalizeToolCall(lastToolName, []byte(lastToolArgsStr))
+			lastToolName, lastToolArgsStr = normalized, string(normalizedArgs)
+			if !isRegisteredPromptTool(lastToolName, promptTools) {
+				reason := "Tool unavailable in this step. No action was taken."
+				evt := map[string]any{"type": "tool_call.failure", "tool": lastToolName, "reason": reason}
+				appendChatEvent("assistant", "tool_call.failure", evt)
+				encoded, _ := json.Marshal(evt)
+				emitStreamChunk("data: " + string(encoded))
+				if turn >= maxToolTurns-1 {
+					fullResponse = ""
+					break
+				}
+				finalOnly = true
+				chatTools = chatTools.WithTools(nil)
+				reqMap, body, _ = chatharness.PrepareToolFollowupRequest(chatharness.ToolFollowupInput{Native: &native, LLMMode: llmMode, ModelID: modelID, ReqMap: reqMap, ToolName: lastToolName, ToolResult: reason, OriginalUserText: initialUserInputText, FinalAnswerOnly: true})
+				fullResponse = ""
+				continue
+			}
 			log.Printf("[handleChat] Turn %d detected Tool Call: %s. Executing...", turn, lastToolName)
 			if toolruntime.IsComputerTool(lastToolName) {
 				computerTask = true
@@ -8423,7 +8301,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			if repairedArgsJSON, repaired := chatharness.RepairMissingReadWebPageArguments(lastToolName, lastToolArgsStr, initialUserInputText); repaired {
 				lastToolArgsStr = repairedArgsJSON
 			}
-			if priorTurns := extractRecentPriorTurns(reqMap, sessionUISnapshot, 3); len(priorTurns) > 0 {
+			if priorTurns := currentTurn.Prior; len(priorTurns) > 0 {
 				if rewrittenArgsJSON, rewritten := rewriteFollowupSearchArguments(chatCtx, endpoint, token, modelID, lastToolName, lastToolArgsStr, initialUserInputText, priorTurns); rewritten {
 					lastToolArgsStr = rewrittenArgsJSON
 				}
@@ -8469,10 +8347,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				toolUsageWeight = 2
 			}
 			toolUsageCounts[lastToolName] += toolUsageWeight
-			toolSig := lastToolName + ":" + compactText(strings.TrimSpace(lastToolArgsStr), 240)
-			if toolruntime.IsComputerTool(lastToolName) {
-				toolSig = fmt.Sprintf("%s:%x", lastToolName, sha256.Sum256([]byte(lastToolArgsStr)))
-			}
+			toolSig := fmt.Sprintf("%x", sha256.Sum256([]byte(workflowToolSignature(lastToolName, json.RawMessage(lastToolArgsStr)))))
 			toolSignatureCounts[toolSig]++
 			executeCommandText := ""
 			executeCommandFamily := ""
@@ -8550,8 +8425,11 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				})
 			} else {
 				toolActuallyCalled = true
-				toolResult, callErr := toolruntime.Default.Call(chatCtx, toolExecCtx, lastToolName, json.RawMessage(lastToolArgsStr))
+				toolResult, callErr := toolruntime.Default.Call(chatCtx, chatTools, lastToolName, json.RawMessage(lastToolArgsStr))
 				result, err = toolResult.Content, callErr
+				if toolResult.IsError && err == nil {
+					err = fmt.Errorf("tool reported failure")
+				}
 				toolImageURLs = toolResult.ImageURLs
 				if callErr == nil && !toolResult.IsError && toolResult.Meta != nil {
 					if imgURL, ok := toolResult.Meta["attached_image_url"].(string); ok && strings.TrimSpace(imgURL) != "" {
@@ -8578,7 +8456,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				webSearchEvidenceAttempts += toolUsageWeight
 			}
 			var toolResultEvt map[string]interface{}
-			if err != nil {
+			if !toolActuallyCalled {
+				toolResultEvt = map[string]any{"type": "tool_call.failure", "tool": lastToolName, "reason": result, "skipped": true}
+			} else if err != nil {
 				log.Printf("[handleChat] Tool Execution Failed: %v", err)
 				AddDebugTrace("chat", "tool.error", "Tool execution failed", map[string]interface{}{
 					"turn":       turn,
@@ -8597,6 +8477,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 					result = fmt.Sprintf("Error executing tool %s: %v\n\n%s", lastToolName, err, strings.TrimSpace(result))
 				}
 			} else {
+				successfulTools[lastToolName]++
 				log.Printf("[handleChat] Tool Execution Success.")
 				AddDebugTrace("chat", "tool.success", "Tool execution completed", map[string]interface{}{
 					"turn":         turn,
@@ -8610,8 +8491,8 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				}
 			}
 			toolEvidenceSourceCount := 0
-			if !invalidArguments && isWebEvidenceTool(lastToolName) {
-				sources := chatharness.ExtractWebEvidenceSources(result, 6)
+			if toolActuallyCalled && err == nil && isWebEvidenceTool(lastToolName) {
+				sources := chatharness.VisibleWebEvidenceSources(lastToolName, result, 6)
 				toolEvidenceSourceCount = len(sources)
 				if len(sources) > 0 {
 					evidence := make([]interface{}, 0, len(sources))
@@ -8658,9 +8539,6 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				}
 			}
 
-			if llmMode == "stateful" && lastResponseID == "" {
-				log.Printf("[handleChat] WARNING: No lastResponseID captured for turn %d. Multi-turn might break.", turn)
-			}
 			if computerTask && !hintJudge && toolruntime.IsComputerTool(lastToolName) {
 				if err == nil && toolSig != lastComputerToolSig {
 					consecutiveRepeatComputerTurns = 0
@@ -8675,12 +8553,21 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			_ = consecutiveRepeatComputerTurns
 			// The model decides whether the evidence answers the question. A search
 			// provider budget does not prevent reading pages already discovered.
-			finalAnswerOnly := computerTask && turn >= maxToolTurns-2
+			finalAnswerOnly := turn >= maxToolTurns-2
+			finalOnly = finalAnswerOnly
+			if finalOnly {
+				chatTools = chatTools.WithTools(nil)
+			}
+			if llmMode == "stateful" {
+				nativeReplay = native
+				lastNativeFollowup = true
+			}
 			requireFreshnessCrossCheck := false
 			singleSearchRefinement := false
 			finalAnswerReference.ToolName = lastToolName
 			finalAnswerReference.ToolResult = result
 			reqMap, body, _ = chatharness.PrepareToolFollowupRequest(chatharness.ToolFollowupInput{
+				Native:                     &native,
 				Gemma4Chat:                 gemma4Chat,
 				ToolReasoning:              reasoningResponse,
 				LLMMode:                    llmMode,
@@ -8696,13 +8583,16 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				ToolArguments:              lastToolArgsStr,
 				OriginalUserText:           initialUserInputText,
 				ReferenceContext:           glassesTurn.Context,
-				CompletedTools:             completedToolNames(promptTools, toolUsageCounts),
+				CompletedTools:             completedToolNames(promptTools, successfulTools),
 				AvailableTools:             availableToolNames(promptTools),
 				FinalAnswerOnly:            finalAnswerOnly,
 				RequireFreshnessCrossCheck: requireFreshnessCrossCheck,
 				SingleSearchRefinement:     singleSearchRefinement,
 				ProviderTools:              providerTools,
 			})
+			if llmMode == "stateful" {
+				native.Add(lastToolName, result)
+			}
 			AddDebugTrace("chat", "turn.followup", "Prepared follow-up turn with tool result", map[string]interface{}{
 				"turn":                  turn,
 				"tool":                  lastToolName,
@@ -8728,6 +8618,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			if llmMode == "stateful" {
 				strategy = "xml_tool_retry"
 				prevReasoning, hasPrevReasoning := reqMap["reasoning"]
+				oldRequest := reqMap
+				nativeReplay = native
+				lastNativeFollowup = true
 				reqMap = map[string]interface{}{
 					"model":       modelID,
 					"input":       correctionPrompt + "\n\nOriginal user request:\n" + initialUserInputText,
@@ -8737,6 +8630,12 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				if hasPrevReasoning {
 					reqMap["reasoning"] = prevReasoning
 				}
+				if store, ok := oldRequest["store"]; ok {
+					reqMap["store"] = store
+				}
+				if !chatharness.IsValidResponseID(lastResponseID) {
+					native.Restore(reqMap, finalOnly)
+				}
 				if chatharness.IsValidResponseID(lastResponseID) {
 					reqMap["previous_response_id"] = strings.TrimSpace(lastResponseID)
 				}
@@ -8744,7 +8643,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				messages, _ := reqMap["messages"].([]interface{})
 				messages = append(messages,
 					map[string]interface{}{"role": "assistant", "content": badContentCapture},
-					map[string]interface{}{"role": "user", "content": correctionPrompt},
+					map[string]interface{}{"role": "user", "content": "[APP CORRECTION]\n" + correctionPrompt},
 				)
 				reqMap["messages"] = messages
 				reqMap["temperature"] = 0.1
@@ -8775,9 +8674,11 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			}
 		}
 
-		shouldRecoverReasoning := !hintJudge && strings.TrimSpace(reasoningResponse) != "" && !toolExecutedThisTurn && !reasoningOnlyFinalRecoveryUsed && turn < maxToolTurns-1 && strings.TrimSpace(fullResponse) == ""
+		shouldRecoverReasoning := !hintJudge && !glassesRequest && !toolExecutedThisTurn && !reasoningOnlyFinalRecoveryUsed && turn < maxToolTurns-1 && strings.TrimSpace(fullResponse) == ""
 		if shouldRecoverReasoning {
 			reasoningOnlyFinalRecoveryUsed = true
+			finalOnly = true
+			chatTools = chatTools.WithTools(nil)
 			var recoveryErr error
 			reqMap, body, recoveryErr = chatharness.PrepareReasoningOnlyFinalRequest(
 				llmMode, modelID, initialUserInputText, reasoningResponse, reqMap, finalAnswerReference,
@@ -8835,6 +8736,12 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		})
 		fullResponse = cleanedResponse
 	}
+	partial := !hintJudge && len(toolUsageCounts) > 0 && strings.TrimSpace(fullResponse) == ""
+	if partial && !needsCorrection {
+		storeTurn = false
+		sessionLastResponseID = ""
+		emitCanonicalAssistantDelta(currentTurn.partialAnswer(successfulTools))
+	}
 	if glassesRequest || glassesChat {
 		fullResponse = chatharness.StripTrailingSourcesSection(fullResponse)
 	} else {
@@ -8851,9 +8758,10 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			if strings.TrimSpace(fullResponse) != "" {
 				prefix = "\n\n"
 			}
-			fullResponse = strings.TrimRight(fullResponse, "\n") + prefix + missingImages
+			fullResponse = strings.TrimRight(fullResponse, "\n")
 			emitCanonicalAssistantDelta(prefix + missingImages)
 		}
+		webEvidenceSources = chatharness.SourcesForAnswer(fullResponse, webEvidenceSources)
 		fullResponse = chatharness.AppendMissingWebEvidenceSources(fullResponse, initialUserInputText, webEvidenceSources)
 	}
 
@@ -8873,13 +8781,23 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			Recovered:        false,
 			RawSnippet:       compactText(badContentCapture, 500),
 		})
+		appendChatEvent("system", "request.failed", map[string]any{"error": "Invalid tool call"})
 		emitter.SendError("TOOL_CALL_FORMAT_ERROR: The model did not produce a valid app tool call.")
+		return
 	}
 
+	if strings.TrimSpace(fullResponse) == "" && !hintJudge {
+		appendChatEvent("system", "request.failed", map[string]any{"error": "No visible answer"})
+		emitter.SendError("NO_FINAL_ANSWER: 모델이 최종 답변을 반환하지 않았습니다.")
+		return
+	}
 	// 🔍 FINAL Memory Logging: Catch everything after all turns and corrections
-	if !glassesRequest && enableMemory && len(messagesForMemory) > 0 && fullResponse != "" {
+	if storeTurn && fullResponse != "" {
 		log.Printf("[handleChat] Final Assistant Response Captured (Len: %d). Logging to DB...", len(fullResponse))
-		go logChatToHistory(userID, messagesForMemory, fullResponse, modelID)
+		go logChatToHistory(userID, initialUserInputText, fullResponse)
+	}
+	if desktopHandled {
+		sessionLastResponseID = ""
 	}
 	if llmMode == "stateful" {
 		if strings.TrimSpace(fullResponse) != "" || strings.TrimSpace(sessionLastResponseID) != "" {
@@ -8934,6 +8852,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	})
 	requestCompletePayload := map[string]interface{}{
 		"type":                    "request.complete",
+		"partial":                 partial,
 		"response_chars":          len(fullResponse),
 		"response_id":             sessionLastResponseID,
 		"mode":                    llmMode,
@@ -8957,17 +8876,18 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		requestCompletePayload["sources"] = webEvidenceSources
 	}
 	appendChatEvent("assistant", "request.complete", requestCompletePayload)
+	if providerEnd != "" && !partial {
+		emitStreamChunk(providerEnd)
+	}
 	if requestCompleteBytes, err := json.Marshal(requestCompletePayload); err == nil {
 		emitStreamChunk(fmt.Sprintf("data: %s", string(requestCompleteBytes)))
 	}
-	if aliasApplied && !openClawDoneSent {
-		emitStreamChunk("data: [DONE]")
-	}
+	emitStreamChunk("data: [DONE]")
 	AddDebugTrace("chat", "request.complete", "Chat request finished", map[string]interface{}{
 		"user":           userID,
 		"elapsed_ms":     requestElapsedMs(),
 		"response_chars": len(fullResponse),
-		"memory_logged":  !glassesRequest && enableMemory && len(messagesForMemory) > 0 && fullResponse != "",
+		"memory_logged":  storeTurn && fullResponse != "",
 		"stateful_turns": statefulTurnCount,
 		"stateful_chars": statefulEstChars,
 		"risk_score":     statefulRiskScore,
@@ -9647,27 +9567,12 @@ func extractPersistableUserMessage(raw string) string {
 	return strings.TrimSpace(mcp.StripSkillTags(trimmed))
 }
 
-// logChatToHistory appends the latest chat turn to a log file for async processing.
-func logChatToHistory(userID string, messages []map[string]interface{}, assistantResponse string, modelID string) {
-	log.Printf("[AsyncMemory] logChatToHistory called for user: %s, model: %s, msgs: %d", userID, modelID, len(messages))
-
-	// 1. Find the last real user message (unwrapping or skipping internal tool-loop prompts).
-	var lastUserMsg string
-	for i := len(messages) - 1; i >= 0; i-- {
-		if role, ok := messages[i]["role"].(string); ok && role == "user" {
-			if content, ok := messages[i]["content"].(string); ok {
-				if cleaned := extractPersistableUserMessage(content); cleaned != "" {
-					lastUserMsg = cleaned
-					break
-				}
-			}
-		}
-	}
-
+// Keep the original text separate from generated tool and recovery messages.
+func logChatToHistory(userID, original, assistantResponse string) {
+	lastUserMsg := strings.TrimSpace(mcp.StripSkillTags(original))
 	if lastUserMsg == "" {
 		return
 	}
-
 	// 2. Real-time Raw Memory Storage: Insert directly into SQLite
 	fullContext := fmt.Sprintf("User: %s\nAssistant: %s", lastUserMsg, assistantResponse)
 

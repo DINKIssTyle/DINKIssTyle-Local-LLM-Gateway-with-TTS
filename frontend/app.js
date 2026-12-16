@@ -14,7 +14,6 @@ const LM_STUDIO_REPEAT_RECOVERY_TEMPERATURE_DELTA = 0.15;
 const DEFAULT_REASONING_OPTIONS = ['off', 'low', 'medium', 'high', 'on'];
 const STANDARD_REASONING_OPTIONS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
 const STREAM_LOOP_DETECTION_TAIL_CHARS = 1200;
-const MAX_EMPTY_FINAL_ANSWER_RECOVERY_ATTEMPTS = 3;
 
 let config = {
     apiEndpoint: 'http://127.0.0.1:1234',
@@ -617,7 +616,7 @@ async function throwIfReasoningRunawayRepetition(ctx) {
     if (!reasoningLoop) return;
 
     ctx.loopDetected = true;
-    const canRetryRepetition = config.llmMode !== 'anthropic' && !ctx.options.repeatRecoveryApplied;
+    const canRetryRepetition = config.llmMode !== 'anthropic' && !ctx.hadToolActivity && !ctx.options.repeatRecoveryApplied;
     const repetitionError = new Error(canRetryRepetition ? t('warning.repeatRetrying') : t('warning.repeatStopped'));
     repetitionError.code = 'LMSTUDIO_RUNAWAY_REPETITION';
     repetitionError.phase = 'reasoning';
@@ -663,8 +662,6 @@ class StreamState {
         this.preservedToolSpeech = '';
         this.finalSpeechSynced = false;
         this.finalizeError = null;
-        this.lastServerCompletion = null;
-        this.toolEvents = [];
 
         this.useStreamingTTS = shouldAutoPlayTTSForRequest({
             fromVoiceInput: options.fromVoiceInput === true || AppState.input.pendingVoiceInputAutoTTS
@@ -723,7 +720,7 @@ function handleChatEndEvent(json, ctx) {
         if (reasoningLoop) {
             ctx.loopDetected = true;
             ctx.streamRestartRequested = true;
-            const repetitionError = new Error(config.llmMode === 'stateful' && !ctx.options.repeatRecoveryApplied ? t('warning.repeatRetrying') : t('warning.repeatStopped'));
+            const repetitionError = new Error(config.llmMode === 'stateful' && !ctx.hadToolActivity && !ctx.options.repeatRecoveryApplied ? t('warning.repeatRetrying') : t('warning.repeatStopped'));
             repetitionError.code = 'LMSTUDIO_RUNAWAY_REPETITION';
             repetitionError.phase = 'reasoning';
             repetitionError.snippet = reasoningLoop.snippet;
@@ -754,30 +751,6 @@ function handleChatEndEvent(json, ctx) {
             outcome: 'done'
         });
     }
-}
-
-function buildStreamRecoveryContext(ctx) {
-    const reasoningText = String(ctx?.reasoningBuffer || '')
-        .replace(/<\/?think>/g, '')
-        .replace(/<\|channel(?:\||>)?\s*thought/gi, '')
-        .replace(/<channel\|>/gi, '')
-        .replace(/<\/channel\|>/gi, '')
-        .trim();
-    const toolEvents = Array.isArray(ctx?.toolEvents) ? ctx.toolEvents : [];
-    const completion = ctx?.lastServerCompletion && typeof ctx.lastServerCompletion === 'object'
-        ? ctx.lastServerCompletion
-        : null;
-    return {
-        partialAnswer: sanitizeAssistantRenderText(ctx?.fullText || '').trim(),
-        reasoning: reasoningText,
-        toolEvents,
-        completion: completion ? {
-            responseChars: Number(completion.response_chars || completion.final_assistant_chars || 0),
-            responseId: String(completion.response_id || ''),
-            elapsedMs: Number(completion.elapsed_ms || completion.total_elapsed_ms || 0),
-            tool: completion.tool || null
-        } : null
-    };
 }
 
 /**
@@ -835,7 +808,7 @@ async function handleContentAddition(contentToAdd, speechToAdd, ctx) {
         const loopMatch = await detectRunawayRepetitionAsync(ctx.fullText, 'message');
         if (loopMatch) {
             ctx.loopDetected = true;
-            const repetitionError = new Error(config.llmMode === 'stateful' && !ctx.options.repeatRecoveryApplied ? t('warning.repeatRetrying') : t('warning.repeatStopped'));
+            const repetitionError = new Error(config.llmMode === 'stateful' && !ctx.hadToolActivity && !ctx.options.repeatRecoveryApplied ? t('warning.repeatRetrying') : t('warning.repeatStopped'));
             repetitionError.code = 'LMSTUDIO_RUNAWAY_REPETITION';
             repetitionError.phase = 'message';
             repetitionError.snippet = loopMatch.snippet;
@@ -1175,6 +1148,7 @@ async function handleStreamEvent(json, ctx) {
         renderAppliedSkills(elementId, json.skills);
     }
     else if (eventType === 'task.progress' || eventType === 'task.confirmation_required') {
+        ctx.hadToolActivity = true;
         if (json.task) {
             const taskSummary = window.DKSTActivityLabel?.describeDesktopTaskActivity?.(json.task, config.language) || '';
             updateActivityShell(elementId, { phase: 'working', summary: taskSummary });
@@ -1183,12 +1157,6 @@ async function handleStreamEvent(json, ctx) {
     }
     else if (eventType.startsWith('tool_call.')) {
         ctx.hadToolActivity = true;
-        ctx.toolEvents.push({
-            type: eventType,
-            tool: json.tool || json.tool_name || ctx.lastToolCallHtml || '',
-            arguments: json.arguments || null,
-            reason: json.reason || ''
-        });
         const procMs = parseFiniteMs(json.processing_elapsed_ms ?? json.total_elapsed_ms);
         if (eventType === 'tool_call.start') {
             if (ctx.fullText) {
@@ -1276,14 +1244,17 @@ async function handleStreamEvent(json, ctx) {
 
 function applyServerCompletion(payload, ctx) {
     ctx.serverCompleted = true;
-    ctx.lastServerCompletion = payload;
+    if (payload.mode === 'stateful' && typeof payload.response_id === 'string') {
+        AppState.chat.stateful.lastResponseId = payload.response_id || null;
+    }
     const procMs = parseFiniteMs(payload.processing_elapsed_ms ?? payload.total_elapsed_ms);
     const reasonMs = parseFiniteMs(payload.reasoning_elapsed_ms);
-    if (!ctx.processingFinalized) {
+    if (!ctx.processingFinalized || payload.partial) {
         ctx.processingFinalized = true;
         finalizeActivityShell(ctx.elementId, {
             durationMs: procMs !== null ? procMs : Math.max(0, Date.now() - ctx.requestStartedAt),
-            outcome: 'done'
+            force: !!payload.partial,
+            outcome: payload.partial ? 'stopped' : 'done'
         });
     }
     const existingReasoningCard = getAssistantMessageParts(ctx.elementId).reasoningHost?.querySelector('.reasoning-status');
@@ -1300,7 +1271,7 @@ function applyServerCompletion(payload, ctx) {
     AppState.session.replay.messageBuffers.set(ctx.elementId, ctx.fullText);
     finalizeMessageContent(ctx.elementId, ctx.fullText);
     if (Array.isArray(payload.sources) && payload.sources.length > 0) {
-        renderAssistantSourcesCard(ctx.elementId, payload.sources, { merge: true });
+        renderAssistantSourcesCard(ctx.elementId, payload.sources);
     }
     upsertChatMessageState({ role: 'assistant', content: ctx.fullText, turnId: ctx.turnId });
     if (ctx.hadAssistantContent) setAssistantActionBarReady(ctx.elementId);
@@ -1327,14 +1298,10 @@ function finalizeStream(ctx, upstreamError = null) {
             if (!ctx.finalizeError.code) {
                 ctx.finalizeError.code = noFinalAnswer ? 'NO_FINAL_ANSWER' : 'STREAM_INCOMPLETE';
             }
-            ctx.finalizeError.recoveryContext = buildStreamRecoveryContext(ctx);
-            const suppressRecoveryUI = ctx.options?.suppressRecoverableFinalAnswerUI
-                && ['NO_FINAL_ANSWER', 'STREAM_INCOMPLETE', 'STREAM_PARSE_ERROR'].includes(ctx.finalizeError.code);
-            if (!suppressRecoveryUI) {
-                finalizeAssistantStatusCards(ctx.elementId, 'failed', finalizationMessage || upstreamError?.message || t('status.failed'));
-                if (!historyContent) {
-                    updateMessageContent(ctx.elementId, `**Error:** ${finalizationMessage || upstreamError?.message || t('status.failed')}`);
-                }
+            ctx.finalizeError.hadToolActivity = ctx.hadToolActivity;
+            finalizeAssistantStatusCards(ctx.elementId, 'failed', finalizationMessage || upstreamError?.message || t('status.failed'));
+            if (!historyContent) {
+                updateMessageContent(ctx.elementId, `**Error:** ${finalizationMessage || upstreamError?.message || t('status.failed')}`);
             }
         } else if (ctx.currentlyReasoning) {
             finalizeReasoningStatus(ctx.elementId, 'failed', t('status.unexpectedStop'));
@@ -7005,51 +6972,6 @@ function buildRepeatRecoveryOverrides() {
     return overrides;
 }
 
-function compactRecoveryText(value, limit = 1800) {
-    const text = String(value || '').replace(/\s+/g, ' ').trim();
-    if (text.length <= limit) return text;
-    return `${text.slice(0, Math.floor(limit * 0.35))}\n...\n${text.slice(-Math.floor(limit * 0.65))}`;
-}
-
-function buildFinalAnswerRecoveryPrompt(originalText, recoveryHistory = []) {
-    const attempts = Array.isArray(recoveryHistory) ? recoveryHistory : [];
-    const sections = [
-        String(originalText || '').trim(),
-        '',
-        'Previous generation attempts did not produce a visible final answer. Use the notes below only as recovery context, then answer the original user request directly in the final response. Do not continue tool use or hidden reasoning unless it is strictly necessary.'
-    ];
-
-    attempts.forEach((entry, index) => {
-        const context = entry?.context || {};
-        sections.push('', `Recovery context from failed attempt ${index + 1}:`);
-        if (context.partialAnswer) {
-            sections.push(`Partial answer: ${compactRecoveryText(context.partialAnswer, 1200)}`);
-        }
-        if (context.reasoning) {
-            sections.push(`Interrupted reasoning: ${compactRecoveryText(context.reasoning, 2000)}`);
-        }
-        if (Array.isArray(context.toolEvents) && context.toolEvents.length > 0) {
-            const summarizedTools = context.toolEvents.slice(-8).map((toolEvent) => ({
-                type: toolEvent.type || '',
-                tool: toolEvent.tool || '',
-                arguments: toolEvent.arguments || null,
-                reason: toolEvent.reason || ''
-            }));
-            sections.push(`Tool activity: ${compactRecoveryText(JSON.stringify(summarizedTools), 1400)}`);
-        }
-        if (context.completion?.tool) {
-            sections.push(`Last tool summary: ${compactRecoveryText(JSON.stringify(context.completion.tool), 1000)}`);
-        }
-    });
-
-    sections.push('', 'Now provide the final answer to the original request.');
-    return sections.filter((part) => part !== null && part !== undefined).join('\n');
-}
-
-function isRecoverableEmptyFinalAnswerError(error) {
-    return ['NO_FINAL_ANSWER', 'STREAM_INCOMPLETE', 'STREAM_PARSE_ERROR'].includes(String(error?.code || ''));
-}
-
 function buildChatPayload({ text, currentImage, temperatureOverride = null, repeatPenaltyOverride = null } = {}) {
     const systemMsg = { role: 'system', content: getBaseSystemPrompt() };
     const configuredTemperature = getConfiguredTemperature();
@@ -7301,13 +7223,11 @@ async function sendMessage(options = {}) {
     try {
         let retryOverrides = null;
         let repeatRecoveryApplied = false;
-        const finalAnswerRecoveryHistory = [];
-        for (let attempt = 0; attempt < MAX_EMPTY_FINAL_ANSWER_RECOVERY_ATTEMPTS + 2; attempt++) {
-            const effectiveText = finalAnswerRecoveryHistory.length > 0
-                ? buildFinalAnswerRecoveryPrompt(llmText, finalAnswerRecoveryHistory)
-                : llmText;
+        // The server owns tool and final-answer retries. Never turn partial
+        // reasoning or a tool result into a new user request.
+        for (let attempt = 0; attempt < 2; attempt++) {
             const payload = buildChatPayload({
-                text: effectiveText,
+                text: llmText,
                 currentImage,
                 temperatureOverride: retryOverrides?.temperature ?? null,
                 repeatPenaltyOverride: retryOverrides?.repeatPenalty ?? null
@@ -7315,9 +7235,6 @@ async function sendMessage(options = {}) {
 
             console.log('=== LLM Request Payload ===');
             console.log('Attempt:', attempt + 1);
-            if (finalAnswerRecoveryHistory.length > 0) {
-                console.log('Final answer recovery attempt:', finalAnswerRecoveryHistory.length);
-            }
             if (Object.prototype.hasOwnProperty.call(payload, 'temperature')) {
                 console.log('Temperature:', payload.temperature);
             } else {
@@ -7330,13 +7247,13 @@ async function sendMessage(options = {}) {
             try {
                 assistantContent = await streamResponse(payload, assistantId, turnId, {
                     repeatRecoveryApplied,
-                    fromVoiceInput: !!options.fromVoiceInput,
-                    suppressRecoverableFinalAnswerUI: finalAnswerRecoveryHistory.length < MAX_EMPTY_FINAL_ANSWER_RECOVERY_ATTEMPTS
+                    fromVoiceInput: !!options.fromVoiceInput
                 });
                 break;
             } catch (e) {
                 if (e?.code === 'LMSTUDIO_RUNAWAY_REPETITION'
                     && config.llmMode !== 'anthropic'
+                    && !e.hadToolActivity
                     && !repeatRecoveryApplied) {
                     retryOverrides = buildRepeatRecoveryOverrides();
                     repeatRecoveryApplied = true;
@@ -7346,29 +7263,6 @@ async function sendMessage(options = {}) {
                     finalizeReasoningStatus(assistantId, 'failed', t('warning.repeatRetrying'));
                     hideProgressDock();
                     continue;
-                }
-                if (isRecoverableEmptyFinalAnswerError(e)
-                    && finalAnswerRecoveryHistory.length < MAX_EMPTY_FINAL_ANSWER_RECOVERY_ATTEMPTS) {
-                    finalAnswerRecoveryHistory.push({
-                        message: e.message || t('status.unexpectedStop'),
-                        code: e.code,
-                        context: e.recoveryContext || {}
-                    });
-                    AppState.session.retryRecoveryInProgress = true;
-                    updateMessageContent(assistantId, '');
-                    hideProgressDock();
-                    AppState.ui.activeStreamingMessageId = assistantId;
-                    AppState.chat.activeLocalTurnId = turnId;
-                    AppState.chat.activeLocalAssistantId = assistantId;
-                    if (usesStatefulConversationContext()) {
-                        AppState.chat.stateful.lastResponseId = null;
-                        AppState.chat.stateful.pendingResetReason = 'empty_final_answer_retry';
-                    }
-                    continue;
-                }
-                if (isRecoverableEmptyFinalAnswerError(e)
-                    && finalAnswerRecoveryHistory.length >= MAX_EMPTY_FINAL_ANSWER_RECOVERY_ATTEMPTS) {
-                    e.message = t('status.finalAnswerRecoveryFailed');
                 }
                 throw e;
             }
@@ -7637,12 +7531,14 @@ async function streamResponse(payload, elementId, turnId = '', streamOptions = {
             signal: AppState.chat.abortController?.signal
         }));
     } catch (error) {
-        console.warn('[Chat] Primary /api/chat request failed before response. Retrying with minimal request options.', error);
+        if (error?.name === 'AbortError' || AppState.chat.abortController?.signal.aborted || !turnId) throw error;
+        console.warn('[Chat] Primary /api/chat request failed before response. Retrying once with the same turn ID.', error);
         // Preserve the same turn/session headers on retry so the server can continue
         // the same logical turn instead of recording a second one after refresh.
         response = await fetch('/api/chat', buildSessionFetchOptions({
             method: 'POST',
             headers: { ...headers },
+            signal: AppState.chat.abortController?.signal,
             body: JSON.stringify(payload)
         }));
     }
@@ -7655,21 +7551,6 @@ async function streamResponse(payload, elementId, turnId = '', streamOptions = {
             if (localizedError) {
                 errorDetails = localizedError;
                 throw new Error(errorDetails);
-            }
-
-            if (errorBody.includes("Could not find stored response for previous_response_id")
-                || (errorBody.includes("previous_response_id") && errorBody.includes("must start with"))) {
-                console.warn("[Stateful] previous_response_id became invalid. Resetting and retrying without it...");
-                AppState.chat.stateful.lastResponseId = null;
-                AppState.chat.stateful.turnCount = 0;
-                AppState.chat.stateful.estimatedChars = AppState.chat.stateful.summary.length;
-                AppState.chat.stateful.lastInputTokens = estimateTokensFromText(AppState.chat.stateful.summary);
-                AppState.chat.stateful.lastOutputTokens = 0;
-                AppState.chat.stateful.resetCount += 1;
-                AppState.chat.stateful.pendingResetReason = 'invalid_previous_response_id';
-                // Re-attempt without current AppState.chat.stateful.lastResponseId
-                delete payload.previous_response_id;
-                return await streamResponse(payload, elementId);
             }
 
             errorDetails += ` - ${errorBody}`;
@@ -7719,7 +7600,10 @@ async function processStream(response, elementId, turnId = '', streamOptions = {
     }
 
     const finalizedContent = finalizeStream(ctx, streamError);
-    if (streamError) throw streamError;
+    if (streamError) {
+        streamError.hadToolActivity = ctx.hadToolActivity;
+        throw streamError;
+    }
     if (ctx.finalizeError) throw ctx.finalizeError;
     return finalizedContent;
 }

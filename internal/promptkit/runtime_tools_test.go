@@ -213,7 +213,9 @@ func TestTruncateMessagesPreservesUTF8Runes(t *testing.T) {
 		map[string]interface{}{"role": "system", "content": "You are helpful."},
 		map[string]interface{}{"role": "user", "content": longKorean},
 	}
-	out := truncateMessages(messages)
+	req := map[string]any{"messages": messages}
+	FitHistory(req, 30000)
+	out := req["messages"].([]any)
 	if len(out) != 2 {
 		t.Fatalf("expected 2 messages, got %d", len(out))
 	}
@@ -221,8 +223,8 @@ func TestTruncateMessagesPreservesUTF8Runes(t *testing.T) {
 	if !utf8.ValidString(userContent) {
 		t.Fatalf("truncated Korean message produced invalid UTF-8")
 	}
-	if !strings.Contains(userContent, "(content truncated for context optimization)") {
-		t.Fatalf("expected truncation marker")
+	if userContent != longKorean {
+		t.Fatal("the current request must be preserved in full")
 	}
 }
 

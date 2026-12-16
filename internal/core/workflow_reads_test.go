@@ -114,6 +114,14 @@ func TestReadGraphProductionWorkflow(t *testing.T) {
 	}
 }
 
+// The eligibility test needs a connected account but must never execute a read.
+type readEligibilityAccount struct{}
+
+func (readEligibilityAccount) Allowed(_, service string) bool { return service == "gmail" }
+func (readEligibilityAccount) Execute(context.Context, string, string, json.RawMessage) (string, error) {
+	panic("eligibility check attempted to execute a Google tool")
+}
+
 func TestReadReuseEligibilityAndTargets(t *testing.T) {
 	old := toolruntime.Default
 	r := toolruntime.NewRegistry()
@@ -133,7 +141,7 @@ func TestReadReuseEligibilityAndTargets(t *testing.T) {
 		tools = append(tools, promptkit.ToolDefinition{Name: d.Name, InputSchema: d.InputSchema})
 	}
 	enabled := true
-	allowed := reusableWorkflowTools(desktopTaskModel{readGraph: &enabled}, toolruntime.ExecutionContext{Google: fakeWorkflowGoogleAccess{}}, tools, false)
+	allowed := reusableWorkflowTools(desktopTaskModel{readGraph: &enabled}, toolruntime.ExecutionContext{Google: readEligibilityAccount{}}, tools, false)
 	if !allowed["search_web"] || !allowed["gmail_read"] || allowed["read_web_page"] || allowed["execute_command"] || allowed["even_web_mark_read"] {
 		t.Fatal(allowed)
 	}

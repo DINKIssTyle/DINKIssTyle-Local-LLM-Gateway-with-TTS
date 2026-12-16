@@ -91,7 +91,7 @@ func extractRecentPriorTurns(reqMap map[string]interface{}, snapshot chatharness
 				for _, raw := range messages[:lastUser] {
 					m, _ := raw.(map[string]interface{})
 					role, _ := m["role"].(string)
-					content, _ := m["content"].(string)
+					content := chatharness.TextContent(m["content"])
 					switch role {
 					case "user":
 						if cur.User != "" && cur.Assistant != "" {

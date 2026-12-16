@@ -64,6 +64,7 @@ type SessionSkillSnapshot struct {
 }
 
 type SessionTurnSnapshot struct {
+	InputDigest          string                   `json:"input_digest,omitempty"`
 	Task                 *DesktopTask             `json:"task,omitempty"`
 	TurnID               string                   `json:"turn_id"`
 	Status               string                   `json:"status,omitempty"`
@@ -330,7 +331,7 @@ func shouldPersistSessionUISnapshot(eventType string) bool {
 		return true
 	}
 	switch strings.TrimSpace(eventType) {
-	case "message.created", "skill.applied", "chat.end", "request.complete", "request.cancelled", "request.failed", "session.cleared":
+	case "message.created", "tool_call.start", "skill.applied", "chat.end", "request.complete", "request.cancelled", "request.failed", "session.cleared":
 		return true
 	default:
 		return false
@@ -1044,6 +1045,7 @@ func updateTurnSnapshot(snapshot *SessionUISnapshot, turnID, role, eventType str
 	case "message.created":
 		if role == "user" {
 			if payloadMap, ok := payload.(map[string]interface{}); ok {
+				turn.InputDigest, _ = payloadMap["input_digest"].(string)
 				if rawAtt, ok := payloadMap["attachments"]; ok && rawAtt != nil {
 					if bytes, err := json.Marshal(rawAtt); err == nil {
 						var refs []SessionAttachmentRef
@@ -1096,6 +1098,9 @@ func updateTurnSnapshot(snapshot *SessionUISnapshot, turnID, role, eventType str
 		turn.Status = "streaming"
 	case "chat.end", "request.complete":
 		turn.Status = "completed"
+		if event, ok := payload.(map[string]any); ok && event["partial"] == true {
+			turn.Status = "partial"
+		}
 		turn.Error = ""
 		if turn.Reasoning.DurationMS > 0 || strings.TrimSpace(turn.Reasoning.Content) != "" {
 			turn.Reasoning.State = "completed"

@@ -3,7 +3,7 @@
  * Copyright (C) 2026 DINKI'ssTyle. All rights reserved.
  */
 
-const CACHE_NAME = 'dkst-chat-v92';
+const CACHE_NAME = 'dkst-chat-v93';
 const PRESERVED_CACHES = new Set([CACHE_NAME, 'dkst-phonon-voices-v1']);
 const ASSETS = [
     '/',
@@ -35,7 +35,7 @@ const ASSETS = [
     '/app-mic.js?v=6',
     '/app-image-viewer.js?v=1',
     '/haptics.js',
-    '/app.js?v=62',
+    '/app.js?v=63',
     '/icons.css',
     '/public/icon-512.png',
     '/site.webmanifest',

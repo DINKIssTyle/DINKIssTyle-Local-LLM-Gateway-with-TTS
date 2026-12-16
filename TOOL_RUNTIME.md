@@ -4,7 +4,11 @@ DKST LLM Chat Server는 모델 공급자에 도구 실행을 위임하지 않습
 
 ```mermaid
 flowchart LR
-    UI[Chat request] --> ORCH[Chat orchestration loop]
+    UI[Chat request] --> TURN[Current input and session]
+    TURN --> SCOPE[Tool scope and retrieval]
+    SCOPE --> BUDGET[Prompt assembly and history budget]
+    BUDGET --> ORCH[Chat orchestration loop]
+    ORCH --> FINAL[Answer and completion event]
     ORCH --> ADAPTER{Provider adapter}
     ADAPTER -->|OpenAI-compatible standard| NATIVE[Native function calling]
     ADAPTER -->|LM Studio stateful| PROMPT[Canonical text tool call]
@@ -24,6 +28,21 @@ flowchart LR
 - `internal/core/server.go`: 요청 단위 실행 컨텍스트를 만들고 제한된 순차 도구 루프를 오케스트레이션합니다.
 - `internal/promptkit`: 네이티브 custom tools를 지원하지 않는 stateful 경로에 동일한 도구 카탈로그와 단일 canonical 호출 형식을 제공합니다.
 - `internal/mcp`: 기존 도구 구현과 메모리 저장소가 남아 있는 내부 패키지 이름입니다. 외부 MCP 서버나 전역 사용자 컨텍스트로 사용하지 않습니다.
+
+## 요청 한 건의 처리 순서
+
+1. `chatharness.CurrentInput`으로 마지막 사용자 메시지를 고정합니다. 이미지 단독 입력의 텍스트는 빈 문자열로 유지합니다. `core/chat_turn.go`에서 후속 참조와 외부 검색 제한을 판단하고, `core/chat_continuity.go`에서 세션 연결과 요약 여부를 결정합니다.
+2. `previous_response_id`는 전송 모드와 문맥 전략이 모두 `stateful`이고 저장이 허용된 경우에 사용합니다. 모델 전환과 자동 압축 시에는 이전 연결을 끊습니다. 수동 초기화는 이전 요약을 복원하지 않습니다. 연결이 만료되거나 응답 ID가 없을 때는 시스템 지침, 사용자의 첨부와 최근 도구 근거로 문맥을 재구성합니다.
+3. 인사와 단순 변환은 도구 및 스킬을 생략합니다. 로컬 분류기가 단순 질문으로 판정한 경우에도 신뢰도 0.95 이상이고 후속 참조, 도구 요청, 이미지 등 예외 조건이 없을 때만 같은 경로를 사용합니다. 사용자별 허용 목록과 요청의 제약을 먼저 적용하고 `WithTools`로 단계별 범위를 좁힙니다. 빈 목록은 전부 차단합니다. 검색 제한은 한국어·영어 표현을 인식하는 규칙에 의존합니다. 외부 연결을 항상 막아야 하는 경우에는 계정별 도구 설정도 적용합니다.
+4. 검색형 문맥은 최근 두 턴을 보완하고 최대 24개의 완료된 대화에서 관련 턴 하나를 추가합니다. 비교 질문에서는 최대 두 개를 선택합니다. 원문 전체에서 단어를 찾고 모델에는 질문과 관련된 구간 및 턴 ID를 보냅니다. 장기 기억의 단어 불일치 후보는 벡터 점수 0.78 이상, 로컬 관련성 판정 0.65 이상, `none`보다 높은 점수를 모두 요구합니다. 이 값은 초기 기준이며 실제 모델과 언어에 따라 재평가해야 합니다.
+5. `promptkit.FitHistory`는 호환 API에서 시스템 지침, 도구 스키마, 이미지, 추론과 답변 여유분을 계산합니다. 과거 대화를 턴 단위로 제거한 뒤 필요하면 현재 작업의 오래된 도구 결과부터 발췌합니다. 생략 위치를 표시하고 호출과 결과의 연결을 유지합니다. 토큰 수는 추정치입니다. 최신 사용자 입력과 필수 지침만으로 한도를 넘으면 제공자가 요청을 거부할 수 있습니다.
+6. 일반 도구 루프는 마지막 한 번을 답변 작성에 배정합니다. 실행을 생략하면 `tool_call.failure`에 `skipped: true`를 넣습니다. 도구 사용 뒤 본문을 끝내지 못하면 `request.complete`에 `partial: true`와 확인된 실행 내역을 담고 장기 기억 저장을 건너뜁니다. 정상 종료 순서는 최종 본문과 출처, `request.complete`, `[DONE]`입니다.
+
+### 재전송과 검증
+
+웹 채팅은 같은 논리 요청에 같은 `X-Client-Turn-Id`를 사용합니다. 진행 중인 세션에 두 번째 요청이 오면 HTTP 409를 반환합니다. 저장된 완료 턴은 입력 해시를 검사하고 답변을 재생합니다. 다른 입력이나 중단된 도구 실행을 확인하면 409를 반환합니다. 이 동작은 현재 세션 스냅숏에 남은 턴에 적용됩니다. 외부 서비스에 쓰기가 발생한 직후의 프로세스 장애까지 원자적으로 복구하려면 대상 서비스의 중복 방지 기능도 필요합니다.
+
+`go test -count=1 -run 'TestChatTurnLifecycle|TestPromptRoutingWithDefaultCatalog' -v ./internal/core`로 모의 제공자와 임시 세션을 사용하는 HTTP 처리 및 요청 크기 검사를 실행합니다. 전체 검증은 `go test -count=1 ./...`와 `node --test frontend/*.test.mjs`를 사용합니다.
 
 ## 공급자 동작
 

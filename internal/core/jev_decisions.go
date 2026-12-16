@@ -301,6 +301,9 @@ func hasImageAttachmentInRequest(reqMap map[string]interface{}) bool {
 		}
 	}
 	if inputs, ok := reqMap["input"].([]interface{}); ok {
+		if checkContent(inputs) {
+			return true
+		}
 		for _, raw := range inputs {
 			if item, ok := raw.(map[string]interface{}); ok && checkContent(item["content"]) {
 				return true

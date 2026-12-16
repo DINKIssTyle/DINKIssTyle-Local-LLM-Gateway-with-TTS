@@ -12,6 +12,7 @@ import (
 )
 
 var (
+	comparisonCue              = regexp.MustCompile(`(?i)비교|차이|대조|둘 다|\b(?:compare|versus|vs|difference|both)\b`)
 	olderTurnQueryTokenPattern = regexp.MustCompile(`[가-힣]{2,}|[A-Za-z0-9][A-Za-z0-9_.-]{1,}`)
 	markdownTableSepPattern    = regexp.MustCompile(`(?m)^\s*\|?\s*:?-{3,}:?\s*\|`)
 )
@@ -127,6 +128,12 @@ func compactOlderTurnForQuestion(question, text string, limit int) (string, bool
 	if len(hits) == 0 {
 		return compactRecentTurnContent(cleaned, limit), true
 	}
+	best := hits[0]
+	for _, hit := range hits[1:] {
+		if hit.score > best.score {
+			best = hit
+		}
+	}
 
 	selected := make([]bool, len(lines))
 	// Keep the first 2 lines for context, plus any Markdown table header row directly preceding a hit.
@@ -179,8 +186,22 @@ func compactOlderTurnForQuestion(question, text string, limit int) (string, bool
 		prevIncluded = i
 	}
 	excerpt := strings.TrimSpace(b.String())
-	if excerpt == "" {
-		return compactRecentTurnContent(cleaned, limit), true
+	if prevIncluded < best.idx {
+		// A long introductory paragraph or repeated generic match can fill
+		// the entire excerpt before the strongest match.
+		line := lines[best.idx]
+		lower := strings.ToLower(line)
+		center := 0
+		for _, term := range terms {
+			if i := strings.Index(lower, term); i >= 0 {
+				center = utf8.RuneCountInString(lower[:i])
+				break
+			}
+		}
+		runes := []rune(line)
+		size := max(1, limit-16)
+		start := max(0, min(center-size/3, len(runes)-size))
+		return "… " + string(runes[start:min(len(runes), start+size)]) + " …", true
 	}
 	if prevIncluded < len(lines)-1 {
 		excerpt += "\n... (middle omitted)"
@@ -211,14 +232,14 @@ func isImmediateRecencyQuestion(question string) bool {
 	return false
 }
 
-// assembleChatContext adds missing recent turns and at most one relevant
-// older turn. The stored snapshot stays the source of truth.
+// Include up to two different earlier turns for comparisons, one otherwise.
 func assembleChatContext(scope, question, currentTurnID string, messages map[string]any, snapshot chatharness.SessionUISnapshot, useVectors bool, allowOlderTurnMatch bool) (recent, active string, count int) {
 	const recentWindow = 2
 	const searchWindow = 24
 	incoming := extractRecentPriorTurns(messages, chatharness.SessionUISnapshot{}, searchWindow)
 	turns := snapshot.Turns
 	var missing []recentContextTurn
+	searchOlder := allowOlderTurnMatch && !isImmediateRecencyQuestion(question)
 	var candidates []string
 	var candidateTurns []chatharness.SessionTurnSnapshot
 	completed := 0
@@ -246,13 +267,27 @@ func assembleChatContext(scope, question, currentTurnID string, messages map[str
 			missing = append(missing, recentContextTurn{User: user, Assistant: answer})
 			continue
 		}
-		candidates = append(candidates, compactText(user, 480)+"\n"+compactText(answer, 720))
+		if !searchOlder {
+			continue
+		}
+		// Lexical ranking sees the full text. The vector cache remains keyed
+		// by bounded, query-independent excerpts.
+		candidates = append(candidates, user+"\n"+answer)
 		candidateTurns = append(candidateTurns, turn)
 	}
 	slices.Reverse(missing)
 	recent, count = formatRecentContextTurns(missing, recentWindow, 1500)
-	if allowOlderTurnMatch && !isImmediateRecencyQuestion(question) {
-		if hit := mcp.MatchChatTurn(scope, question, candidates, useVectors); hit >= 0 {
+	if searchOlder {
+		limit := 1
+		if comparisonCue.MatchString(question) {
+			limit = 2
+		}
+		var excerpts []string
+		for len(candidates) > 0 && len(excerpts) < limit {
+			hit := mcp.MatchChatTurn(scope, question, candidates, useVectors)
+			if hit < 0 {
+				break
+			}
 			turn := candidateTurns[hit]
 			cleanAssistant := strings.TrimSpace(followupThinkingStrip.ReplaceAllString(turn.AssistantContent, ""))
 			userLimit, assistantLimit := adaptiveOlderTurnBudgets(question, cleanAssistant)
@@ -262,8 +297,11 @@ func assembleChatContext(scope, question, currentTurnID string, messages map[str
 			if userCut || assistantCut {
 				header = fmt.Sprintf("Earlier turn (historical evidence, turn_id=%q, excerpted; call read_session_turn with {\"turn_id\":%q} if you need the full verbatim text). Prefer newer statements if they conflict.", turn.TurnID, turn.TurnID)
 			}
-			active = fmt.Sprintf("%s\nUser: %s\nAssistant: %s", header, userPart, assistantPart)
+			excerpts = append(excerpts, fmt.Sprintf("%s\nUser: %s\nAssistant: %s", header, userPart, assistantPart))
+			candidateTurns = slices.Delete(candidateTurns, hit, hit+1)
+			candidates = slices.Delete(candidates, hit, hit+1)
 		}
+		active = strings.Join(excerpts, "\n\n")
 	}
 	return recent, active, count
 }

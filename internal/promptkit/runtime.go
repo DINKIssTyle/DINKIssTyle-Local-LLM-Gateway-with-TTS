@@ -128,10 +128,6 @@ func injectPrompt(reqMap map[string]interface{}, extraInstr string, truncate boo
 
 	foundSystem := false
 	if messages, ok := reqMap["messages"].([]interface{}); ok {
-		if truncate {
-			messages = truncateMessages(messages)
-			reqMap["messages"] = messages
-		}
 
 		for i, msg := range messages {
 			m, ok := msg.(map[string]interface{})
@@ -167,32 +163,10 @@ func injectPrompt(reqMap map[string]interface{}, extraInstr string, truncate boo
 		foundSystem = true
 	}
 
-	return foundSystem
-}
-
-func messageContentCharLen(content interface{}) (int, bool) {
-	switch c := content.(type) {
-	case string:
-		return utf8.RuneCountInString(c), true
-	case []interface{}:
-		total := 0
-		for _, raw := range c {
-			part, ok := raw.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			if t, _ := part["type"].(string); t == "text" {
-				if text, ok := part["text"].(string); ok {
-					total += utf8.RuneCountInString(text)
-				} else if text, ok := part["content"].(string); ok {
-					total += utf8.RuneCountInString(text)
-				}
-			}
-		}
-		return total, true
-	default:
-		return 0, false
+	if truncate {
+		FitHistory(reqMap, 0)
 	}
+	return foundSystem
 }
 
 func truncateStringRunes(s string, maxRunes int) string {
@@ -201,87 +175,6 @@ func truncateStringRunes(s string, maxRunes int) string {
 	}
 	runes := []rune(s)
 	return string(runes[:maxRunes])
-}
-
-func truncateMessages(messages []interface{}) []interface{} {
-	const maxIndividualRunes = 10000
-	const maxTotalRunes = 24000
-	const maxCount = 24
-
-	for i, msg := range messages {
-		m, ok := msg.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		switch content := m["content"].(type) {
-		case string:
-			if utf8.RuneCountInString(content) <= maxIndividualRunes {
-				continue
-			}
-			m["content"] = truncateStringRunes(content, maxIndividualRunes) + "\n... (content truncated for context optimization)"
-			messages[i] = m
-		case []interface{}:
-			changed := false
-			for j, raw := range content {
-				part, ok := raw.(map[string]interface{})
-				if !ok {
-					continue
-				}
-				if t, _ := part["type"].(string); t == "text" {
-					if text, ok := part["text"].(string); ok && utf8.RuneCountInString(text) > maxIndividualRunes {
-						part["text"] = truncateStringRunes(text, maxIndividualRunes) + "\n... (content truncated for context optimization)"
-						content[j] = part
-						changed = true
-					}
-				}
-			}
-			if changed {
-				m["content"] = content
-				messages[i] = m
-			}
-		}
-	}
-
-	currentTotal := 0
-	var truncated []interface{}
-	systemIndex := -1
-
-	if len(messages) > 0 {
-		if m, ok := messages[0].(map[string]interface{}); ok {
-			if role, ok := m["role"].(string); ok && role == "system" {
-				systemIndex = 0
-				if content, ok := m["content"].(string); ok {
-					currentTotal += utf8.RuneCountInString(content)
-				}
-			}
-		}
-	}
-
-	for i := len(messages) - 1; i >= 0; i-- {
-		if i == systemIndex {
-			continue
-		}
-		msg := messages[i]
-		m, ok := msg.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		contentLen, ok := messageContentCharLen(m["content"])
-		if !ok {
-			continue
-		}
-		if len(truncated) > 0 && (currentTotal+contentLen > maxTotalRunes || len(truncated) >= maxCount) {
-			break
-		}
-		currentTotal += contentLen
-		truncated = append([]interface{}{msg}, truncated...)
-	}
-
-	if systemIndex >= 0 {
-		truncated = append([]interface{}{messages[systemIndex]}, truncated...)
-	}
-
-	return truncated
 }
 
 func buildToolUsage(envInfo string, modelID string, useNativeTools bool, tools []ToolDefinition) string {

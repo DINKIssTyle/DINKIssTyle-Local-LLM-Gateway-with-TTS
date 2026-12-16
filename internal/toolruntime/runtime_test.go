@@ -242,3 +242,26 @@ func TestExecuteCommandReportsShellFailure(t *testing.T) {
 		t.Fatalf("shell failure details were not preserved: result=%#v err=%v", result, err)
 	}
 }
+
+func TestWithToolsNeverWidensPolicy(t *testing.T) {
+	base := ExecutionContext{}.WithTools([]string{"get_current_time"})
+	narrowed := base.WithTools([]string{"get_current_time", "search_web"})
+	if defs := Default.List(narrowed); len(defs) != 1 || defs[0].Name != "get_current_time" {
+		t.Fatalf("unexpected scope %v", defs)
+	}
+	for _, name := range []string{"search_web", " SEARCH_WEB "} {
+		if result, err := Default.Call(context.Background(), narrowed, name, nil); err == nil || !result.IsError || !strings.Contains(err.Error(), "unavailable in this step") {
+			t.Fatalf("escaped scope %s", name)
+		}
+	}
+	denied := base.WithTools(nil)
+	if len(Default.List(denied)) != 0 {
+		t.Fatal("empty scope exposed tools")
+	}
+	if _, err := Default.Call(context.Background(), denied, "get_current_time", nil); err == nil {
+		t.Fatal("empty scope allowed a call")
+	}
+	if len(Default.List(base)) != 1 {
+		t.Fatal("parent scope mutated")
+	}
+}
