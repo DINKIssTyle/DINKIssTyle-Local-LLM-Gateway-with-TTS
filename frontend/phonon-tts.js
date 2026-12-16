@@ -260,6 +260,82 @@
         return Math.round((0.5 * (1.0 - speed) / 0.3) * 1000) / 1000;
     }
 
+    const KO_NATIVE_TENS = ['', '열', '스물', '서른', '마흔', '쉰', '예순', '일흔', '여든', '아흔'];
+    const KO_NATIVE_ONES_MODIFIER = ['', '한', '두', '세', '네', '다섯', '여섯', '일곱', '여덟', '아홉'];
+    const KO_SINO_DIGITS = ['', '일', '이', '삼', '사', '오', '육', '칠', '팔', '구'];
+    const KO_TIME_RE = /(?<![0-9:])([0-1]?[0-9]|2[0-3]):([0-5][0-9])(?::([0-5][0-9]))?(?![0-9:])/g;
+    const KO_COUNTER_RE = /(?<![0-9.,])([1-9][0-9]?)\s?(시간|마리|켤레|송이|자루|가지|군데|조각|그릇|접시|봉지|상자|박스|포기|개(?!월|국|년|소|사)|대(?![0-9])|번(?!지|가|호|선)|시(?!대|리즈)|명|권|잔|병|벌|장|채|척|살|달|곳|줄|알|통|판|쪽)/g;
+    const KO_SILENT_SYMBOL_RE = /[^\p{L}\p{N}\s.,?!]+/gu;
+    const KO_SPACE_BEFORE_PUNCT_RE = /\s+([.,?!])/g;
+
+    function koreanNativeModifier(n) {
+        if (n < 1 || n > 99) return null;
+        if (n === 20) return '스무';
+        return KO_NATIVE_TENS[Math.floor(n / 10)] + KO_NATIVE_ONES_MODIFIER[n % 10];
+    }
+
+    function koreanSinoNumber(n) {
+        if (n === 0) return '영';
+        const t = Math.floor(n / 10);
+        const o = n % 10;
+        const head = t === 1 ? '십' : (t > 1 ? `${KO_SINO_DIGITS[t]}십` : '');
+        return head + KO_SINO_DIGITS[o];
+    }
+
+    function normalizeKoreanTimes(text) {
+        const raw = String(text || '');
+        if (!raw) return '';
+        return raw.replace(KO_TIME_RE, (_match, hourStr, minStr, secStr) => {
+            const hour = parseInt(hourStr, 10);
+            const minute = parseInt(minStr, 10);
+            const parts = [];
+            if (hour === 0) {
+                parts.push('영 시');
+            } else if (hour <= 12) {
+                parts.push(`${koreanNativeModifier(hour)} 시`);
+            } else {
+                parts.push(`${koreanSinoNumber(hour)} 시`);
+            }
+            if (minute > 0) {
+                parts.push(`${koreanSinoNumber(minute)} 분`);
+            }
+            if (secStr !== undefined) {
+                const second = parseInt(secStr, 10);
+                if (second > 0) {
+                    parts.push(`${koreanSinoNumber(second)} 초`);
+                }
+            }
+            return parts.join(' ');
+        });
+    }
+
+    function normalizeKoreanCounters(text) {
+        const raw = String(text || '');
+        if (!raw) return '';
+        return raw.replace(KO_COUNTER_RE, (match, numStr, unit) => {
+            const num = parseInt(numStr, 10);
+            if (unit === '시' && num > 12) return match;
+            const word = koreanNativeModifier(num);
+            if (!word) return match;
+            return `${word} ${unit}`;
+        });
+    }
+
+    function preprocessKoreanText(text) {
+        const raw = String(text || '');
+        if (!raw) return '';
+        // 1. Korean time conversion (before ':' is silenced)
+        let out = normalizeKoreanTimes(raw);
+        // 2. Korean native counter conversion (after time conversion)
+        out = normalizeKoreanCounters(out);
+        // 3. Silence undefined special characters
+        out = out.replace(KO_SILENT_SYMBOL_RE, ' ');
+        // 4. Normalize whitespace and punctuation spacing
+        out = out.replace(/\s+/g, ' ').trim();
+        out = out.replace(KO_SPACE_BEFORE_PUNCT_RE, '$1');
+        return out;
+    }
+
     class PhononOnDeviceRuntime {
         constructor() {
             this.modulePromise = null;
@@ -443,7 +519,13 @@
 
             const sampleRate = tts.sampleRate || 24000;
             const voice = options.voice || 'default';
-            const playable = chunks.map((c) => String(c || '').trim()).filter(Boolean);
+            const normLang = normalizePhononLang(options.language || 'ko');
+            const playable = chunks
+                .map((c) => {
+                    const trimmed = String(c || '').trim();
+                    return normLang === 'ko' ? preprocessKoreanText(trimmed) : trimmed;
+                })
+                .filter(Boolean);
             let finalPlayback = Promise.resolve();
 
             for (let index = 0; index < playable.length; index += 1) {
@@ -493,6 +575,9 @@
         syncVoices,
         normalizePhononLang,
         normalizePhononDevice,
+        normalizeKoreanTimes,
+        normalizeKoreanCounters,
+        preprocessKoreanText,
         isSupported: () => defaultRuntime.supported(),
         cancel: () => defaultRuntime.cancel(),
         dispose: () => defaultRuntime.dispose(),

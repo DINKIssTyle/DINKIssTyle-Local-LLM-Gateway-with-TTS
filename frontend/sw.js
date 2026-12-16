@@ -3,7 +3,7 @@
  * Copyright (C) 2026 DINKI'ssTyle. All rights reserved.
  */
 
-const CACHE_NAME = 'dkst-chat-v91';
+const CACHE_NAME = 'dkst-chat-v92';
 const PRESERVED_CACHES = new Set([CACHE_NAME, 'dkst-phonon-voices-v1']);
 const ASSETS = [
     '/',
@@ -22,7 +22,7 @@ const ASSETS = [
     '/app-saved-library.js?v=2',
     '/app-models.js?v=2',
     '/supertonic3.js?v=3',
-    '/phonon-tts.js?v=3',
+    '/phonon-tts.js?v=4',
     '/app-tts.js?v=20',
     '/vendor/supertonic3-worker.js',
     '/app-session.js?v=3',
