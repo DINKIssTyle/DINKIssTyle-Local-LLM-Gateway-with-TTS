@@ -91,7 +91,7 @@ const (
 	webSearchProviderBudget         = 3
 	bufferedSourceReadBudget        = 2
 	deepWebEvidenceToolBudget       = 8
-	deepWebSearchProviderBudget     = 4
+	deepWebSearchProviderBudget     = 6
 	deepBufferedSourceReadBudget    = 4
 )
 
@@ -3005,20 +3005,20 @@ func recordSavedTurnAutoTitleFailure(userID string, turnID int64, reason string,
 }
 
 type ServerTTSConfig struct {
-	Engine      string  `json:"engine"`
-	VoiceStyle  string  `json:"voiceStyle"`
-	Speed       float32 `json:"speed"`
-	Threads     int     `json:"threads"`
+	Engine       string  `json:"engine"`
+	VoiceStyle   string  `json:"voiceStyle"`
+	Speed        float32 `json:"speed"`
+	Threads      int     `json:"threads"`
 	LibraVoice   string  `json:"libraVoice,omitempty"`
 	LibraStyle   string  `json:"libraStyle,omitempty"`
 	LibraPace    string  `json:"libraPace,omitempty"`
 	PhononVoice  string  `json:"phononVoice,omitempty"`
 	PhononDevice string  `json:"phononDevice,omitempty"`
-	OSVoiceURI  string  `json:"osVoiceURI,omitempty"`
-	OSVoiceName string  `json:"osVoiceName,omitempty"`
-	OSVoiceLang string  `json:"osVoiceLang,omitempty"`
-	OSRate      float32 `json:"osRate,omitempty"`
-	OSPitch     float32 `json:"osPitch,omitempty"`
+	OSVoiceURI   string  `json:"osVoiceURI,omitempty"`
+	OSVoiceName  string  `json:"osVoiceName,omitempty"`
+	OSVoiceLang  string  `json:"osVoiceLang,omitempty"`
+	OSRate       float32 `json:"osRate,omitempty"`
+	OSPitch      float32 `json:"osPitch,omitempty"`
 }
 
 // createServerMux creates the HTTP handler mux for the server
@@ -6461,7 +6461,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	toolUsageCounts := make(map[string]int)
 	successfulTools := make(map[string]int)
 	toolSignatureCounts := make(map[string]int)
-	webSearchEvidenceAttempts := 0
+	var searchState turnSearchState
 	webSearchFailuresWithoutEvidence := 0
 	const maxWebSearchFailClosedRetries = 2
 	webEvidenceSources := make([]chatharness.WebEvidenceSource, 0, 6)
@@ -8107,18 +8107,20 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				turn, promised, llmMode, enableTools, glassesRequest, toolExecutedThisTurn, chatToolCalls.HasCalls(), needsCorrection, len(toolUsageCounts),
 				isRegisteredPromptTool("search_web", promptTools), compactText(gemmaToolText, 200), compactText(fullResponse, 200))
 		}
-		// Recover a web lookup when the model only promised to search, gave up
-		// without searching first, or (for Gemma 4) answered a freshness-sensitive
-		// public question from internal memory without searching.
+		// Recover a web lookup when the model only promised to search, fabricated a
+		// web search result without calling any tool, gave up without searching first,
+		// or (for Gemma 4) answered a freshness-sensitive public question from memory.
 		gemmaFreshnessGuard := gemma4Chat && chatharness.NeedsGemmaFreshnessWebLookup(initialUserInputText, fullResponse)
-		if !finalOnly && currentTurn.canRecoverWeb() && llmMode != "stateful" && enableTools && !glassesRequest && !toolExecutedThisTurn &&
-			!chatToolCalls.HasCalls() && !needsCorrection && len(toolUsageCounts) == 0 &&
-			isRegisteredPromptTool("search_web", promptTools) &&
-			(chatharness.IsUnfulfilledWeatherLookup(initialUserInputText, fullResponse) ||
-				chatharness.IsUnfulfilledLookupPromise(fullResponse) ||
+		fabricatedWebClaim := chatharness.IsFabricatedWebSearchClaim(initialUserInputText, fullResponse)
+		unfulfilledPromise := chatharness.IsUnfulfilledLookupPromise(fullResponse)
+		shouldRecoverWeb := (currentTurn.allowsWebRecovery() && (unfulfilledPromise || fabricatedWebClaim)) ||
+			(currentTurn.canRecoverWeb() && (chatharness.IsUnfulfilledWeatherLookup(initialUserInputText, fullResponse) ||
 				chatharness.IsUnsearchedRefusal(initialUserInputText, fullResponse) ||
 				gemmaFreshnessGuard ||
-				(weatherCoordinates != "" && isBareForecastRequest(weatherQuestion) && strings.Contains(weatherQuestion, "내일") && strings.Contains(fullResponse, "지역"))) {
+				(weatherCoordinates != "" && isBareForecastRequest(weatherQuestion) && strings.Contains(weatherQuestion, "내일") && strings.Contains(fullResponse, "지역"))))
+		if !finalOnly && shouldRecoverWeb && llmMode != "stateful" && enableTools && !glassesRequest && !toolExecutedThisTurn &&
+			!chatToolCalls.HasCalls() && !needsCorrection && len(toolUsageCounts) == 0 &&
+			isRegisteredPromptTool("search_web", promptTools) {
 			query := initialUserInputText
 			if weatherCoordinates != "" && isBareForecastRequest(weatherQuestion) {
 				query = weatherQuestion + " " + weatherCoordinates
@@ -8127,19 +8129,25 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			chatToolCalls.RecoverCall(chatharness.ProviderToolCall{
 				ID: fmt.Sprintf("call_weather_%d", turn), Name: "search_web", Arguments: string(args),
 			})
-			if gemmaFreshnessGuard {
+			if gemmaFreshnessGuard || fabricatedWebClaim {
+				scope := "chat.freshness_guard"
+				failureKind := "unsearched_freshness"
+				if fabricatedWebClaim {
+					scope = "chat.fabricated_search_guard"
+					failureKind = "fabricated_web_search"
+				}
 				recordLLMIncident(mcp.LLMIncident{
 					ModelID:          modelID,
 					LLMMode:          llmMode,
-					Scope:            "chat.freshness_guard",
-					FailureKind:      "unsearched_freshness",
+					Scope:            scope,
+					FailureKind:      failureKind,
 					RecoveryStrategy: "auto_web_search",
 					Recovered:        true,
 					RawSnippet:       compactText(fullResponse, 400),
 				})
 			}
 			fullResponse = ""
-			AddDebugTrace("chat", "weather.lookup_recovered", "Ran search after an unfulfilled lookup promise or unsearched freshness answer", map[string]interface{}{"query": query, "gemma_freshness_guard": gemmaFreshnessGuard})
+			AddDebugTrace("chat", "weather.lookup_recovered", "Ran search after an unfulfilled lookup promise, fabricated search claim, or unsearched freshness answer", map[string]interface{}{"query": query, "gemma_freshness_guard": gemmaFreshnessGuard, "fabricated_web_claim": fabricatedWebClaim})
 		}
 		if enableTools && chatToolCalls.HasCalls() {
 			calls := chatToolCalls.Calls()
@@ -8416,7 +8424,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 					"command": compactText(executeCommandText, 180),
 					"count":   executeCommandFamilyCounts[executeCommandFamily],
 				})
-			} else if toolSignatureCounts[toolSig] > 1 && !toolruntime.AllowsRepeatedComputerCall(lastToolName) {
+			} else if searchState.repeated(lastToolName, lastToolArgsStr) || (toolSignatureCounts[toolSig] > 1 && !toolruntime.AllowsRepeatedComputerCall(lastToolName)) {
 				result = fmt.Sprintf("Duplicate tool call prevented for %s with near-identical arguments. Use existing buffered evidence and continue answering.", lastToolName)
 				AddDebugTrace("chat", "tool.skipped", "Skipped duplicate tool call with same arguments", map[string]interface{}{
 					"turn":  turn,
@@ -8453,7 +8461,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				}
 			}
 			if toolActuallyCalled && !invalidArguments && isWebSearchProviderTool(lastToolName) {
-				webSearchEvidenceAttempts += toolUsageWeight
+				searchState.record(lastToolName, lastToolArgsStr)
 			}
 			var toolResultEvt map[string]interface{}
 			if !toolActuallyCalled {
@@ -8501,10 +8509,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 							"title": source.Title,
 							"url":   source.URL,
 						})
-						if !webEvidenceSourceURLs[source.URL] {
-							webEvidenceSourceURLs[source.URL] = true
-							webEvidenceSources = append(webEvidenceSources, source)
-						}
+
 					}
 					toolResultEvt["evidence"] = evidence
 				}
@@ -8514,9 +8519,35 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			appendChatEvent("assistant", fmt.Sprintf("%v", toolResultEvt["type"]), toolResultEvt)
 			emitStreamChunk(fmt.Sprintf("data: %s", string(resBytes)))
 
+			if toolActuallyCalled && !invalidArguments && isWebSearchProviderTool(lastToolName) && !glassesRequest && !bulkToolTestRequest && len(skillCompilation.Selected) == 0 && turn < maxToolTurns-1 {
+				result, err = searchState.expand(chatCtx, searchReviewInput{
+					model: desktopTaskModel{endpoint: endpoint, token: token, model: modelID, mode: llmMode},
+					turn:  currentTurn, tool: lastToolName, args: lastToolArgsStr, exec: chatTools,
+					remaining: min(webSearchProviderLimit-webSearchProviderCalls, webEvidenceBudget-webEvidenceToolCalls),
+					usage:     toolUsageCounts, success: successfulTools,
+					emit: func(event map[string]any) {
+						appendChatEvent("assistant", event["type"].(string), event)
+						encoded, _ := json.Marshal(event)
+						emitStreamChunk("data: " + string(encoded))
+					},
+				}, result, err)
+				if chatCtx.Err() != nil {
+					return
+				}
+			}
+			if toolActuallyCalled && err == nil && isWebEvidenceTool(lastToolName) {
+				sources := chatharness.VisibleWebEvidenceSources(lastToolName, result, 6)
+				toolEvidenceSourceCount = len(sources)
+				for _, source := range sources {
+					if !webEvidenceSourceURLs[source.URL] {
+						webEvidenceSourceURLs[source.URL] = true
+						webEvidenceSources = append(webEvidenceSources, source)
+					}
+				}
+			}
 			if !invalidArguments && chatharness.ShouldFailClosedWebSearch(lastToolName, err, toolEvidenceSourceCount) {
 				webSearchFailuresWithoutEvidence++
-				if len(webEvidenceSources) == 0 && webSearchFailuresWithoutEvidence <= maxWebSearchFailClosedRetries && turn < maxToolTurns-1 {
+				if totalToolUsageFor(toolUsageCounts, isWebSearchProviderTool) < webSearchProviderLimit && len(webEvidenceSources) == 0 && webSearchFailuresWithoutEvidence <= maxWebSearchFailClosedRetries && turn < maxToolTurns-1 {
 					result += chatharness.BuildWebSearchRetryGuidance(initialUserInputText, lastToolName, err.Error(), webSearchFailuresWithoutEvidence, maxWebSearchFailClosedRetries)
 					AddDebugTrace("chat", "web_search.retry_allowed", "Allowing bounded query-refinement retry after web search returned no evidence", map[string]interface{}{
 						"turn":        turn,
@@ -8905,19 +8936,19 @@ func handleTTS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Engine     string  `json:"engine"`
-		Text       string  `json:"text"`
-		Lang       string  `json:"lang"`
-		ChunkSize  int     `json:"chunkSize"`
-		VoiceStyle string  `json:"voiceStyle"`
+		Engine      string  `json:"engine"`
+		Text        string  `json:"text"`
+		Lang        string  `json:"lang"`
+		ChunkSize   int     `json:"chunkSize"`
+		VoiceStyle  string  `json:"voiceStyle"`
 		LibraVoice  string  `json:"libraVoice"`
 		LibraStyle  string  `json:"libraStyle"`
 		LibraPace   string  `json:"libraPace"`
 		PhononVoice string  `json:"phononVoice"`
-		Speed      float32 `json:"speed"`
-		Format     string  `json:"format"` // "wav" or "mp3"
-		Steps      int     `json:"steps"`
-		Prechunked bool    `json:"prechunked"`
+		Speed       float32 `json:"speed"`
+		Format      string  `json:"format"` // "wav" or "mp3"
+		Steps       int     `json:"steps"`
+		Prechunked  bool    `json:"prechunked"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid request", http.StatusBadRequest)

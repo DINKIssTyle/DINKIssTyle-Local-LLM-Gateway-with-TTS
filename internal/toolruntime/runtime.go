@@ -35,9 +35,10 @@ type GoogleAccess interface {
 }
 
 type ExecutionContext struct {
-	Google         GoogleAccess
-	EvenWebGateway EvenWebGatewayAccess
-	Timer          TimerAccess
+	SearchLanguages map[string]string // normalized query -> language, scoped to a single call
+	Google          GoogleAccess
+	EvenWebGateway  EvenWebGatewayAccess
+	Timer           TimerAccess
 	// TimerOperation is authored by the workflow executor, never by the model.
 	TimerOperation   *TimerOperationContext
 	Media            MediaAttacher
@@ -204,6 +205,7 @@ func NewDefaultRegistry() *Registry {
 		name := definition.Name
 		_ = registry.Register(definition, func(ctx context.Context, execCtx ExecutionContext, arguments json.RawMessage) (Result, error) {
 			content, callErr := mcp.ExecuteToolWithContext(name, arguments, mcp.ToolContext{
+				SearchContext: ctx, SearchLanguages: execCtx.SearchLanguages,
 				RequestID:      execCtx.RequestID,
 				UserID:         execCtx.UserID,
 				EnableMemory:   execCtx.EnableMemory,

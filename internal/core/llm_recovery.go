@@ -123,6 +123,9 @@ func isLikelyTruncatedJSON(raw string, unmarshalErr error) bool {
 }
 
 func scopeForTaskPhase(phase string) string {
+	if phase == "search_review" {
+		return "chat.search_review"
+	}
 	if strings.HasPrefix(phase, "workflow_") {
 		return "task.workflow." + strings.TrimPrefix(phase, "workflow_")
 	}

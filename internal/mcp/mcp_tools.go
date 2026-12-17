@@ -36,13 +36,15 @@ type Tool struct {
 }
 
 type ToolContext struct {
-	RequestID      string
-	UserID         string
-	EnableMemory   bool
-	DisabledTools  []string
-	LocationInfo   string
-	DisallowedCmds []string
-	DisallowedDirs []string
+	SearchContext   context.Context
+	SearchLanguages map[string]string
+	RequestID       string
+	UserID          string
+	EnableMemory    bool
+	DisabledTools   []string
+	LocationInfo    string
+	DisallowedCmds  []string
+	DisallowedDirs  []string
 }
 
 type ToolHost interface {
@@ -1110,7 +1112,7 @@ func ExecuteToolWithContext(toolName string, argumentsJSON []byte, ctx ToolConte
 			emitToolResultTrace(toolName, start, result, err)
 			return result, err
 		}
-		result, err := SearchWeb(args.Query)
+		result, err := ctx.searchWeb(args.Query)
 		if err == nil {
 			result, err = bufferToolResult(userID, toolName, args.Query, "", fmt.Sprintf("Search: %s", compactMemoryText(args.Query, 80)), result)
 		}
@@ -1124,7 +1126,7 @@ func ExecuteToolWithContext(toolName string, argumentsJSON []byte, ctx ToolConte
 		if err := json.Unmarshal(argumentsJSON, &args); err != nil {
 			return "", fmt.Errorf("invalid arguments for search_web_multi: %v", err)
 		}
-		result, err := SearchWebMulti(args.Queries)
+		result, err := searchWebMultiWith(args.Queries, ctx.searchWeb)
 		if err == nil {
 			result, err = bufferToolResult(userID, toolName, strings.Join(args.Queries, " | "), "", "Parallel web search", result)
 		}
@@ -1417,8 +1419,19 @@ type webSearchResult struct {
 
 const maxTimedToolCacheEntries = 64
 
-// SearchWeb performs a web search using DuckDuckGo Lite.
 func SearchWeb(query string) (string, error) {
+	return (ToolContext{}).searchWeb(query)
+}
+
+func (tc ToolContext) searchWeb(query string) (string, error) {
+	ctx := tc.SearchContext
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	locale := localeForSearch(query, tc.searchLanguageHint(query))
 	originalQuery := query
 	query = normalizeToolSearchQuery(query)
 	log.Printf("[ToolRuntime] Searching Web for: %s", query)
@@ -1428,7 +1441,7 @@ func SearchWeb(query string) (string, error) {
 		traceArgs = append(traceArgs, "original_query", originalQuery)
 	}
 
-	cacheKey := strings.ToLower(strings.Join(strings.Fields(query), " "))
+	cacheKey := locale.market + "\x00" + strings.ToLower(strings.Join(strings.Fields(query), " "))
 	cacheTTL := searchCacheTTLForQuery(query)
 	if cached, ok := getTimedToolCache(searchCache, &searchCacheMu, cacheKey, cacheTTL); ok {
 		emitTraceEvent("tool_runtime", "search_web.cache_hit", "Using cached web search result", traceDetailsMap("query", query, "elapsed_ms", toolDurationMs(start), "provider", "duckduckgo"))
@@ -1438,7 +1451,7 @@ func SearchWeb(query string) (string, error) {
 	emitTraceEvent("tool_runtime", "search_web.start", "Starting web search", traceDetailsMap(traceArgs...))
 
 	client := &http.Client{Timeout: 12 * time.Second}
-	results, provider, err := searchWebWithProviders(query, client)
+	results, provider, err := (localizedSearch{ctx, client, locale}).run(query)
 	if err != nil {
 		emitTraceEvent("tool_runtime", "search_web.error", "Web search failed", traceDetailsMap("query", query, "elapsed_ms", toolDurationMs(start), "error", toolErrorDetail(err)))
 		return "", err
@@ -1536,9 +1549,9 @@ func normalizeParallelSearchQueries(queries []string) []string {
 	return result
 }
 
-func searchDuckDuckGo(query string, client *http.Client) ([]webSearchResult, error) {
-	searchURL := fmt.Sprintf("https://lite.duckduckgo.com/lite/?q=%s", url.QueryEscape(query))
-	htmlContent, err := fetchSearchPage(client, searchURL)
+func (s localizedSearch) searchDuckDuckGo(query string) ([]webSearchResult, error) {
+	searchURL := fmt.Sprintf("https://lite.duckduckgo.com/lite/?q=%s&kl=%s", url.QueryEscape(query), s.locale.duck)
+	htmlContent, err := s.fetch(searchURL)
 	if err != nil {
 		return nil, err
 	}
@@ -1568,6 +1581,10 @@ func (a searchProviderAttempt) formatDetail() string {
 }
 
 func searchWebWithProviders(query string, client *http.Client) ([]webSearchResult, string, error) {
+	return (localizedSearch{context.Background(), client, localeForSearch(query, "")}).run(query)
+}
+
+func (s localizedSearch) run(query string) ([]webSearchResult, string, error) {
 	var attempts []searchProviderAttempt
 	recordAttempt := func(provider, label string, raw, filtered []webSearchResult, err error) {
 		attempts = append(attempts, searchProviderAttempt{
@@ -1579,7 +1596,7 @@ func searchWebWithProviders(query string, client *http.Client) ([]webSearchResul
 		})
 	}
 
-	duckRaw, duckErr := searchDuckDuckGo(query, client)
+	duckRaw, duckErr := s.searchDuckDuckGo(query)
 	duckFiltered := filterRelevantSearchResults(query, duckRaw)
 	if duckErr == nil && len(duckFiltered) > 0 {
 		return duckFiltered, "duckduckgo", nil
@@ -1588,7 +1605,7 @@ func searchWebWithProviders(query string, client *http.Client) ([]webSearchResul
 
 	freshnessSearch := isFreshnessSearchQuery(query)
 	if freshnessSearch {
-		newsRaw, newsErr := searchGoogleNewsRSS(query, client)
+		newsRaw, newsErr := s.searchGoogleNewsRSS(query)
 		newsFiltered := filterRelevantSearchResults(query, newsRaw)
 		if newsErr == nil && len(newsFiltered) > 0 {
 			emitTraceEvent("tool_runtime", "search_web.fallback", "Using Google News RSS for freshness-sensitive search", traceDetailsMap(
@@ -1602,7 +1619,7 @@ func searchWebWithProviders(query string, client *http.Client) ([]webSearchResul
 		recordAttempt("google_news_rss", "Google News RSS", newsRaw, newsFiltered, newsErr)
 	}
 
-	bingRaw, bingErr := searchBingRSS(query, client)
+	bingRaw, bingErr := s.searchBingRSS(query)
 	bingFiltered := filterRelevantSearchResults(query, bingRaw)
 	if bingErr == nil && len(bingFiltered) > 0 {
 		emitTraceEvent("tool_runtime", "search_web.fallback", "Using Bing RSS after DuckDuckGo did not return usable results", traceDetailsMap(
@@ -1618,7 +1635,7 @@ func searchWebWithProviders(query string, client *http.Client) ([]webSearchResul
 	// Fall back to Google News RSS for non-freshness queries as well when both
 	// DuckDuckGo and Bing RSS return no usable results.
 	if !freshnessSearch {
-		newsRaw, newsErr := searchGoogleNewsRSS(query, client)
+		newsRaw, newsErr := s.searchGoogleNewsRSS(query)
 		newsFiltered := filterRelevantSearchResults(query, newsRaw)
 		if newsErr == nil && len(newsFiltered) > 0 {
 			emitTraceEvent("tool_runtime", "search_web.fallback", "Using Google News RSS after DuckDuckGo and Bing RSS returned no usable results", traceDetailsMap(
@@ -1635,7 +1652,7 @@ func searchWebWithProviders(query string, client *http.Client) ([]webSearchResul
 	// If an over-constrained query returned zero results across all providers,
 	// retry once with a compact relaxed query built from its core terms.
 	if relaxed := relaxSearchQuery(query); relaxed != "" && !strings.EqualFold(relaxed, strings.TrimSpace(query)) {
-		relaxedBingRaw, relaxedBingErr := searchBingRSS(relaxed, client)
+		relaxedBingRaw, relaxedBingErr := s.searchBingRSS(relaxed)
 		relaxedBing := filterRelevantSearchResults(relaxed, relaxedBingRaw)
 		if relaxedBingErr == nil && len(relaxedBing) > 0 {
 			emitTraceEvent("tool_runtime", "search_web.fallback", "Using relaxed query on Bing RSS after exact query returned no usable results", traceDetailsMap(
@@ -1647,7 +1664,7 @@ func searchWebWithProviders(query string, client *http.Client) ([]webSearchResul
 		}
 		recordAttempt(fmt.Sprintf("relaxed(%q)/bing_rss", relaxed), "Bing RSS", relaxedBingRaw, relaxedBing, relaxedBingErr)
 
-		relaxedNewsRaw, relaxedNewsErr := searchGoogleNewsRSS(relaxed, client)
+		relaxedNewsRaw, relaxedNewsErr := s.searchGoogleNewsRSS(relaxed)
 		relaxedNews := filterRelevantSearchResults(relaxed, relaxedNewsRaw)
 		if relaxedNewsErr == nil && len(relaxedNews) > 0 {
 			emitTraceEvent("tool_runtime", "search_web.fallback", "Using relaxed query on Google News RSS after exact query returned no usable results", traceDetailsMap(
@@ -1711,13 +1728,11 @@ func relaxSearchQuery(query string) string {
 	return relaxed
 }
 
-func searchGoogleNewsRSS(query string, client *http.Client) ([]webSearchResult, error) {
-	locale := "hl=en-US&gl=US&ceid=US:en"
-	if containsKoreanText(query) {
-		locale = "hl=ko&gl=KR&ceid=KR:ko"
-	}
+func (s localizedSearch) searchGoogleNewsRSS(query string) ([]webSearchResult, error) {
+	country := strings.Split(s.locale.market, "-")[1]
+	locale := fmt.Sprintf("hl=%s&gl=%s&ceid=%s:%s", s.locale.news, country, country, s.locale.news)
 	searchURL := fmt.Sprintf("https://news.google.com/rss/search?q=%s&%s", url.QueryEscape(query), locale)
-	content, err := fetchSearchPage(client, searchURL)
+	content, err := s.fetch(searchURL)
 	if err != nil {
 		return nil, err
 	}
@@ -1987,9 +2002,9 @@ func isDuckDuckGoChallengePage(input string) bool {
 		strings.Contains(lower, "bots use duckduckgo too")
 }
 
-func searchBingRSS(query string, client *http.Client) ([]webSearchResult, error) {
-	searchURL := fmt.Sprintf("https://www.bing.com/search?format=rss&count=8&q=%s", url.QueryEscape(query))
-	content, err := fetchSearchPage(client, searchURL)
+func (s localizedSearch) searchBingRSS(query string) ([]webSearchResult, error) {
+	searchURL := fmt.Sprintf("https://www.bing.com/search?format=rss&count=8&q=%s&mkt=%s", url.QueryEscape(query), s.locale.market)
+	content, err := s.fetch(searchURL)
 	if err != nil {
 		return nil, err
 	}
@@ -2324,12 +2339,16 @@ func searchCacheTTLForQuery(query string) time.Duration {
 }
 
 func fetchSearchPage(client *http.Client, searchURL string) (string, error) {
-	req, err := http.NewRequest("GET", searchURL, nil)
+	return fetchLocalizedPage(context.Background(), client, searchURL, "en-US")
+}
+
+func fetchLocalizedPage(ctx context.Context, client *http.Client, searchURL, market string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("Accept-Language", market+","+strings.Split(market, "-")[0]+";q=0.9")
 
 	resp, err := client.Do(req)
 	if err != nil {

@@ -251,9 +251,9 @@ func NeedsGemmaFreshnessWebLookup(question, answer string) bool {
 }
 
 var lookupPromiseCues = []string{
-	"잠시만 기다려", "검색하겠", "검색해 보겠", "검색해보겠", "검색을 진행", "검색해 드리", "검색해드리", "검색하여 답변", "검색해서 답변",
-	"확인하겠", "확인해 보겠", "확인해보겠", "확인해 드리", "확인해드리", "알아보겠", "알아봐 드리", "알아봐드리",
-	"찾아보겠", "찾아 보겠", "찾아드리", "찾아 드리", "조회하겠", "조회해 드리", "조회해드리",
+	"잠시만 기다려", "검색하겠", "검색해 보겠", "검색해보겠", "검색해볼게", "검색해 볼게", "검색할게", "검색을 진행", "검색해 드리", "검색해드리", "검색해드릴게", "검색하여 답변", "검색해서 답변",
+	"확인하겠", "확인해 보겠", "확인해보겠", "확인해볼게", "확인해 볼게", "확인할게", "확인해 드리", "확인해드리", "확인해드릴게", "알아보겠", "알아볼게", "알아 볼게", "알아봐 드리", "알아봐드리",
+	"찾아보겠", "찾아 보겠", "찾아볼게", "찾아 볼게", "찾아드리", "찾아 드리", "찾아드릴게", "조회하겠", "조회해볼게", "조회해 드리", "조회해드리",
 	"i'll check", "i will check", "let me check", "i'll search", "i will search", "let me search", "i'll look", "let me look",
 }
 
@@ -274,6 +274,67 @@ func IsUnfulfilledLookupPromise(answer string) bool {
 		return false
 	}
 	return hasLookupPromise(answer)
+}
+
+// IsFabricatedWebSearchClaim detects when the model executed zero search tools
+// in the turn yet either (1) wrote a search preamble and kept hallucinating
+// results/links after it, (2) claimed it already searched the web, or (3)
+// ignored an explicit user command to search the web.
+func IsFabricatedWebSearchClaim(question, answer string) bool {
+	a := strings.ToLower(strings.TrimSpace(answer))
+	if a == "" {
+		return false
+	}
+	// Do not misclassify honest meta-explanations admitting no tool was called.
+	for _, admit := range []string{
+		"도구가 호출된 기록이 없", "도구를 호출하지 않", "실제로 검색하지 않", "검색을 하지 않", "검색을 실행하지 않",
+		"did not call", "didn't call", "without calling", "no search tool was called",
+	} {
+		if strings.Contains(a, admit) {
+			return false
+		}
+	}
+	// 1. Model started with a search preamble ("검색해볼게요...") and then kept
+	// writing a fabricated body instead of emitting a tool call.
+	firstLine := a
+	if idx := strings.IndexByte(firstLine, '\n'); idx >= 0 {
+		firstLine = firstLine[:idx]
+	}
+	if runes := []rune(firstLine); len(runes) > 160 {
+		firstLine = string(runes[:160])
+	}
+	if hasLookupPromise(firstLine) && (strings.Contains(a, "\n\n") || len([]rune(a)) > 120) {
+		return true
+	}
+	// 2. Model claimed to have searched the web or summarized web search results
+	// without executing any tool.
+	for _, claim := range []string{
+		"웹에서 검색했", "웹 검색 결과", "검색 결과를 정리", "검색 결과를 확인",
+		"검색해보니", "검색해 보니", "저장된 웹 검색 결과", "검색 결과는 다음",
+		"i searched the web", "according to the search results", "from my web search", "web search results show",
+	} {
+		if strings.Contains(a, claim) {
+			return true
+		}
+	}
+	// 3. User explicitly commanded a web search ("웹에서 검색해봐", "아니 웹에서 검색"),
+	// excluding meta-questions about search capability or prohibitions.
+	q := strings.ToLower(strings.TrimSpace(question))
+	for _, meta := range []string{"검색 능력", "검색할 수 있", "검색 되", "검색되", "왜 검색", "하지 마", "하지마", "금지", "말고", "없이", "don't search", "do not search", "no search", "without search"} {
+		if strings.Contains(q, meta) {
+			return false
+		}
+	}
+	for _, cmd := range []string{
+		"웹에서 검색", "웹 검색해", "검색해봐", "검색해 봐", "검색해줘", "검색해 줘", "다시 검색", "직접 검색",
+		"찾아봐", "찾아 봐", "찾아줘", "찾아 줘",
+		"search the web", "search online", "look it up", "look this up",
+	} {
+		if strings.Contains(q, cmd) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsUnsearchedRefusal identifies a reply where the model gave up or pushed
@@ -360,6 +421,13 @@ func asksForNews(text string) bool {
 // bounded structural recovery using only the current request. Conversational
 // subject resolution remains the model's responsibility, and a non-empty
 // model-supplied argument is never overwritten.
+func searchSourceQualifier(query string) string {
+	if strings.Contains(responseLanguageInstruction(query), "한국어") {
+		return "공식 출처 주요 언론"
+	}
+	return "official source"
+}
+
 func RepairMissingSearchToolArguments(toolName, arguments, currentUserText string) (string, bool) {
 	toolName = strings.TrimSpace(toolName)
 	var payload map[string]interface{}
@@ -400,7 +468,7 @@ func RepairMissingSearchToolArguments(toolName, arguments, currentUserText strin
 		if query == "" {
 			return arguments, false
 		}
-		payload["queries"] = []string{query, query + " 공식 출처 주요 언론"}
+		payload["queries"] = []string{query, query + " " + searchSourceQualifier(query)}
 		encoded, err := json.Marshal(payload)
 		return string(encoded), err == nil
 	default:
@@ -745,7 +813,7 @@ func BuildWebSearchRetryGuidance(originalUserText, toolName, detail string, atte
 		"\n\n[Web Search Retry Guidance (%d/%d)]\n"+
 			"The previous %s call returned no usable evidence (%s). "+
 			"Do NOT fabricate an answer from memory. "+
-			"Try a DIFFERENT, cleaner search query right now (fix possible spelling/typo errors, remove colloquial question words, use core entity nouns or English/Korean variants, or try another web tool such as namu_wiki or naver_search). "+
+			"Try a DIFFERENT, cleaner search query right now (fix possible spelling/typo errors, remove colloquial question words, retain identifiers, use English or original-language keywords if permitted, and obey the user’s source restrictions). "+
 			"Remaining retry attempts before stopping: %d.\n%s",
 		attempt, maxRetries, strings.TrimSpace(toolName), compactText(strings.TrimSpace(detail), 180), remaining, langNote,
 	)

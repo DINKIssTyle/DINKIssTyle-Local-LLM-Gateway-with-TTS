@@ -403,11 +403,11 @@ func workflowAvailableTools(catalog []promptkit.ToolDefinition, receipts []chath
 				continue
 			}
 		case "search_web", "naver_search":
-			if counts["search_web"]+counts["naver_search"] >= 6 {
+			if counts["search_web"]+counts["naver_search"]+counts["search_web_multi"]*2 >= deepWebSearchProviderBudget {
 				continue
 			}
 		case "search_web_multi":
-			if counts["search_web"]+counts["naver_search"]+counts["search_web_multi"]*2 >= 6 {
+			if counts["search_web"]+counts["naver_search"]+counts["search_web_multi"]*2+2 > deepWebSearchProviderBudget {
 				continue
 			}
 		case "execute_command":
@@ -768,6 +768,9 @@ Rules:
 			"\nExecution state:\n" + string(state) +
 			"\nPrevious validation feedback:\n" + validation
 
+		if activeDomainMap["web"] {
+			prompt += "\n" + promptkit.WebSearchLanguagePolicy
+		}
 		legalTools := workflowAvailableTools(catalog, receipts)
 		legal := map[string]bool{}
 		for _, tool := range legalTools {

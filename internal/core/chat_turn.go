@@ -84,8 +84,13 @@ func (t chatTurn) planningHistory(profile, evidence string) string {
 	return strings.Join(history, "\n")
 }
 
+func (t chatTurn) allowsWebRecovery() bool {
+	return !t.Direct && !t.NoWeb && !t.HasImage && utf8.RuneCountInString(t.Text) <= 240 &&
+		!strings.ContainsAny(t.Text, "\r\n@") && !privateLookup.MatchString(t.Text) && !privateLookup.MatchString(t.routingContext())
+}
+
 func (t chatTurn) canRecoverWeb() bool {
-	if t.Direct || t.NoWeb || t.HasImage || utf8.RuneCountInString(t.Text) > 240 || strings.ContainsAny(t.Text, "\r\n@") || privateLookup.MatchString(t.Text) || privateLookup.MatchString(t.routingContext()) {
+	if !t.allowsWebRecovery() {
 		return false
 	}
 	return publicQuery.MatchString(t.Text)

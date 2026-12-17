@@ -97,6 +97,8 @@ func BuildPersonalAssistantInstructions() string {
 		"Answer greetings, familiar definitions, and questions already resolved by the current conversation or profile directly and briefly. Use relevant preferences naturally. A short request can still need a tool for live information, missing personal history, or an action.\n"
 }
 
+const WebSearchLanguagePolicy = "SEARCH LANGUAGE: Start in the user's language. If evidence is insufficient, stale, or conflicting, retry in English and the primary source's language (official spellings, exact IDs) unless restricted. Answer in the user's language."
+
 func BuildRuntimeInstructions(input RuntimeInstructionsInput) string {
 	extraInstr := ""
 	if len(input.Tools) > 0 {
@@ -183,12 +185,12 @@ func buildToolUsage(envInfo string, modelID string, useNativeTools bool, tools [
 
 	if has("search_web") {
 		lines = append(lines,
-			"WEB LOOKUP: For clear time-sensitive questions, make one search_web lookup before asking a follow-up. For any factual question about a product, service, person, event, or recent release you are not certain about, make one search_web lookup before claiming you cannot verify it. Use the latest data if no date is given. Use a compact query naming the subject and requested fact.",
+			"WEB LOOKUP: For time-sensitive questions or uncertain facts (product, service, person, event, release), make one search_web lookup before asking a follow-up or claiming you cannot verify it. Use latest data if undated; keep the query compact.",
 			"MARKET DATA: For a quote, verify the instrument, currency, and quote or session time from the source. Distinguish live, delayed, and closing prices. Do not treat search retrieval time as the quote time or combine conflicting prices into a current price.",
 		)
 	}
 	if has("search_web") {
-		lines = append(lines, "WEATHER: A question about current rain or a forecast already requests a lookup. Use the location from this request or recent conversation. If absent and get_current_location is available, check it first, then search. Ask for the location only if it remains unknown. Do not ask for permission to search.")
+		lines = append(lines, "WEATHER: Rain or forecast questions request an immediate lookup using the current or recent location. If missing, check get_current_location if available before asking; never ask permission to search.")
 	}
 	if has("execute_command") {
 		lines = append(lines, "HOST METRICS: For available RAM, CPU usage or free disk space on the gateway host, use read-only OS diagnostics through execute_command and report the measured values. On macOS, use vm_stat with its reported page size; distinguish free pages from available memory estimates and memory pressure.")
@@ -287,8 +289,11 @@ func buildToolUsage(envInfo string, modelID string, useNativeTools bool, tools [
 	if envInfo != "" && toolDefinitionsContain(tools, "execute_command") {
 		lines = append(lines, "ENVIRONMENT INFO:", strings.TrimRight(envInfo, "\n"))
 	}
+	if has("search_web", "search_web_multi", "naver_search") {
+		lines = append(lines, WebSearchLanguagePolicy)
+	}
 	if has("search_web_multi") {
-		lines = append(lines, "WEB SEARCH BATCHING: Prefer search_web_multi with exactly two complementary queries in one call.")
+		lines = append(lines, "WEB SEARCH BATCHING: Use search_web_multi with exactly two complementary queries for multi-angle or language retries; start simple lookups with search_web.")
 	}
 	lines = append(lines, toolGuidelineEndMarker)
 
@@ -321,14 +326,13 @@ func nativeToolGuidelines(tools []ToolDefinition) []string {
 	}
 	if has("search_web", "search_web_multi", "naver_search", "namu_wiki") {
 		lines = append(lines,
-			"SEARCH PREAMBLE: When the user explicitly asks you to look something up and you are about to make the first web search for this request, write one short user-visible sentence naming what you will look up, in the user's language. End it with a blank line and immediately emit the native tool call in the same response. Do this only once per request. Keep reasoning private and brief. If the provider requires a tool-only response, call the tool directly.",
+			"SEARCH PREAMBLE: Before the first web lookup, write one short sentence in the user's language naming what you will search, then STOP writing and emit the native tool call immediately. Never write search results, claims, or links before receiving tool output.",
 		)
 	}
 	if has("search_web", "search_web_multi", "naver_search", "read_web_page", "read_buffered_source", "namu_wiki") {
 		lines = append(lines,
-			"WEB: Follow a relevant skill's source and tool order. Use complementary queries for comparisons or research that requires independent perspectives; a single current fact usually needs one focused query.",
-			"WEB: Usually use one search call and at most three evidence calls. Cite returned links, answer when evidence is sufficient, and read a page/buffer only for missing high-value detail.",
-			"WEB: Use relevant retrieved evidence and cite it. Resolve material conflicts or missing details with available tools. Qualify only the affected claim; do not invent dates or facts.",
+			"WEB: Follow a relevant skill's source/tool order. Usually use one search call and at most three evidence calls; read a page/buffer only for missing detail.",
+			"WEB: Cite supporting links, resolve material conflicts or gaps with available tools, qualify only the affected claim, and never invent dates or facts.",
 			"WEB: For relatives, verify and distinguish biological, adopted, and step relationships; never infer birth from wording such as 'children with'.",
 		)
 	}
