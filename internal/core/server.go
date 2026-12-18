@@ -6746,6 +6746,8 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	consecutiveRepeatComputerTurns := 0
 	var attachedChatImages []attachedScreenshot
 	var preservedToolPreambles []string
+	lookupFinalRetried := false
+	lookupFailed := false
 	if hintJudge {
 		maxToolTurns = 1
 	}
@@ -6753,6 +6755,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 		turnStart := time.Now()
 		turnAnswerStarted = false
 		toolExecutedThisTurn := false
+		recoveredDictionary := false
 		nativeToolLoopDetected := false
 		nativeToolLoopMessage := ""
 		reasoningResponse = ""
@@ -8118,6 +8121,16 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				chatharness.IsUnsearchedRefusal(initialUserInputText, fullResponse) ||
 				gemmaFreshnessGuard ||
 				(weatherCoordinates != "" && isBareForecastRequest(weatherQuestion) && strings.Contains(weatherQuestion, "내일") && strings.Contains(fullResponse, "지역"))))
+		if !finalOnly && enableTools && !glassesRequest && !hintJudge && !toolExecutedThisTurn &&
+			!chatToolCalls.HasCalls() && !needsCorrection && len(toolUsageCounts) == 0 &&
+			turn < maxToolTurns-1 && currentTurn.allowsWebRecovery() && isRegisteredPromptTool("read_web_page", promptTools) && lookupAnnouncement(fullResponse) {
+			if args := dictionaryLookupArgs(initialUserInputText, skillCompilation.Selected); args != "" {
+				recoveredDictionary = true
+				chatToolCalls.RecoverCall(chatharness.ProviderToolCall{ID: fmt.Sprintf("call_dictionary_%d", turn), Name: "read_web_page", Arguments: args})
+				fullResponse = ""
+				AddDebugTrace("chat", "dictionary.lookup_recovered", "Recovered missing dictionary page read", map[string]interface{}{"turn": turn})
+			}
+		}
 		if !finalOnly && shouldRecoverWeb && llmMode != "stateful" && enableTools && !glassesRequest && !toolExecutedThisTurn &&
 			!chatToolCalls.HasCalls() && !needsCorrection && len(toolUsageCounts) == 0 &&
 			isRegisteredPromptTool("search_web", promptTools) {
@@ -8435,6 +8448,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				toolActuallyCalled = true
 				toolResult, callErr := toolruntime.Default.Call(chatCtx, chatTools, lastToolName, json.RawMessage(lastToolArgsStr))
 				result, err = toolResult.Content, callErr
+				if recoveredDictionary && err == nil && strings.TrimSpace(result) == "" {
+					err = fmt.Errorf("dictionary page returned no content")
+				}
 				if toolResult.IsError && err == nil {
 					err = fmt.Errorf("tool reported failure")
 				}
@@ -8519,6 +8535,12 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 			appendChatEvent("assistant", fmt.Sprintf("%v", toolResultEvt["type"]), toolResultEvt)
 			emitStreamChunk(fmt.Sprintf("data: %s", string(resBytes)))
 
+			if recoveredDictionary && (!toolActuallyCalled || err != nil) {
+				// No evidence: do not invite the model to invent a definition.
+				fullResponse = ""
+				lookupFailed = true
+				break
+			}
 			if toolActuallyCalled && !invalidArguments && isWebSearchProviderTool(lastToolName) && !glassesRequest && !bulkToolTestRequest && len(skillCompilation.Selected) == 0 && turn < maxToolTurns-1 {
 				result, err = searchState.expand(chatCtx, searchReviewInput{
 					model: desktopTaskModel{endpoint: endpoint, token: token, model: modelID, mode: llmMode},
@@ -8640,6 +8662,31 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 				fullResponse = ""
 			}
 			continue // Start next turn loop
+		}
+
+		if !hintJudge && !glassesRequest && !needsCorrection && isWebEvidenceTool(finalAnswerReference.ToolName) &&
+			(lookupAnnouncement(fullResponse) || (lookupFinalRetried && strings.TrimSpace(fullResponse) == "")) {
+			fullResponse = ""
+			if !lookupFinalRetried && turn < maxToolTurns-1 && totalToolUsageFor(successfulTools, isWebEvidenceTool) > 0 {
+				question := initialUserInputText
+				if dictionaryLookupArgs(question, skillCompilation.Selected) != "" {
+					question = "영어 단어 " + skillkit.StripExplicitSkillInvocations(question) + "의 뜻과 예문을 사전 조회 결과에 근거해 한국어로 알려 주세요."
+				}
+				next, encoded, err := chatharness.PrepareLookupFinalRequest(llmMode, modelID, question, reqMap, finalAnswerReference)
+				if err == nil {
+					reqMap, body = next, encoded
+					lookupFinalRetried = true
+					finalOnly = true
+					chatTools = chatTools.WithTools(nil)
+					if llmMode == "stateful" {
+						llmURL = strings.TrimRight(endpoint, "/") + "/v1/chat/completions"
+					}
+					AddDebugTrace("chat", "lookup.final_retry", "Requested an answer from existing lookup results", map[string]interface{}{"turn": turn})
+					continue
+				}
+			}
+			lookupFailed = true
+			break
 		}
 
 		if enableTools && needsCorrection && badContentCapture != "" && turn < maxToolTurns-1 {
@@ -8771,7 +8818,15 @@ func handleChat(w http.ResponseWriter, r *http.Request, app *App, authMgr *AuthM
 	if partial && !needsCorrection {
 		storeTurn = false
 		sessionLastResponseID = ""
-		emitCanonicalAssistantDelta(currentTurn.partialAnswer(successfulTools))
+		if lookupFailed {
+			if totalToolUsageFor(successfulTools, isWebEvidenceTool) > 0 {
+				emitCanonicalAssistantDelta("조회는 완료했지만 결과를 바탕으로 답변을 작성하지 못했습니다.")
+			} else {
+				emitCanonicalAssistantDelta("조회 결과를 확보하지 못해 답변을 작성할 수 없습니다.")
+			}
+		} else {
+			emitCanonicalAssistantDelta(currentTurn.partialAnswer(successfulTools))
+		}
 	}
 	if glassesRequest || glassesChat {
 		fullResponse = chatharness.StripTrailingSourcesSection(fullResponse)
